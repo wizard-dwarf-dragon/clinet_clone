@@ -21,7 +21,6 @@ fn item_fade_set(part: &super::super::EntityPart) -> FadeSet<'_> {
     FadeSet {
         steady: &part.material,
         blend: part.fade_blend.as_ref(),
-        bake_blend: part.material_interior_bake_blend.as_ref(),
         zfill: part.zfill.as_ref(),
     }
 }
@@ -36,8 +35,6 @@ struct WearerCtx<'a> {
     now: f32,
     /// The wearer's rig-palette slot, pre-shifted into `MeshTag` bits.
     rig_slot: u16,
-    /// The wearer's body bake centre, the interior classifier's fold reference.
-    body_center: Option<Vec3>,
     /// The unit's wire scale, which its held effects' draw-order rung is measured in.
     scale: f32,
 }
@@ -104,7 +101,6 @@ pub(in crate::entities) fn attach_held_items(
         Option<&mut HeldAttached>,
         Entity,
         Option<&UnitAppearFade>,
-        Option<&benilla_world::interior::BodyBakeCenter>,
         Option<&Transform>,
         // The wearer's slot, which a slotless item's parts carry so the body tint reaches them;
         // an attached model inherits its parent's computed colours (`0x714000`).
@@ -123,9 +119,7 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, body_center, unit_tf, skin, mut pose) in
-        &mut units
-    {
+    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose) in &mut units {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
         let ctx = WearerCtx {
             wearer: entity,
@@ -133,7 +127,6 @@ pub(in crate::entities) fn attach_held_items(
             joined: join_unit_appear_fade(unit_fade.copied()),
             now,
             rig_slot: skin.map_or(0, |rb| rb.slot),
-            body_center: body_center.map(|c| c.0),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
         };
         // A slot whose model has not built stays unapplied, and attaches once it has.
@@ -452,13 +445,7 @@ fn spawn_slot(
             if let (None, Some(aabb)) = (skinned, part.aabb) {
                 child.insert(aabb);
             }
-            if let Some(lit) = part_interior_lit(
-                &part.material,
-                part.material_interior.as_ref(),
-                part.material_interior_bake.as_ref(),
-                ctx.body_center.unwrap_or(dm.bake_center_local),
-                entity,
-            ) {
+            if let Some(lit) = part_interior_lit(part.classified, entity) {
                 child.insert(lit);
             }
             // The authored alpha, `colourAlpha × weight` (`0x707680`), pinned to the file's first
@@ -516,13 +503,7 @@ fn spawn_slot(
         card.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
             rig_slot, tag_alpha,
         )));
-        if let Some(lit) = part_interior_lit(
-            &part.material,
-            part.material_interior.as_ref(),
-            part.material_interior_bake.as_ref(),
-            ctx.body_center.unwrap_or(dm.bake_center_local),
-            entity,
-        ) {
+        if let Some(lit) = part_interior_lit(part.classified, entity) {
             card.insert(lit);
         }
         // The card's authored alpha, pinned as the mesh parts' is.
@@ -595,7 +576,6 @@ fn spawn_slot(
                 // The item root, whose chain is an attached model's alpha (`0x714000`).
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model (`0x718960`).
-                light_node: Some(entity),
             },
             // A resting item's emitters run its loader-idle sequence; a flexing prop's the one it
             // plays, since a gun's blast is keyed only in BowRelease.
@@ -651,8 +631,8 @@ mod tests {
     use super::super::{HeldSlot, ItemModelKind};
     use super::*;
 
-    /// One synthetic item part, with or without an interior material variant.
-    fn part(interior: bool) -> EntityPart {
+    /// One synthetic item part, classified by the interior lane or not.
+    fn part(classified: bool) -> EntityPart {
         EntityPart {
             mesh: Handle::default(),
             geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
@@ -660,9 +640,7 @@ mod tests {
             skinned_mesh: None,
             welded_billboard: false,
             material: Handle::default(),
-            material_interior: interior.then(Handle::default),
-            material_interior_bake: None,
-            material_interior_bake_blend: None,
+            classified,
             fade_blend: None,
             zfill: None,
             blend: benilla_formats::ModelBlend::Opaque,

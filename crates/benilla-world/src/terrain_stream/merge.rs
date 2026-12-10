@@ -55,8 +55,8 @@ struct MergeAcc {
     /// Each part's placement identity, which the pick names.
     objects: Vec<Arc<crate::interact::WorldObject>>,
     spheres: Vec<Vec4>,
-    /// Each part's SH-probe slot, interior props only.
-    slots: Vec<u32>,
+    /// An interior prop blob: its tag carries the room's fog bit.
+    interior: bool,
     verts: usize,
     blend: ModelBlend,
     kind: ModelKind,
@@ -74,7 +74,7 @@ impl MergeAcc {
             parts: &self.parts,
             objects: &self.objects,
             spheres: &self.spheres,
-            slots: &self.slots,
+            interior: self.interior,
             blend: self.blend,
             kind: self.kind,
         }
@@ -86,7 +86,7 @@ struct BlobSource<'a> {
     parts: &'a [(Arc<RenderSubmesh>, Transform)],
     objects: &'a [Arc<crate::interact::WorldObject>],
     spheres: &'a [Vec4],
-    slots: &'a [u32],
+    interior: bool,
     blend: ModelBlend,
     kind: ModelKind,
 }
@@ -102,11 +102,11 @@ pub enum MergeSite<'a> {
         portal_gated: bool,
     },
     /// A WMO doodad prop: owned by its placement, keyed by the set of rooms that name it
-    /// (`groups`, the blob's `WmoGroupVis`) and, indoors, carrying its SH-probe slot.
+    /// (`groups`, the blob's `WmoGroupVis`) and its indoor class.
     Prop {
         uid: u32,
         groups: &'a Arc<[u16]>,
-        seat: crate::mesh_tag::PropSeat,
+        interior: bool,
     },
 }
 
@@ -229,20 +229,19 @@ impl StaticMerge {
                         parts: Vec::new(),
                         objects: Vec::new(),
                         spheres: Vec::new(),
-                        slots: Vec::new(),
+                        interior: false,
                         verts: 0,
                         blend,
                         kind,
                         last_add: frame,
                     })
             }
-            MergeSite::Prop { uid, groups, seat } => {
-                // A prop the probe table refused stays its own entity: a blob bakes one slot per
-                // part, and a slotless part among probed ones leaves that list short — the bake
-                // then indexes past it. It also keeps its matte tag, which a blob has no bit for.
-                if matches!(seat, crate::mesh_tag::PropSeat::Matte) {
-                    return false;
-                }
+            MergeSite::Prop {
+                uid,
+                groups,
+                interior,
+            } => {
+                // One placement's props share its rooms, so the key's class is uniform.
                 let acc = self
                     .props
                     .entry((*uid, Arc::clone(groups), mat.clone()))
@@ -250,17 +249,13 @@ impl StaticMerge {
                         parts: Vec::new(),
                         objects: Vec::new(),
                         spheres: Vec::new(),
-                        slots: Vec::new(),
+                        interior: *interior,
                         verts: 0,
                         blend,
                         kind,
                         last_add: frame,
                     });
-                if let Some(slot) = seat.slot() {
-                    acc.slots.push(u32::from(slot));
-                }
-                // A key is all interior or all exterior; a ragged slot list misindexes the bake.
-                debug_assert!(acc.slots.is_empty() || acc.slots.len() == acc.parts.len() + 1);
+                debug_assert_eq!(acc.interior, *interior);
                 acc
             }
             // WMO group geometry never merges: each batch owns its material. Census only.
@@ -436,7 +431,7 @@ pub(super) fn flush_static_merge(
                         parts: &parts,
                         objects: &objects,
                         spheres: &spheres,
-                        slots: &[],
+                        interior: false,
                         blend: cell.blend,
                         kind: cell.kind,
                     },
@@ -581,20 +576,18 @@ fn spawn_blob(
         parts,
         objects,
         spheres,
-        slots,
+        interior,
         blend,
         kind,
     } = src;
     let n = parts.len();
     // `center` is the blob's transparent sort key (the mesh is baked around it); at the world
     // origin a fader blob would sort first and hide what is behind it.
-    let (mesh, mn, mx, center) =
-        merged_static_mesh_faded(parts, spheres, (!slots.is_empty()).then_some(slots));
-    // An interior blob's tag keeps the INTERIOR_FOG bit; the vertices carry the slot.
-    let tag = if slots.is_empty() {
-        alpha_bits(1.0)
-    } else {
-        crate::mesh_tag::probe_bits(0)
+    let (mesh, mn, mx, center) = merged_static_mesh_faded(parts, spheres);
+    // An interior blob's tag keeps the INTERIOR_FOG bit.
+    let tag = match interior {
+        true => crate::mesh_tag::interior_prop_tag(),
+        false => alpha_bits(1.0),
     };
     let mut blob = commands.spawn((
         Mesh3d(meshes.add(mesh)),
@@ -638,7 +631,7 @@ fn spawn_blob(
 mod tests {
     use super::super::{ModelHandle, Placement, Placements, TerrainStreamer, TileState, ViewFocus};
     use super::*;
-    use benilla_assets::{ATTRIBUTE_WOW_FADE_SPHERE, ATTRIBUTE_WOW_MERGED_SLOT};
+    use benilla_assets::ATTRIBUTE_WOW_FADE_SPHERE;
     use bevy::app::TaskPoolPlugin;
     use bevy::ecs::system::RunSystemOnce;
 
@@ -740,39 +733,6 @@ mod tests {
         assert!(merge.doodads.is_empty() && merge.props.is_empty());
     }
 
-    /// A prop the probe table refused must not join a blob of probed ones: the blob bakes a slot
-    /// per part, and a part without one left the list a part short — an out-of-bounds index in the
-    /// bake, in a room whose table had just filled.
-    #[test]
-    fn a_matte_prop_stays_out_of_its_rooms_blob() {
-        use crate::mesh_tag::PropSeat;
-        let mut merge = StaticMerge::default();
-        let mat = Handle::<WowModelMaterial>::default();
-        let rooms: Arc<[u16]> = Arc::from([3u16].as_slice());
-        let mut divert = |seat| {
-            merge.divert(
-                &MergeSite::Prop {
-                    uid: 7,
-                    groups: &rooms,
-                    seat,
-                },
-                0,
-                &mat,
-                &geometry(3),
-                Transform::IDENTITY,
-                Vec4::new(0.0, 0.0, 0.0, f32::INFINITY),
-                ModelBlend::Opaque,
-                ModelKind::Doodad,
-                &object(),
-            )
-        };
-        assert!(divert(PropSeat::Probe(11)));
-        assert!(!divert(PropSeat::Matte), "the caller spawns it itself");
-        assert!(divert(PropSeat::Probe(12)));
-        let acc = merge.props.values().next().expect("the room's blob");
-        assert_eq!((acc.parts.len(), acc.slots.len()), (2, 2));
-    }
-
     fn blank_placement(portal_instance: Option<Entity>) -> Placement {
         Placement {
             model: ModelHandle::M2(Default::default()),
@@ -790,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn interior_prop_blob_carries_rooms_and_baked_slots() {
+    fn interior_prop_blob_carries_rooms_and_the_fog_tag() {
         let mut app = test_app();
         app.world_mut().resource_mut::<ViewFocus>().paced = false;
         let instance = app.world_mut().spawn_empty().id();
@@ -802,12 +762,12 @@ mod tests {
         {
             let mut merge = app.world_mut().resource_mut::<StaticMerge>();
             let mat = Handle::<WowModelMaterial>::default();
-            for slot in [11u16, 12] {
+            for _ in 0..2 {
                 assert!(merge.divert(
                     &MergeSite::Prop {
                         uid: 7,
                         groups: &rooms,
-                        seat: crate::mesh_tag::PropSeat::Probe(slot),
+                        interior: true,
                     },
                     0,
                     &mat,
@@ -829,22 +789,12 @@ mod tests {
         let vis = app.world().get::<WmoGroupVis>(blob).unwrap();
         assert_eq!(vis.instance, instance);
         assert_eq!(&*vis.groups, &[3, 5]);
-        // The tag keeps the interior-fog bit; its slot half is dead (probe 0).
+        // One blob for both parts, tagged with the interior-fog bit.
         let tag = app.world().get::<MeshTag>(blob).unwrap();
-        assert_eq!(tag.0, crate::mesh_tag::probe_bits(0));
-        let mesh3d = app.world().get::<Mesh3d>(blob).unwrap().0.clone();
-        let meshes = app.world().resource::<Assets<Mesh>>();
-        let mesh = meshes.get(&mesh3d).unwrap();
-        // 3 verts per part, slots 11 then 12 replicated per vertex.
-        match mesh.attribute(ATTRIBUTE_WOW_MERGED_SLOT).unwrap() {
-            bevy::mesh::VertexAttributeValues::Uint32(v) => {
-                assert_eq!(v, &[11, 11, 11, 12, 12, 12]);
-            }
-            other => panic!("slot attribute has the wrong format: {other:?}"),
-        }
+        assert_eq!(tag.0, crate::mesh_tag::interior_prop_tag());
     }
 
-    /// An exterior prop blob bakes no slot attribute; one no room names takes no vis key or tag.
+    /// An exterior prop blob no room names takes no vis key or interior tag.
     #[test]
     fn exterior_and_unnamed_prop_blobs_stay_plain() {
         let mut app = test_app();
@@ -861,7 +811,7 @@ mod tests {
                 &MergeSite::Prop {
                     uid: 9,
                     groups: &rooms,
-                    seat: crate::mesh_tag::PropSeat::Exterior,
+                    interior: false,
                 },
                 0,
                 &mat,
@@ -880,6 +830,7 @@ mod tests {
         assert_eq!(owned.len(), 1);
         let blob = owned[0];
         assert!(app.world().get::<WmoGroupVis>(blob).is_none());
+        assert_eq!(app.world().get::<MeshTag>(blob).unwrap().0, alpha_bits(1.0));
         assert!(app
             .world()
             .get::<crate::exterior_cull::ExteriorScene>(blob)
@@ -887,7 +838,6 @@ mod tests {
         let mesh3d = app.world().get::<Mesh3d>(blob).unwrap().0.clone();
         let meshes = app.world().resource::<Assets<Mesh>>();
         let mesh = meshes.get(&mesh3d).unwrap();
-        assert!(mesh.attribute(ATTRIBUTE_WOW_MERGED_SLOT).is_none());
         assert!(mesh.attribute(ATTRIBUTE_WOW_FADE_SPHERE).is_some());
     }
 

@@ -36,15 +36,10 @@ pub(super) struct EntityPart {
     /// The skinned form of [`Self::mesh`], which an animated M2 instance draws.
     pub(super) skinned_mesh: Option<Handle<Mesh>>,
     pub(super) material: Handle<WowModelMaterial>,
-    /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
-    /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
-    pub(super) material_interior: Option<Handle<WowModelMaterial>>,
-    /// The interior-prop variant, whose `MeshTag` the shader reads as an SH-probe slot. Units and
-    /// GameObjects alike take it: the reference registers every entity M2 with one entity-node fill
-    /// (`Node::SetModel` `0x6716f0`), so one law lights them all indoors (`0x6a7300`).
-    pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,
-    /// The bake variant's blend form, so a fading bake-lit part keeps its probe light.
-    pub(super) material_interior_bake_blend: Option<Handle<WowModelMaterial>>,
+    /// Whether the interior classifier ([`benilla_world::interior`]) tags this part indoors or
+    /// out: every M2 part, units and GameObjects alike. A WMO-display part's surfaces carry their
+    /// own interior flag, so it is not classified.
+    pub(super) classified: bool,
     /// The exterior material's blend form, worn during the spawn appear-fade (`RenderFade`).
     pub(super) fade_blend: Option<Handle<WowModelMaterial>>,
     /// The depth-prime form ([`benilla_world::model_render::zfill_material`], the reference's
@@ -169,9 +164,9 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height (`0x711a20`): a file
     /// constant, so the bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
-    /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
-    /// GameObject (the reference's `[def+0x5c]` anchor).
-    pub(super) bake_center_local: Vec3,
+    /// The vertex-box centre in Bevy model space: a GameObject's containment attach point (the
+    /// reference's `[node+0x5c]`).
+    pub(super) body_center_local: Vec3,
     /// MD20 `GlobalModelFlags & 3` (`0x7106c0`): `1` pitches to the slope, `3` pitches and rolls,
     /// anything else stays level.
     pub(super) terrain_tilt: u8,
@@ -296,7 +291,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         pane_camera: None,
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
-        bake_center_local: Vec3::ZERO,
+        body_center_local: Vec3::ZERO,
         terrain_tilt: 0,
         is_character_body: false,
     }
@@ -348,7 +343,7 @@ pub(super) fn build_parts(
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
-    let mut bake_center_local = Vec3::ZERO;
+    let mut body_center_local = Vec3::ZERO;
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -378,7 +373,7 @@ pub(super) fn build_parts(
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
             // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
-            bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
+            body_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
                 benilla_assets::coords::wow_to_bevy([
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
                     (b.bbox_min[1] + b.bbox_max[1]) * 0.5,
@@ -427,9 +422,7 @@ pub(super) fn build_parts(
                         aabb: stat_forms.get(pi).and_then(|(_, a)| *a),
                         skinned_mesh: skin_forms.get(pi).cloned(),
                         material: v.steady,
-                        material_interior: Some(v.interior),
-                        material_interior_bake: Some(v.interior_bake),
-                        material_interior_bake_blend: Some(v.interior_bake_blend),
+                        classified: true,
                         fade_blend: Some(v.fade_blend),
                         zfill: v.zfill,
                         blend: sub.blend,
@@ -482,11 +475,9 @@ pub(super) fn build_parts(
                     material: mats
                         .steady(sub, sub.texture.clone(), 0)
                         .expect("light buffer checked at entry"),
-                    material_interior: None, // interior is baked into `material`
-                    material_interior_bake: None, // never the M2 footprint lane
-                    material_interior_bake_blend: None,
-                    fade_blend: None, // WMO-display GameObjects do not appear-fade
-                    zfill: None,      // so no depth-prime form either
+                    classified: false, // the group's own interior flag is in `material`
+                    fade_blend: None,  // WMO-display GameObjects do not appear-fade
+                    zfill: None,       // so no depth-prime form either
                     blend: sub.blend,
                     additive: false, // WMO MOMT has no additive mode
                     two_sided: sub.two_sided,
@@ -525,7 +516,7 @@ pub(super) fn build_parts(
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;
-    dm.bake_center_local = bake_center_local;
+    dm.body_center_local = body_center_local;
     dm.terrain_tilt = terrain_tilt;
 }
 

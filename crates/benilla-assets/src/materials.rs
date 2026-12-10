@@ -290,14 +290,6 @@ impl MaterialExtension for WowModelExt {
                 }
             }
             attrs.push(crate::ATTRIBUTE_WOW_FADE_SPHERE.at_shader_location(12));
-            // An interior-prop blob's baked SH-probe slot replaces the per-entity MeshTag payload.
-            if layout.0.contains(crate::ATTRIBUTE_WOW_MERGED_SLOT) {
-                descriptor.vertex.shader_defs.push("WOW_MERGED_SLOT".into());
-                if let Some(fragment) = descriptor.fragment.as_mut() {
-                    fragment.shader_defs.push("WOW_MERGED_SLOT".into());
-                }
-                attrs.push(crate::ATTRIBUTE_WOW_MERGED_SLOT.at_shader_location(13));
-            }
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {

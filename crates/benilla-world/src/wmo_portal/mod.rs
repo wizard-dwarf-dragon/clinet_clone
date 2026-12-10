@@ -1514,10 +1514,8 @@ mod tests {
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
-            doodad_base: Default::default(),
-            doodad_owner: Default::default(),
+            doodad_interior: Vec::new(),
             doodad_groups: Default::default(),
         }
     }

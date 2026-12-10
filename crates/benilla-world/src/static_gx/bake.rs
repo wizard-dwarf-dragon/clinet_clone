@@ -302,11 +302,8 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             | (u32::from(has_vc) * WORD_HAS_VC)
             // MONKEY (wind): only classified alpha-tested tree/bush leaf cards carry this bit.
             | (u32::from(item.foliage_wind) * WORD_FOLIAGE_WIND)
-            // An interior prop is WORD_INTERIOR without WORD_WMO; a slot-less prop keeps the
-            // exterior law, as on the entity path.
-            | item.prop.as_ref().map_or(0, |p| {
-                u32::from(p.slot.is_some()) * WORD_INTERIOR
-            })
+            // An interior prop is WORD_INTERIOR without WORD_WMO, as on the entity path.
+            | item.prop.as_ref().map_or(0, |p| u32::from(p.interior) * WORD_INTERIOR)
             | item.wmo.as_ref().map_or(0, |w| {
                 WORD_WMO
                     | (u32::from(w.interior) * WORD_INTERIOR)
@@ -373,7 +370,6 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             group: sel_group,
             order: item.wmo.as_ref().map_or(0, |w| w.order),
             sidn: item.wmo.as_ref().map_or([0; 3], |w| w.sidn),
-            slot: item.prop.as_ref().and_then(|p| p.slot).unwrap_or(0),
         });
     }
     // The shader rebuilds world = v + origin. The origin is the f32-rounded centre and the
@@ -729,26 +725,26 @@ mod tests {
     }
 
     #[test]
-    fn a_prop_region_bakes_set_ranges_and_slots() {
+    fn a_prop_region_bakes_set_ranges_and_the_interior_word() {
         let mut gx = StaticGx::default();
         let g = tri([0.0; 3]);
         let instance = Entity::PLACEHOLDER;
         let rooms_a: Arc<[u16]> = Arc::from([3u16].as_slice());
         let rooms_b: Arc<[u16]> = Arc::from([5u16, 8].as_slice());
-        let mk = |groups: &Arc<[u16]>, slot| super::super::GxPropBatch {
+        let mk = |groups: &Arc<[u16]>, interior| super::super::GxPropBatch {
             instance,
             groups: Arc::clone(groups),
-            slot,
+            interior,
         };
         // Set B arrives first, so the dedup gives B index 0 and A index 1.
         let mut b = batch(&g, Vec3::new(1.0, 0.0, 1.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_b, Some(42)));
+        b.prop = Some(mk(&rooms_b, true));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::new(2.0, 0.0, 2.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_a, None));
+        b.prop = Some(mk(&rooms_a, false));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::new(3.0, 0.0, 3.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_b, Some(43)));
+        b.prop = Some(mk(&rooms_b, true));
         assert!(gx.divert(b));
         let state = gx.props.get_mut(&instance).expect("the instance's region");
         state.items.sort_by_key(|i| {
@@ -764,14 +760,10 @@ mod tests {
             baked.draws.iter().map(|d| d.group).collect::<Vec<_>>(),
             vec![Some(0), Some(0), Some(1)]
         );
-        assert_eq!(
-            baked.draws.iter().map(|d| d.slot).collect::<Vec<_>>(),
-            vec![42, 43, 0]
-        );
         let mut sets: Vec<u16> = baked.groups.iter().map(|(s, _)| *s).collect();
         sets.sort_unstable();
         assert_eq!(sets, vec![0, 1]);
-        // Slotted: INTERIOR without WMO. Slot-less: no INTERIOR bit.
+        // Interior: INTERIOR without WMO. Exterior: no INTERIOR bit.
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
             mesh.attribute(ATTRIBUTE_GX_WORD)

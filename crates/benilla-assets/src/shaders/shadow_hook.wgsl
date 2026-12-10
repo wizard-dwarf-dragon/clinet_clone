@@ -503,7 +503,7 @@ fn torch_cube_shadow(
 // `mat4x4 * vec4`, a 2x2 solve) to build the receiver-plane gradient, then a dot-clamp-add — about
 // 5 ALU — on each of the 4 search taps and 4 or 8 PCF taps. The gradient cannot hoist out of the
 // receivers' per-fixture loop (it depends on the fixture's own face matrix), but it is bounded by
-// `EXT_SEL_SHADOWED` there exactly as the taps are.
+// the receiver's per-fixture shadow gate there exactly as the taps are.
 fn torch_map_shadow(
     view_proj: mat4x4<f32>,
     rect: vec4<f32>,

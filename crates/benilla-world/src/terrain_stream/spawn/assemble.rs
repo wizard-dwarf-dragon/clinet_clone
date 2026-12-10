@@ -13,7 +13,7 @@ use bevy::render::render_resource::Buffer;
 use crate::billboard::BillboardCard;
 use crate::doodad_anim::DoodadAnimHost;
 use crate::model_fade::DoodadFade;
-use crate::model_render::{model_material, MaterialCache, ShadeSel};
+use crate::model_render::{model_material, MaterialCache};
 use crate::model_render::{ModelKind, ModelPart};
 use benilla_assets::materials::{TorchBinds, WowModelMaterial};
 
@@ -66,11 +66,9 @@ pub fn spawn_model_entities(
     transform: Transform,
     // The placement's pick identity: a diverted batch spawns no entity, so its lane carries this.
     object: &Arc<crate::interact::WorldObject>,
-    // The light family (`ShadeSel`); WMO group geometry and interior props ignore it.
-    shade: ShadeSel,
-    // Where an interior M2 prop's light comes from, carried in `MeshTag` on every batch, cards
-    // included: its SH-probe slot, or the room's day/night lane when the table had none.
-    seat: crate::mesh_tag::PropSeat,
+    // An M2 prop named only by interior groups: every batch, cards included, takes the authored
+    // indoor surface and the room's fog bit; WMO group geometry carries its own per-batch flag.
+    interior_prop: bool,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
     // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
     // world point to measure from; the mesh lane then builds a bare sphere from `radius`.
@@ -84,10 +82,6 @@ pub fn spawn_model_entities(
     uv_reg: &mut crate::doodad_anim::UvAnimMaterials,
     tint_reg: &mut crate::doodad_anim::TintAnimMaterials,
     anim_table: &mut crate::mat_anim_table::MatAnimTable,
-    // A WMO prop hosted on a streamed entity (a transport's cargo): every batch, cards included,
-    // then gets `DoodadDefLit`, as its light is its own `CMapDoodadDef`'s, not its host's. This
-    // is the lane; `card_owner` only says whether the prop has cards to follow.
-    entity_hosted: bool,
     // On a streamed entity, the anchor a boneless model's cards follow instead of a baked pivot;
     // those cards stay world roots, out of the returned list.
     card_owner: Option<Entity>,
@@ -153,15 +147,13 @@ pub fn spawn_model_entities(
         // a WMO batch also takes it into the clip-z nudge, as the reference draws MOBA batches in
         // strict file order (`0x6b4f10`/`0x6b5190`).
         let batch_order = u16::try_from(batch_idx + 1).unwrap_or(u16::MAX);
-        let interior = sub.interior || seat.is_interior();
+        let interior_prop = interior_prop && !is_wmo;
+        let interior = sub.interior || interior_prop;
         // A billboard card culls by its `0x04` flag like any batch: the bone turns +X to the
         // viewer and the cull is GL_BACK/CCW (`0x70c2b3`), so a −X card is meant to go unseen.
         let two_sided = sub.two_sided;
-        // An interior M2 prop's batches carry its SH-probe slot, cards included: the reference
-        // shades every batch of an object through one light node.
-        let interior_probe = !is_wmo && seat.slot().is_some();
-        // Only a non-card interior batch is steady; a card still fades with its lamp.
-        let steady_interior_prop = interior_probe && sub.billboard.is_none();
+        // Only a non-card interior prop batch is steady; a card still fades with its lamp.
+        let steady_interior_prop = interior_prop && sub.billboard.is_none();
         // A batch whose UV or tint loop differs by sequence gets a material keyed by this
         // placement's host, since placements re-roll their variations independently. Without a
         // host it shares and stays at the built seed.
@@ -182,13 +174,11 @@ pub fn spawn_model_entities(
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-            shade,
             batch_order,
             sub.uv_anim.as_ref(),
             sub.rgb_anim.as_ref(),
             sub.wmo_batch,
             sub.sidn,
-            sub.window,
             false, // the world streamer never spawns a skybox
             light,
             torch,
@@ -220,13 +210,11 @@ pub fn spawn_model_entities(
                 sub.no_depth_test,
                 sub.fog_policy,
                 sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-                shade,
                 batch_order,
                 sub.uv_anim.as_ref(),
                 sub.rgb_anim.as_ref(),
                 sub.wmo_batch,
                 sub.sidn,
-                sub.window,
                 false, // the world streamer never spawns a skybox
                 light,
                 torch,
@@ -256,13 +244,11 @@ pub fn spawn_model_entities(
                     sub.no_depth_test,
                     sub.fog_policy,
                     sub.env_map,
-                    shade,
                     batch_order,
                     sub.uv_anim.as_ref(),
                     sub.rgb_anim.as_ref(),
                     sub.wmo_batch,
                     sub.sidn,
-                    sub.window,
                     false,
                     light,
                     torch,
@@ -279,7 +265,7 @@ pub fn spawn_model_entities(
                 || seq_owner.is_some()
                 || sub.uv_anim.is_some()
                 || sub.rgb_anim.is_some(),
-            interior_prop: interior_probe,
+            interior_prop,
             order_free: matches!(sub.blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
                 && !sub.additive,
             never_fade: fade.radius > crate::model_fade::NEVER_FADE_RADIUS,
@@ -384,7 +370,7 @@ pub fn spawn_model_entities(
                     crate::static_gx::GxSite::Prop {
                         instance,
                         groups,
-                        slot,
+                        interior,
                     } if !is_wmo && class.merges() => {
                         if steady_interior_prop || class.never_fade {
                             Some((
@@ -393,7 +379,7 @@ pub fn spawn_model_entities(
                                 Some(crate::static_gx::GxPropBatch {
                                     instance: *instance,
                                     groups: std::sync::Arc::clone(groups),
-                                    slot: *slot,
+                                    interior: *interior,
                                 }),
                                 None,
                             ))
@@ -507,18 +493,11 @@ pub fn spawn_model_entities(
                 );
             }
         }
-        // `MeshTag`: the seat's own encoding ([`crate::mesh_tag::PropSeat::spawn_tag`]) — the
-        // probe payload for a seated interior prop, the matte-indoor room lane for one the table
-        // had no slot for, the plain opaque payload for anything else. WMO group geometry lights
-        // itself from its vertex colours and takes no seat. `probe_slot` feeds both the tag and
-        // `InteriorProbePayload` below, so the payload's writer and readers cannot disagree.
-        let seat = if is_wmo {
-            crate::mesh_tag::PropSeat::Exterior
-        } else {
-            seat
-        };
-        let probe_slot = seat.slot();
-        let mesh_tag = MeshTag(seat.spawn_tag());
+        // `MeshTag`: an interior prop's room fog, else the plain opaque payload.
+        let mesh_tag = MeshTag(match interior_prop {
+            true => crate::mesh_tag::interior_prop_tag(),
+            false => crate::mesh_tag::alpha_bits(1.0),
+        });
         // A billboard card's transform is the billboard system's; it still fades with its doodad,
         // from its pivot, where the mesh is centred (`ZERO`).
         let (entity, fade_center) = if let Some(info) = &sub.billboard {
@@ -596,20 +575,6 @@ pub fn spawn_model_entities(
             (entity, local_center)
         };
         by_batch[batch_idx] = Some(entity);
-        // Says the payload is a probe slot, so the exterior-payload writer passes it by; cards too,
-        // as `entity_shade` reaches a card by walking up from its owner.
-        if probe_slot.is_some() {
-            commands
-                .entity(entity)
-                .insert(crate::mesh_tag::InteriorProbePayload);
-        }
-        // On the entity-hosted lane the batch is lit by its own doodad def, not its host; set
-        // here as only this site reaches every batch, cards included.
-        if entity_hosted {
-            commands
-                .entity(entity)
-                .insert(crate::entity_shade::DoodadDefLit);
-        }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
         // which the visibility authority composes into the tag and the A ≤ 0 cull.

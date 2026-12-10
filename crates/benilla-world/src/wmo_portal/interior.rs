@@ -35,7 +35,7 @@ use benilla_assets::{AdtTile, WmoModel};
 
 use super::seed::{area_down_ray, down_ray_claim, down_ray_seeds, up_ray_claim, DownRayClaim};
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
-use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer};
+use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 
 /// The WMO interior the player is in: the `WMOAreaTable` keys of the group owning the nearest
 /// surface under the probe ([`down_ray_seeds`]), or `None` in the open world.
@@ -354,7 +354,7 @@ pub fn indoors_at<'a>(
             LightAttach::DownRay,
         )
         .0,
-        IndoorVerdict::DayNight | IndoorVerdict::Baked { .. }
+        IndoorVerdict::Indoors
     )
 }
 
@@ -371,29 +371,17 @@ pub enum LightAttach {
     Containment,
 }
 
-/// A position's interior light verdict, with the footprint bake when indoors.
+/// A position's indoor verdict: the lighting class of the nearest WMO face under it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IndoorVerdict {
-    /// No WMO face under the position: the exterior law, MCSH-driven 2.5/0.5 intensity.
+    /// No WMO face under the position, or an outdoor-class one (`MOGI & 0x48`) is nearest.
     Outdoors,
-    /// An outdoor-class WMO face (`MOGI & 0x48`) is nearest: the exterior law at the forced-lit
-    /// 2.5, not sampling the terrain MCSH beneath (`0x6a8a20` sets skip-shadow `[node+0xd] |= 0x2`
-    /// on its WMO branch for every node subclass, `0x6a8bc7`).
-    OutdoorsOnWmo,
-    /// Indoors, but the footprint ray missed every MOCV face or the hit face's MOPY bit 0x1
-    /// selects the exterior colours (`0x6a8410`): the plain matte variant.
-    DayNight,
-    /// Indoors over a baked floor: the hit's barycentric MOCV bytes and the hit group's MOLR lobes
-    /// in world (Bevy) space, colour × intensity.
-    Baked {
-        mocv: [u8; 3],
-        lobes: Vec<PropLobeLight>,
-    },
+    /// An interior-class WMO face is nearest.
+    Indoors,
 }
 
-/// A position's interior light verdict: the [`down_ray_claim`] classify runs per placement and the
-/// nearest claim across placements wins, the client's one global nearest hit. An interior winner
-/// runs the footprint ray on that placement's mesh (`0x6717d0` → `0x69e4c0`); the MOLR lobes come
-/// from the footprint hit's group, where the reference's link between the two rays is untraced.
+/// A position's indoor verdict: the [`down_ray_claim`] classify runs per placement and the nearest
+/// claim across placements wins, the client's one global nearest hit.
 ///
 /// `anchor_world` is the attach's anchor ([`LightAttach`]). Also returns the winning room as
 /// `(key, group)`, or `None` outdoors: the per-(instance, group) render record the attach creates
@@ -408,7 +396,7 @@ pub fn indoor_verdict_at<'a, K: Copy>(
 ) -> (IndoorVerdict, Option<(K, usize)>) {
     let probe_world = anchor_world + Vec3::Y * POSITION_PROBE_LIFT;
     let terrain = terrain_height_under(streamer, adt_tiles, probe_world);
-    let mut best: Option<(DownRayClaim, &WmoModel, &WmoPortalInstance, [f32; 3], K)> = None;
+    let mut best: Option<(DownRayClaim, K)> = None;
     // The containment lane's upward retry (`0x6a9093`, +1000 yd) runs only when the whole downward
     // pass found nothing, so no claim is arbitrated against one cast the other way.
     let instances: Vec<(K, &WmoPortalInstance)> = instances.into_iter().collect();
@@ -450,60 +438,18 @@ pub fn indoor_verdict_at<'a, K: Copy>(
                 continue;
             };
             if best.as_ref().is_none_or(|(b, ..)| claim.depth < b.depth) {
-                best = Some((claim, model, inst, probe_local, key));
+                best = Some((claim, key));
             }
         }
     }
-    let Some((claim, model, inst, probe_local, key)) = best else {
+    let Some((claim, key)) = best else {
         return (IndoorVerdict::Outdoors, None);
     };
     if claim.outdoor {
-        return (IndoorVerdict::OutdoorsOnWmo, None);
+        return (IndoorVerdict::Outdoors, None);
     }
-    // The room is the attach ray's group (`0x6a8a20`), not the footprint sample's: the render
-    // record hangs off the attach, and the footprint ray only picks the bake colours.
-    let room = Some((key, claim.group));
-    // The footprint sample, on the winning placement only (an unbounded upward retry would let a
-    // deck overhead adopt a unit in the open); the down-ray lane never retries upward (`0x6a8ab0`).
-    let sample = footprint_sample(model, probe_local).or_else(|| {
-        matches!(attach, LightAttach::Containment)
-            .then(|| footprint_sample_above(model, probe_local))
-            .flatten()
-    });
-    let Some((gi, mocv, mopy_daynight)) = sample else {
-        return (IndoorVerdict::DayNight, room);
-    };
-    if mopy_daynight {
-        return (IndoorVerdict::DayNight, room);
-    }
-    let lobes = model
-        .group_light_refs
-        .get(gi)
-        .into_iter()
-        .flatten()
-        .filter_map(|&li| model.lights.get(li as usize))
-        .filter(|l| l.is_omni())
-        .map(|l| PropLobeLight {
-            pos: inst
-                .world_from_local
-                .transform_point3(wow_to_bevy(l.position)),
-            color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-            atten_start: l.attenuation_start,
-            atten_end: l.attenuation_end,
-        })
-        .collect();
-    (IndoorVerdict::Baked { mocv, lobes }, room)
-}
-
-/// The footprint down-ray: the nearest render face below the probe in the interior groups (faces
-/// pre-filtered by the client's BSP mask 0x88), with its group, its barycentric MOCV in bytes
-/// (`0x6a77e0` takes a byte colour) and whether MOPY bit 0x1 selects day/night. An exact tie keeps
-/// the later face (`0x6bc780`), in face order rather than BSP order; no floor was seen with one.
-pub(super) fn footprint_sample(
-    model: &WmoModel,
-    probe_local: [f32; 3],
-) -> Option<(usize, [u8; 3], bool)> {
-    footprint_scan(model, probe_local, false, None).map(|(g, c, m, _)| (g, c, m))
+    // The room is the attach ray's group (`0x6a8a20`): the per-room render record hangs off it.
+    (IndoorVerdict::Indoors, Some((key, claim.group)))
 }
 
 /// The footstep material ray, the second of the client's two: re-cast over `group`'s render faces,
@@ -514,7 +460,7 @@ pub(crate) fn surface_terrain_sample(
     group: usize,
     probe_local: [f32; 3],
 ) -> Option<u32> {
-    let (_, _, _, material) = footprint_scan(model, probe_local, false, Some(group))?;
+    let (_, material) = footprint_scan(model, probe_local, Some(group))?;
     // The client indexes MOMT unchecked, safe because every `0xFF` face was dropped at parse.
     model
         .material_ground_type
@@ -522,36 +468,26 @@ pub(crate) fn surface_terrain_sample(
         .copied()
 }
 
-/// The containment attach's upward retry (`0x6a908d`, re-cast to `anchor.z + 1000`): the nearest
-/// render face above the probe.
-pub(super) fn footprint_sample_above(
-    model: &WmoModel,
-    probe_local: [f32; 3],
-) -> Option<(usize, [u8; 3], bool)> {
-    footprint_scan(model, probe_local, true, None).map(|(g, c, m, _)| (g, c, m))
-}
-
-/// The footprint and material rays: `up` flips which side of the probe a face must lie on (the
-/// nearest in the cast's direction wins); `only_group` holds the material ray to the group the
-/// arbitration chose, since the nearest render face overall can belong to another.
+/// The material ray: the nearest render face below the probe (faces pre-filtered by the client's
+/// BSP mask 0x88), as `(group, MOPY material)`. `only_group` holds it to the group the arbitration
+/// chose, since the nearest render face overall can belong to another. An exact tie keeps the later
+/// face (`0x6bc780`), in face order rather than BSP order.
 fn footprint_scan(
     model: &WmoModel,
     probe_local: [f32; 3],
-    up: bool,
     only_group: Option<usize>,
-) -> Option<(usize, [u8; 3], bool, u8)> {
+) -> Option<(usize, u8)> {
     let (px, py, pz) = (probe_local[0], probe_local[1], probe_local[2]);
-    let mut best: Option<(f32, usize, [f32; 3], bool, u8)> = None;
+    let mut best: Option<(f32, usize, u8)> = None;
     for (gi, fp) in model.group_footprints.iter().enumerate() {
         let Some(fp) = fp else { continue };
         if only_group.is_some_and(|g| g != gi) {
             continue;
         }
         // Broad phase on the face-derived bounds, never an authored box, so the cull is exact: skip
-        // a group whose XY bounds exclude the column or whose faces all lie past the probe.
+        // a group whose XY bounds exclude the column or whose faces all lie above the probe.
         if let Some(Some((min, max))) = model.group_footprint_bounds.get(gi) {
-            let past_probe = if up { max[2] < pz } else { min[2] > pz };
-            if px < min[0] || px > max[0] || py < min[1] || py > max[1] || past_probe {
+            if px < min[0] || px > max[0] || py < min[1] || py > max[1] || min[2] > pz {
                 continue;
             }
         }
@@ -580,42 +516,18 @@ fn footprint_scan(
                 return;
             }
             let z = wa * a[2] + wb * b[2] + wc * c[2];
-            let (past_probe, farther) = match up {
-                false => (z > pz, best.is_some_and(|(bz, ..)| z < bz)),
-                true => (z < pz, best.is_some_and(|(bz, ..)| z > bz)),
-            };
-            if past_probe || farther {
+            if z > pz || best.is_some_and(|(bz, ..)| z < bz) {
                 return;
             }
-            let (Some(ca), Some(cb), Some(cc)) = (
-                fp.mocv.get(tri[0] as usize),
-                fp.mocv.get(tri[1] as usize),
-                fp.mocv.get(tri[2] as usize),
-            ) else {
-                return;
-            };
-            let mocv = [
-                wa * f32::from(ca[0]) + wb * f32::from(cb[0]) + wc * f32::from(cc[0]),
-                wa * f32::from(ca[1]) + wb * f32::from(cb[1]) + wc * f32::from(cc[1]),
-                wa * f32::from(ca[2]) + wb * f32::from(cb[2]) + wc * f32::from(cc[2]),
-            ];
-            let mopy = fp.mopy_flags.get(ti).is_some_and(|f| f & 0x1 != 0);
             let material = fp.mopy_material.get(ti).copied().unwrap_or(0xFF);
-            best = Some((z, gi, mocv, mopy, material));
+            best = Some((z, gi, material));
         };
         match model.group_footprint_grids.get(gi).and_then(Option::as_ref) {
             Some(grid) => grid.candidates(px, py).for_each(&mut consider),
             None => (0..fp.indices.len() / 3).for_each(&mut consider),
         }
     }
-    best.map(|(_, gi, mocv, mopy, material)| {
-        (
-            gi,
-            mocv.map(|v| v.round().clamp(0.0, 255.0) as u8),
-            mopy,
-            material,
-        )
-    })
+    best.map(|(_, gi, material)| (gi, material))
 }
 
 /// Whether a probe column (model-local) can hit any of a building's collision faces: inside the
@@ -679,10 +591,8 @@ mod tests {
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
-            doodad_base: Default::default(),
-            doodad_owner: Default::default(),
+            doodad_interior: Vec::new(),
             doodad_groups: Default::default(),
         }
     }
@@ -775,9 +685,9 @@ mod tests {
             for gy in -2..=50 {
                 let probe = [gx as f32 * 1.1, gy as f32 * 0.9, 3.0];
                 model.group_footprint_grids = Vec::new();
-                let linear = footprint_sample(&model, probe);
+                let linear = footprint_scan(&model, probe, None);
                 model.group_footprint_grids = grids.clone();
-                let indexed = footprint_sample(&model, probe);
+                let indexed = footprint_scan(&model, probe, None);
                 assert_eq!(
                     linear, indexed,
                     "column {probe:?}: the index changed the footprint verdict"
@@ -798,55 +708,20 @@ mod tests {
         model.group_footprints = two_group_footprints();
         // Over group 0's face; the unculled baseline first.
         let probe = [-1.0, -1.0, 2.0];
-        let unculled = footprint_sample(&model, probe);
-        assert_eq!(unculled, Some((0, [10, 20, 30], false)));
+        let unculled = footprint_scan(&model, probe, None);
+        assert_eq!(unculled, Some((0, 1)));
         model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
-        assert_eq!(footprint_sample(&model, probe), unculled);
+        assert_eq!(footprint_scan(&model, probe, None), unculled);
         // Between the groups: both agree on a miss.
         model.group_footprint_bounds = Vec::new();
-        assert_eq!(footprint_sample(&model, [50.0, 50.0, 2.0]), None);
+        assert_eq!(footprint_scan(&model, [50.0, 50.0, 2.0], None), None);
         model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
-        assert_eq!(footprint_sample(&model, [50.0, 50.0, 2.0]), None);
+        assert_eq!(footprint_scan(&model, [50.0, 50.0, 2.0], None), None);
         // Below every face: the min-z leg and the scan agree on a miss.
         model.group_footprint_bounds = Vec::new();
-        assert_eq!(footprint_sample(&model, [-1.0, -1.0, -1.0]), None);
+        assert_eq!(footprint_scan(&model, [-1.0, -1.0, -1.0], None), None);
         model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
-        assert_eq!(footprint_sample(&model, [-1.0, -1.0, -1.0]), None);
-    }
-
-    /// The containment attach's upward retry (`0x6a908d`): after a downward miss the nearest face
-    /// above answers, with the group, MOCV and MOPY it gives from below.
-    #[test]
-    fn the_upward_retry_finds_the_floor_a_sunk_object_sits_under() {
-        let mut model = bare_model();
-        model.group_footprints = two_group_footprints();
-        model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
-
-        // 2 cm under group 0's face at z = 0, as a portcullis spawned below its own slab sits.
-        let sunk = [-1.0, -1.0, -0.02];
-        assert_eq!(
-            footprint_sample(&model, sunk),
-            None,
-            "the downward leg has nothing below it — this is the whole defect"
-        );
-        assert_eq!(
-            footprint_sample_above(&model, sunk),
-            Some((0, [10, 20, 30], false)),
-            "the retry finds the slab it is sunk into, and reads the same bake"
-        );
-        // From above the legs swap roles: the retry must not become a second downward scan.
-        let over = [-1.0, -1.0, 2.0];
-        assert_eq!(
-            footprint_sample(&model, over),
-            Some((0, [10, 20, 30], false))
-        );
-        assert_eq!(
-            footprint_sample_above(&model, over),
-            None,
-            "nothing above the probe, so the retry declines rather than re-finding the floor"
-        );
-        // The upward leg honours the broad phase: group 1's face (z = 5) is off this column in XY.
-        assert_eq!(footprint_sample_above(&model, [-1.0, -1.0, 1.0]), None);
+        assert_eq!(footprint_scan(&model, [-1.0, -1.0, -1.0], None), None);
     }
 
     /// The derived bounds cover only vertices a face references: an orphan must not inflate them.

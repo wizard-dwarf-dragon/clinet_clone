@@ -93,9 +93,8 @@ impl PluginGroup for WorldPlugins {
             .add(crate::wind::WindPlugin)
             // The sun disc and glow halo (`CSky::Render`).
             .add(crate::sun::SunPlugin)
-            // The interior classifier: M2 entities in a WMO room lit off its baked floor colour.
+            // The indoor classifier: which WMO room an entity stands in (sky share, room fog).
             .add(crate::interior::InteriorPlugin)
-            .add(crate::entity_shade::EntityShadePlugin)
             // The world camera's pose, published before the viewer authorities below read it.
             .add(crate::view::ViewPlugin)
             // The WMO portal PVS: groups reachable from the camera's, applied by `model_render`.

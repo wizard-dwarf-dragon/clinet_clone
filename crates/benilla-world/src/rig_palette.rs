@@ -26,9 +26,9 @@ pub(crate) const MAX_PALETTE_BONES: usize = 131_072;
 /// Bytes a bone: 3 `vec4` rows of the affine.
 const BONE_BYTES: u64 = 48;
 
-/// Byte offset of the rig slot table (a base bone index a slot), after the prop-probe region.
+/// Byte offset of the rig slot table (a base bone index a slot), after the rain-shelter region.
 pub(crate) fn rig_table_region_offset() -> u64 {
-    crate::lighting::prop_probe_region_offset() + (7 * crate::lighting::MAX_PROP_PROBES * 16) as u64
+    crate::weather::shelter::region_offset() + crate::weather::shelter::REGION_BYTES
 }
 
 /// Byte offset of the rig origin table (a `vec4` a slot), after the tint table, as in the shader.
@@ -878,8 +878,7 @@ fn coalesce_ranges_with_gap(mut ranges: Vec<(u32, u32)>, gap: u32) -> Vec<(u32, 
 }
 
 /// `WOW_RIG_CENSUS=<secs>` (unparseable: 5): a periodic line of who holds the palette's slots, by
-/// lane, with a bones-per-slot histogram, denials, and the prop-probe table's occupancy: probes
-/// and rigs split the same 30 `MeshTag` payload bits, so a re-split must read both.
+/// lane, with a bones-per-slot histogram and denials.
 fn rig_census_every() -> Option<f32> {
     static EVERY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *EVERY.get_or_init(|| {
@@ -898,7 +897,6 @@ fn census_rig_palettes(
         Option<&crate::doodad_anim::DoodadAnimHost>,
         Has<crate::world_unit::WorldUnit>,
     )>,
-    probes: Res<crate::lighting::PropProbes>,
     mut palettes: ResMut<RigPalettes>,
     mut next: Local<f32>,
 ) {
@@ -935,12 +933,11 @@ fn census_rig_palettes(
     }
     let denied = std::mem::take(&mut palettes.denied);
     let (s, b, ps, pb) = palettes.occupancy();
-    let (p_live, p_peak) = probes.occupancy();
     eprintln!(
         "[rig-census] slots={s}/{} bones={b}/{MAX_PALETTE_BONES} peak={ps}/{pb} | \
          doodad={}({}) parked={}({}) unit={}({}) other={}({}) | \
          bones/slot ≤2:{} 3-4:{} 5-8:{} 9-16:{} 17-32:{} 33+:{} | \
-         denied +{denied} | probes {p_live}/{p_peak} of {} overflow {} coarse {}",
+         denied +{denied}",
         MAX_RIG_SLOTS - 1,
         doodad.0,
         doodad.1,
@@ -956,9 +953,6 @@ fn census_rig_palettes(
         hist[3],
         hist[4],
         hist[5],
-        crate::lighting::MAX_PROP_PROBES,
-        probes.overflow(),
-        probes.coarse_shares(),
     );
 }
 

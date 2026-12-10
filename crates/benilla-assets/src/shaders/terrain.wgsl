@@ -57,10 +57,9 @@ struct WowLight {
     light_spec: vec4<f32>,    // rgb = row 9 specular color; w = shininess (20). rgb == 0 disables.
     fog_color: vec4<f32>,     // rgb = row 7 fog (raw, gamma 0..1); w = enable (>0.5 ⇒ blend).
     fog_params: vec4<f32>,    // x = fog_start yd; y = fog_end yd; z = signed +sun / -moon shadow weight; w = farclip wall.
-    _sh: array<vec4<f32>, 6>, // rows 6-11: the model SH coeffs (live in wow_model.wgsl, 0354) — unread by terrain.
-    sh_c16: vec4<f32>,        // row 12: xyz the models' c16 quad band; .w a FREE lane (the 0273 point gain is retired).
+    _reserved_6_12: array<vec4<f32>, 7>, // rows 6-12: reserved (the retired SH sun lobe)
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches — unread by terrain.
-    grade: vec4<f32>,         // reserved (the 0282 interior A/B retired; 0163). Layout only.
+    grade: vec4<f32>,         // x = the SIDN night fraction (unread by terrain); yzw reserved.
     _wmo_fog: array<vec4<f32>, 2>, // rows 18-19: the interior fog triple — unread by terrain.
     // The dynamic point-light table (decision 0278), packed by `global_light::build_light_data`:
     // row 20 `.x` = live entry count; then TWO rows per light — `[pos.xyz, range]`, `[rgb, lane]`.

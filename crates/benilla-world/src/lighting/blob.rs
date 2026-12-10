@@ -149,14 +149,9 @@ mod tests {
         );
     }
 
-    /// Past the table's LIVE capacity a light is dropped, never written over what follows the
-    /// table in the buffer.
-    ///
-    /// MONKEY (ext light k8): that capacity is 255, ONE SHORT of the 256-slot buffer, because the
-    /// shaders' packed per-draw-unit selection now uses 8 bits per rank and reserves index 255 as
-    /// `EXT_SEL_EMPTY`. The last two assertions pin that relationship: if the cap is ever "tidied"
-    /// back up to the slot count, a 256th light packs as the end-of-list sentinel and every draw
-    /// unit that selected it silently drops the rest of its lights — a bug with no log line.
+    /// Past the table's LIVE capacity (one short of the 256-slot buffer, see
+    /// `MAX_LIVE_POINT_LIGHTS`) a light is dropped, never written over what follows the table in
+    /// the buffer.
     #[test]
     fn the_point_table_stops_at_capacity() {
         let mut b = LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y);

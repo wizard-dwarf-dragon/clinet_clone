@@ -11,9 +11,7 @@ use bevy::render::render_resource::Buffer;
 
 use benilla_assets::materials::{LiquidKey, LiquidMaterial, TorchBinds, WowModelMaterial};
 use benilla_world::clouds::CloudMaterial;
-use benilla_world::model_render::{
-    far_twin_of, model_material, zfill_material, MaterialCache, ShadeSel,
-};
+use benilla_world::model_render::{far_twin_of, model_material, zfill_material, MaterialCache};
 use benilla_world::sky::SkyMaterial;
 use benilla_world::sun::{CelestialMaterial, StarMaterial};
 
@@ -123,13 +121,11 @@ pub(super) fn spawn_menagerie(
                         FogPolicy::Scene,
                         // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                         false,
-                        ShadeSel::Lit,
                         0,
                         None,
                         None,
                         None,
                         None,
-                        false,
                         false, // the world lane
                         light,
                         torch,
@@ -161,13 +157,11 @@ pub(super) fn spawn_menagerie(
                         FogPolicy::Scene,
                         // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                         false,
-                        ShadeSel::Lit,
                         0,
                         None,
                         None,
                         None,
                         None,
-                        false,
                         false, // the world lane
                         light,
                         torch,
@@ -208,13 +202,11 @@ pub(super) fn spawn_menagerie(
                     false, // depth-test on
                     FogPolicy::Off,
                     false,
-                    ShadeSel::Lit,
                     0,
                     None,
                     None,
                     None,
                     None,
-                    false,
                     true, // the sky lane
                     light,
                     torch,
@@ -245,13 +237,11 @@ pub(super) fn spawn_menagerie(
                 FogPolicy::Scene,
                 // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                 false,
-                ShadeSel::Lit,
                 0,
                 None,
                 None,
                 None,
                 None,
-                false,
                 false, // the world lane
                 light,
                 torch,
@@ -295,13 +285,11 @@ pub(super) fn spawn_menagerie(
                         FogPolicy::Scene,
                         // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                         false,
-                        ShadeSel::Lit,
                         0,
                         None,
                         None,
                         None,
                         None,
-                        false,
                         false, // the world lane
                         light,
                         torch,
@@ -389,23 +377,19 @@ pub(super) fn spawn_menagerie(
     }
 
     // The merged-blob layouts (`WOW_STATIC_MERGE`): the static layouts plus the baked fade
-    // sphere and the interior-prop probe slot, strides 48/52 and 64/68, keyed by the
-    // `WOW_MERGED_FADE`/`WOW_MERGED_SLOT` defs. World camera only: a blob never far-twins or
+    // sphere, keyed by the `WOW_MERGED_FADE` def. World camera only: a blob never far-twins or
     // reaches a booth.
     for colors in [false, true] {
-        for slot in [false, true] {
-            let part = std::sync::Arc::new(warm_quad(colors, false));
-            let (mesh, mn, mx, _center) = benilla_assets::merged_static_mesh_faded(
-                &[(part, Transform::IDENTITY)],
-                &[Vec4::new(0.0, 0.0, 0.0, 1.0)],
-                slot.then_some(&[0u32][..]),
-            );
-            let aabb = Some(bevy::camera::primitives::Aabb::from_min_max(mn, mx));
-            let mesh = meshes.add(mesh);
-            for mat in &mats {
-                spawn_model_rig(commands, cam, None, &mesh, &aabb, false, mat);
-                count += 1;
-            }
+        let part = std::sync::Arc::new(warm_quad(colors, false));
+        let (mesh, mn, mx, _center) = benilla_assets::merged_static_mesh_faded(
+            &[(part, Transform::IDENTITY)],
+            &[Vec4::new(0.0, 0.0, 0.0, 1.0)],
+        );
+        let aabb = Some(bevy::camera::primitives::Aabb::from_min_max(mn, mx));
+        let mesh = meshes.add(mesh);
+        for mat in &mats {
+            spawn_model_rig(commands, cam, None, &mesh, &aabb, false, mat);
+            count += 1;
         }
     }
 

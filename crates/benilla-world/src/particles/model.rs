@@ -12,7 +12,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
-use crate::model_render::{model_material, MaterialCache, ShadeSel};
+use crate::model_render::{model_material, MaterialCache};
 use benilla_assets::materials::WowModelMaterial;
 
 use super::{ChildDraw, ParticleEmitter};
@@ -93,14 +93,11 @@ pub(super) fn update_model_particles(
                         sub.no_depth_test,
                         sub.fog_policy,
                         sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-                        // Lit like every entity M2 (`0x69e280`).
-                        ShadeSel::Lit,
                         0,
                         None,
                         None, // the over-life tint owns the colour, never the M2Color loop
                         None,
                         None,
-                        false,
                         false, // an effect model is never a skybox
                         &light.0,
                         &torch,

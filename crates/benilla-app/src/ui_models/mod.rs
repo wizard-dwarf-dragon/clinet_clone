@@ -1688,7 +1688,6 @@ fn build_tile(
                 owner: Some((owner, pivot)),
                 anchor: Some(root),
                 alpha: None,
-                light_node: None,
                 on_owner_loss: OwnerLoss::Free,
             },
             EmitClock::Host(root),

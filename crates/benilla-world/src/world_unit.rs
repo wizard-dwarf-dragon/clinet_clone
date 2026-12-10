@@ -9,8 +9,7 @@
 
 use bevy::prelude::*;
 
-/// A unit body the world can act on: it wades, takes ground shade, claims a WMO room and holds a
-/// rig palette slot. Every field is an engine fact; `benilla-protocol` is not a dependency here.
+/// A unit body the world can act on: it wades, claims a WMO room and holds a rig palette slot. Every field is an engine fact; `benilla-protocol` is not a dependency here.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct WorldUnit {
     /// Whether this body displaces water (a ripple ring and a wake): a creature or a player does,

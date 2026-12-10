@@ -10,7 +10,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 
-use super::{model_material, zfill_material, MaterialCache, ShadeSel};
+use super::{model_material, zfill_material, MaterialCache};
 use crate::lighting::SharedLightBuffer;
 use crate::static_gx::TorchShared;
 
@@ -20,15 +20,10 @@ use crate::static_gx::TorchShared;
 pub struct ModelMaterials(pub(crate) MaterialCache);
 
 /// The deduped handles one authored batch renders as; a lane spawns the ones it needs.
+#[derive(Clone)]
 pub struct BatchVariants {
-    /// The steady exterior material, sky-lit.
+    /// The steady material, indoors and out (the classifier's verdict rides the `MeshTag`).
     pub steady: Handle<WowModelMaterial>,
-    /// Interior matte: day/night at sun ×1.0, the reference's null-node fallback.
-    pub interior: Handle<WowModelMaterial>,
-    /// Interior bake: the model's SH probe by its `MeshTag` slot, every entity M2's indoor look.
-    pub interior_bake: Handle<WowModelMaterial>,
-    /// The bake's blend twin, so a fade indoors stays probe-lit.
-    pub interior_bake_blend: Handle<WowModelMaterial>,
     /// The `AlphaMode::Blend` twin every feather rides; [`Self::steady`] if that already blends.
     pub fade_blend: Handle<WowModelMaterial>,
     /// The depth-prime twin (`0x707f7d`); `None` for a multiply batch or depth write/test off.
@@ -90,17 +85,7 @@ impl M2BatchMaterials<'_> {
     ) -> Option<Handle<WowModelMaterial>> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
-        Some(self.build(
-            sub,
-            texture,
-            order,
-            shade_for(sub),
-            false,
-            false,
-            false,
-            &light,
-            &torch,
-        ))
+        Some(self.build(sub, texture, order, false, false, &light, &torch))
     }
 
     /// The pair for a batch of a WMO skybox ([`crate::skybox`]), an ordinary M2 but for its depth:
@@ -139,14 +124,12 @@ impl M2BatchMaterials<'_> {
                 false, // …and never skips the test
                 sub.fog_policy,
                 sub.env_map,
-                ShadeSel::Lit, // unread: every shipped skybox batch is UNLIT (0x01)
                 order,
                 // MONKEY (skybox): the loops' `Arc`s, which the material key identifies them by.
                 uv,
                 tint,
-                None, // M2: no MOBA class, no SIDN, no WINDOW
+                None, // M2: no MOBA class, no SIDN
                 None,
-                false,
                 true, // the sky lane
                 &light,
                 &torch,
@@ -185,13 +168,11 @@ impl M2BatchMaterials<'_> {
             false, // …and always tests it
             benilla_formats::FogPolicy::Off,
             false,
-            ShadeSel::Lit,
             order,
             None,
             None,
             None,
             None,
-            false,
             true, // the sky lane
             &light,
             &torch,
@@ -223,22 +204,12 @@ impl M2BatchMaterials<'_> {
             "TorchShared: the torch depth image + table are created at Startup \
              (assets::open_world_assets) before any off-world material is built",
         );
-        self.build(
-            sub,
-            texture,
-            order,
-            ShadeSel::Lit,
-            false,
-            false,
-            play_uv,
-            light,
-            &torch,
-        )
+        self.build(sub, texture, order, false, play_uv, light, &torch)
     }
 
-    /// The variant set of any entity part, all lit with one indoor pair: the reference gives every
-    /// entity M2 the same entity-node fill (`0x672a20`). Registers each variant's UV loop on `uv`
-    /// in the same step; the depth-prime twin, drawn only mid-feather, is not registered.
+    /// The variant set of any entity part: the steady material, its blend twin and its depth-prime
+    /// twin. Registers each variant's UV loop on `uv` in the same step; the depth-prime twin, drawn
+    /// only mid-feather, is not registered.
     pub fn entity_variants(
         &mut self,
         sub: &ModelSubmesh,
@@ -248,39 +219,7 @@ impl M2BatchMaterials<'_> {
     ) -> Option<BatchVariants> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
-        let steady = self.build(
-            sub,
-            texture.clone(),
-            order,
-            ShadeSel::Lit,
-            false,
-            false,
-            true,
-            &light,
-            &torch,
-        );
-        let interior = self.build(
-            sub,
-            texture.clone(),
-            order,
-            ShadeSel::Matte,
-            false,
-            false,
-            true,
-            &light,
-            &torch,
-        );
-        let interior_bake = self.build(
-            sub,
-            texture.clone(),
-            order,
-            ShadeSel::Matte,
-            true,
-            false,
-            true,
-            &light,
-            &torch,
-        );
+        let steady = self.build(sub, texture.clone(), order, false, true, &light, &torch);
         // A multiply batch fades by the shader's identity lerp (the reference's preset-5 shape)
         // and a Blend batch already blends: both are their own twin. The rest twin from the
         // source blend, so the 224/255 cutout matches the colour pass.
@@ -291,43 +230,12 @@ impl M2BatchMaterials<'_> {
         let fade_blend = if own_twin {
             steady.clone()
         } else {
-            self.build(
-                sub,
-                texture.clone(),
-                order,
-                ShadeSel::Lit,
-                false,
-                true,
-                true,
-                &light,
-                &torch,
-            )
+            self.build(sub, texture.clone(), order, true, true, &light, &torch)
         };
-        let interior_bake_blend = if own_twin {
-            interior_bake.clone()
-        } else {
-            self.build(
-                sub,
-                texture.clone(),
-                order,
-                ShadeSel::Matte,
-                true,
-                true,
-                true,
-                &light,
-                &torch,
-            )
-        };
-        // `register_entity_uv` is idempotent per material, so collapsed variants cost nothing.
+        // `register_entity_uv` is idempotent per material, so a collapsed twin costs nothing.
         let loops = crate::doodad_anim::UvLoops::of(sub);
         if loops.animates() {
-            for id in [
-                &steady,
-                &interior,
-                &interior_bake,
-                &interior_bake_blend,
-                &fade_blend,
-            ] {
+            for id in [&steady, &fade_blend] {
                 crate::doodad_anim::register_entity_uv(
                     uv.reg,
                     uv.table,
@@ -340,9 +248,6 @@ impl M2BatchMaterials<'_> {
         }
         Some(BatchVariants {
             steady,
-            interior,
-            interior_bake,
-            interior_bake_blend,
             fade_blend,
             zfill: self.zfill_for(sub, texture, &light, &torch),
         })
@@ -358,7 +263,7 @@ impl M2BatchMaterials<'_> {
     ) -> Option<BatchVariants> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
-        let mut mk = |shade: ShadeSel, probe: bool, fade: bool| {
+        let mut mk = |fade: bool| {
             model_material(
                 &mut self.cache.0,
                 &mut self.materials,
@@ -366,7 +271,7 @@ impl M2BatchMaterials<'_> {
                 blend,
                 two_sided,
                 false, // a composite sheet is never a WMO batch
-                probe, // interior-PROP mode: the shader reads the MeshTag as an SH-probe slot
+                false, // …nor an authored indoor surface (the classifier tags the body)
                 false, // …never UNLIT
                 false, // …nor additive
                 fade,
@@ -376,13 +281,11 @@ impl M2BatchMaterials<'_> {
                 benilla_formats::FogPolicy::Scene,
                 // No env map: ArmorReflect reaches a character through its held items' batches.
                 false,
-                shade,
                 0,     // a composite is one sheet, not a batch in an authored order
                 None,  // …with no texture transform
                 None,  // …and no animated M2Color tint
                 None,  // worn/held part: light selection anchors at the instance origin
                 None,  // M2 carries no MOMT SIDN colour
-                false, // …nor the WINDOW flag
                 false, // a character composite is never a skybox
                 &light,
                 &torch,
@@ -390,11 +293,8 @@ impl M2BatchMaterials<'_> {
             )
         };
         Some(BatchVariants {
-            steady: mk(ShadeSel::Lit, false, false),
-            interior: mk(ShadeSel::Matte, false, false),
-            interior_bake: mk(ShadeSel::Matte, true, false),
-            interior_bake_blend: mk(ShadeSel::Matte, true, true),
-            fade_blend: mk(ShadeSel::Lit, false, true),
+            steady: mk(false),
+            fade_blend: mk(true),
             // Character parts always write depth, so every one twins; as in the colour twin, only
             // an alpha-key source alpha-tests (224/255) while fading.
             zfill: Some(zfill_material(
@@ -449,14 +349,13 @@ impl M2BatchMaterials<'_> {
         }
     }
 
-    /// The builder call: all but the shade, probe, fade and UV-play choices come off the batch.
+    /// The builder call: all but the fade and UV-play choices come off the batch.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
         sub: &ModelSubmesh,
         texture: Option<Handle<Image>>,
         order: u16,
-        shade: ShadeSel,
-        probe: bool,
         fade: bool,
         play_uv: bool,
         light: &Buffer,
@@ -470,8 +369,8 @@ impl M2BatchMaterials<'_> {
             // A billboard card culls by the material's `0x04` flag, like any other batch.
             sub.two_sided,
             sub.wmo_batch.is_some(),
-            // SH-probe mode when a variant asks; otherwise the authored interior bit (WMO only).
-            probe || sub.interior,
+            // The authored interior bit (WMO groups only).
+            sub.interior,
             sub.emissive,
             sub.additive,
             fade,
@@ -479,13 +378,11 @@ impl M2BatchMaterials<'_> {
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map,
-            shade,
             order,
             play_uv.then_some(sub.uv_anim.as_ref()).flatten(),
             sub.rgb_anim.as_ref(),
             sub.wmo_batch,
             sub.sidn,
-            sub.window,
             // The sky lane overrides the batch's depth state, so only `Self::skybox` builds it.
             false,
             light,
@@ -496,16 +393,5 @@ impl M2BatchMaterials<'_> {
             // sequence through `MatAnim::host`.
             None,
         )
-    }
-}
-
-/// A WMO group batch shades through the FFP N·L path, so its `sun_scale` is unread. Every other
-/// batch is lit on the entity 2.5/0.5 lane (`0x69e280`); the dynamic half, the MCSH sample at the
-/// entity's feet, rides the per-instance `MeshTag` shade byte.
-fn shade_for(sub: &ModelSubmesh) -> ShadeSel {
-    if sub.wmo_batch.is_some() {
-        ShadeSel::Matte
-    } else {
-        ShadeSel::Lit
     }
 }

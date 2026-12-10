@@ -6,7 +6,6 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use crate::net::{NetEntity, ObjectStore};
-use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{repeat_texture_authored, LockRecover, WorldAssets};
 
 use super::super::{DisplayModel, EntityPart, SkinKey, SkinSections};
@@ -191,24 +190,16 @@ pub(in crate::entities) fn equip_geosets(
     eg
 }
 
-/// One character slot's material set: (steady, interior-matte, fade blend, interior-bake,
-/// interior-bake blend, depth-prime twin), shared by every body of one look.
-pub(super) type MatQuint = (
-    Handle<WowModelMaterial>,
-    Handle<WowModelMaterial>,
-    Handle<WowModelMaterial>,
-    Handle<WowModelMaterial>,
-    Handle<WowModelMaterial>,
-    Option<Handle<WowModelMaterial>>,
-);
+/// One character slot's material set, shared by every body of one look.
+pub(super) type SlotMaterials = benilla_world::model_render::BatchVariants;
 
 /// `(body, hair, object, skin_extra)`, body and extra skin as (single-sided, two-sided) pairs; a
 /// slot is `None` for an absent row (a bald style, a non-fur race) or missing tables.
 pub(super) type CharSkinMaterials = (
-    Option<(MatQuint, MatQuint)>,
-    Option<MatQuint>,
-    Option<MatQuint>,
-    (Option<MatQuint>, Option<MatQuint>),
+    Option<(SlotMaterials, SlotMaterials)>,
+    Option<SlotMaterials>,
+    Option<SlotMaterials>,
+    (Option<SlotMaterials>, Option<SlotMaterials>),
 );
 
 /// The `WOW_PROBE_SHARED_SKIN` pricing lever.
@@ -240,17 +231,6 @@ pub(super) fn build_char_skin_materials(
 ) -> CharSkinMaterials {
     let (Some(sections), true) = (sections, mats.ready()) else {
         return (None, None, None, (None, None));
-    };
-    // The engine's variant set in `MatQuint` order.
-    let quint = |v: benilla_world::model_render::BatchVariants| {
-        (
-            v.steady,
-            v.interior,
-            v.fade_blend,
-            v.interior_bake,
-            v.interior_bake_blend,
-            v.zfill,
-        )
     };
 
     // The composite reads its BLPs synchronously off the shared chain, once per look behind the
@@ -331,14 +311,10 @@ pub(super) fn build_char_skin_materials(
     // (geoset 1302) is authored two-sided, the closed body is not.
     let body = body_tex.map(|tex| {
         (
-            quint(
-                mats.char_variants(tex.clone(), ModelBlend::Opaque, false)
-                    .expect("light buffer checked at entry"),
-            ),
-            quint(
-                mats.char_variants(tex, ModelBlend::Opaque, true)
-                    .expect("light buffer checked at entry"),
-            ),
+            mats.char_variants(tex.clone(), ModelBlend::Opaque, false)
+                .expect("light buffer checked at entry"),
+            mats.char_variants(tex, ModelBlend::Opaque, true)
+                .expect("light buffer checked at entry"),
         )
     });
 
@@ -356,7 +332,6 @@ pub(super) fn build_char_skin_materials(
                 path.replace('\\', "/").to_ascii_lowercase()
             ));
             mats.char_variants(tex, hair_part.blend, hair_part.two_sided)
-                .map(&quint)
         });
 
     // The cape: the cloak's ItemDisplayInfo `model_texture[0]`, a BLP under
@@ -373,7 +348,6 @@ pub(super) fn build_char_skin_materials(
                 tex_name.to_ascii_lowercase()
             ));
             mats.char_variants(tex, part.blend, part.two_sided)
-                .map(&quint)
         });
 
     // The extra skin (tauren fur, M2 type 8): CharSections section 0 `TextureName[1]` by
@@ -387,14 +361,13 @@ pub(super) fn build_char_skin_materials(
                 "mpq://{}",
                 path.replace('\\', "/").to_ascii_lowercase()
             ));
-            let mut quint_for = |two_sided: bool| {
+            let mut variants_for = |two_sided: bool| {
                 let part = parts.iter().find(|p| {
                     p.char_slot == Some(CharSkinSlot::SkinExtra) && p.two_sided == two_sided
                 })?;
                 mats.char_variants(tex.clone(), part.blend, part.two_sided)
-                    .map(&quint)
             };
-            (quint_for(false), quint_for(true))
+            (variants_for(false), variants_for(true))
         });
 
     (body, hair, object, skin_extra)

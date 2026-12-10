@@ -33,8 +33,6 @@ struct MonkeyFrame {
     // w = how far the normal maps tilt a room's fill light, 0..2 (0 = off).
     relief_b: vec4<f32>,
     // MODERN (lighting): x = the linear recipe's sun gain, y = its sky gain (1 = as tuned);
-    // z = 1 on the world frame (lit by `light_hook.wgsl`, toned by `post/tone`), 0 in the
-    // off-world light blobs (portraits, body panes, glue booth), which keep the old recipe.
-    // w = the local lights' gain (torches, fires, room fixtures; 1 = as tuned).
+    // z reserved; w = the local lights' gain (torches, fires, room fixtures; 1 = as tuned).
     modern: vec4<f32>,
 }

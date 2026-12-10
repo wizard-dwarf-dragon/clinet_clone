@@ -452,8 +452,7 @@ struct WowLight {
     light_spec: vec4<f32>,         // 3  rgb = row-9 specular colour; w = terrain shininess, unread
     fog_color: vec4<f32>,          // 4  rgb = scene fog (block 1, gamma 0..1); w = enable (>0.5)
     fog_params: vec4<f32>,         // 5  x = start yd; y = end yd; w = the farclip wall
-    _sh: array<vec4<f32>, 6>,      // 6-11  model SH coefficients, unread here
-    _sh_c16: vec4<f32>,            // 12
+    _reserved_6_12: array<vec4<f32>, 7>, // 6-12  reserved (the retired SH sun lobe)
     water_river: array<vec4<f32>, 2>, // 13-14 river/lake shallow, deep (IntBand 16/17); w = alpha
     water_ocean: array<vec4<f32>, 2>, // 15-16 ocean shallow, deep (IntBand 14/15); w = alpha
     grade: vec4<f32>,              // 17 x = the SIDN night fraction (1 overnight, 0 by day)

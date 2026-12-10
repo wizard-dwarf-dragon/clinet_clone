@@ -30,13 +30,7 @@ struct WowLight {
     // `global_light::pack_shadow_lane`) - unread here, but the old "linear-lighting A/B flag"
     // note was stale twice over and a lane this shader mirrors should not misname it.
     fog_params: vec4<f32>, // x=start y=end z=signed shadow weight w=farclip wall
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    sh_c16: vec4<f32>,
+    _reserved_6_12: array<vec4<f32>, 7>, // rows 6-12: reserved (the retired SH sun lobe)
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
     // MONKEY (p0 MonkeyFrame): rows 18-20 and the point table, unread here, so the block lines up.

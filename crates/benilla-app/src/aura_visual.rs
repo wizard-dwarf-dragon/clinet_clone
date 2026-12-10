@@ -22,7 +22,6 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
-use benilla_world::interior::InteriorLit;
 use benilla_world::model_fade::{fade_alpha, FadeMaterials, PendingAppearFade, RenderFade};
 
 /// The aura-alpha ramp, `StartAlphaFade(target, 1000 ms)` (`0x614f80`) eased `clamp01(t)³` by
@@ -482,7 +481,6 @@ type AuraParts<'w, 's> = Query<
         &'static mut MeshTag,
         &'static mut MeshMaterial3d<WowModelMaterial>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
-        Option<&'static InteriorLit>,
         Option<&'static RenderFade>,
         Has<PendingAppearFade>,
         Has<benilla_world::model_render::FarSideOfWater>,
@@ -514,7 +512,6 @@ pub(crate) fn apply_aura_alpha(
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
     )>,
-    mut reauthor: ResMut<benilla_world::interior::InteriorReauthor>,
 ) {
     let now = time.elapsed_secs();
     for (root, mut n, declared) in &mut roots {
@@ -539,7 +536,6 @@ pub(crate) fn apply_aura_alpha(
             &children_of,
             &mut parts,
             &far_twins,
-            &mut reauthor,
             &mut walked,
         );
         author_cards(alpha, &walked, &mut cards);
@@ -583,11 +579,10 @@ fn author_descendants(
     children_of: &Query<&Children>,
     parts: &mut AuraParts,
     far_twins: &benilla_world::model_render::FarSideTwins,
-    reauthor: &mut benilla_world::interior::InteriorReauthor,
     walked: &mut bevy::ecs::entity::EntityHashSet,
 ) {
     walked.insert(entity);
-    if let Ok((fm, mut tag, mut mat, anim, lit, fade, pending, far_side)) = parts.get_mut(entity) {
+    if let Ok((fm, mut tag, mut mat, anim, fade, pending, far_side)) = parts.get_mut(entity) {
         // A part awaiting its appear-fade stays invisible until the ramp arms; writing it would
         // flash it at the aura alpha.
         if !pending {
@@ -607,32 +602,19 @@ fn author_descendants(
             }
             // The instance alpha alone picks the pass; the far-side-of-water axis composes on top.
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(alpha < 1.0),
                 far_side,
                 far_twins,
             )
             .clone();
             if mat.0 != want {
                 mat.0 = want;
-                if alpha >= 1.0 && lit.is_some() {
-                    // The released part's probe slot and fog bit are the interior classifier's.
-                    reauthor.0.push(entity);
-                }
             }
         }
     }
     if let Ok(kids) = children_of.get(entity) {
         for kid in kids {
-            author_descendants(
-                *kid,
-                alpha,
-                now,
-                children_of,
-                parts,
-                far_twins,
-                reauthor,
-                walked,
-            );
+            author_descendants(*kid, alpha, now, children_of, parts, far_twins, walked);
         }
     }
 }

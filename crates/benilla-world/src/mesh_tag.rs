@@ -1,71 +1,31 @@
 //! The per-instance `MeshTag` channel: the one home of its bit layout and its writer protocol.
 //!
 //! Every `WowModelMaterial` submesh carries a Bevy `MeshTag`, a `u32` the shader reads per
-//! instance. Bits 31 and 30 are flags ([`HIGHLIGHT_BIT`], [`INTERIOR_FOG_BIT`]), masked off before
-//! the payload decodes. In the payload the rig and alpha fields mean the same in every mode, and
-//! the bits between them switch meaning on material state:
+//! instance (`wow_model.wgsl`). One layout, whatever the material:
 //!
+//! - Bit 31 ([`HIGHLIGHT_BIT`]): the hover/target highlight.
+//! - Bit 30 ([`INTERIOR_FOG_BIT`]): fog with the interior triple instead of the scene fog.
 //! - Rig field (bits 19..=29): the instance slot into the shared buffer's slot-keyed regions, `0`
 //!   for none. The vertex stage reads the skin palette with it ([`crate::rig_palette`]) only under
 //!   `WOW_RIG_SKIN`, which comes from the mesh's own joints; the fragment stage reads the body tint
 //!   ([`crate::instance_tint`]) for every part. Every part carries its unit's slot, so a tinted
 //!   unit tints whole (an attached model inherits its parent CM2's colours, `0x714000`); worn gear
 //!   owns a rider slot and takes the tint and the straddle waterline through its `ParentModel`
-//!   chain. Written at spawn ([`rig_bits`]) and carried by every writer but [`with_rig`].
-//! - Alpha (bits 0..=5): the fade alpha, multiplying the cutout alpha. A whole payload of `0` is
-//!   the untagged, opaque sentinel.
-//! - Exterior payload (the default): bits 6..=13 are the ground-shade byte (`0` lit, `255` fully
-//!   MCSH-shadowed), mixing the batch's lit sun level toward the shaded one (`wow_model.wgsl`).
-//!   Entities ramp it ([`crate::entity_shade`]); statics leave it `0` and shade per material
-//!   (`sun_scale.x`). Bits 14..=18 are reserved.
-//! - Interior probe slot (an interior M2 prop or entity: interior material, `model_flags.z` set,
-//!   not a WMO): bits 6..=18 are the SH-probe table slot ([`crate::lighting::PropProbes`]).
-//!   [`probe_bits`] always carries a non-zero alpha, so slot 0 is valid.
+//!   chain. Written once at spawn ([`rig_bits`]) and carried by every writer but [`with_rig`].
+//!   11 bits ⇔ [`MAX_RIG_SLOTS`] concurrent instances.
+//! - Lane weight (bits 15..=18, [`LANE_MAX`] steps) under the indoor bit (bit 14,
+//!   [`INDOOR_BIT`]): the classifier's verdict that an entity stands in a WMO room
+//!   (`crate::interior`), and the crossfade weight it ramps over ~half a second as the anchor
+//!   crosses a portal. The shader reads the weight only under the bit. Authored indoor surfaces
+//!   (interior WMO groups, interior MODD props) say so through their material instead.
+//! - Bits 6..=13: free.
+//! - Alpha (bits 0..=5): the fade alpha as a 6-bit fraction (`63` = opaque), multiplying the
+//!   cutout alpha. A whole payload of `0` is the untagged, opaque sentinel, so the alpha field is
+//!   never legitimately `0`: a true zero alpha writes `1` (≈0, invisible) instead ([`alpha_bits`]).
 //!
-//! The writers, deconflicted by field and by order:
-//!
-//!   Written ONCE at part spawn ([`rig_bits`]); every runtime writer below preserves it by
-//!   construction (the `with_*` accessors carry bits the writer doesn't own). 11 bits ⇔
-//!   [`MAX_RIG_SLOTS`] concurrent instances.
-//! - **Alpha** (bits 0..=5, BOTH payload modes): the fade alpha as a 6-bit fraction (`63` =
-//!   opaque), multiplying the cutout alpha. 64 steps is past perceptual for the sub-second fade
-//!   ramps that write it (it was u16 pre-0720 — the rig field bought its bits from here). A whole
-//!   payload of `0` is the shader's *untagged ⇒ opaque* sentinel, so the alpha field is never
-//!   legitimately `0` — a true zero alpha writes `1` (≈0, invisible) instead ([`alpha_bits`]).
-//! - **Exterior payload** (the default): bits 6..=13 carry the **ground-shade byte** (`0` = lit,
-//!   `255` = fully MCSH-shadowed): the per-instance mix from the batch's lit sun level toward the
-//!   shaded one (`wow_model.wgsl`). Entities (units/players/GameObjects) ramp it per frame
-//!   ([`crate::entity_shade`]); statics (doodads/props) leave it `0` — their shade is the
-//!   per-material selector (`sun_scale.x`). Bit 14 is the **MATTE-INDOOR flag**
-//!   ([`MATTE_INDOOR_BIT`], MONKEY torch shadows Phase 3A): the classifier's `Matte` law — an
-//!   entity standing INDOORS whose material nonetheless stays in exterior mode (day/night, no
-//!   bake). `wow_model.wgsl` routes such a part to the dynamic-interior lane on it, so a unit
-//!   whose verdict flickers `Bake`↔`Matte` at one spot keeps its lane. Bits 15..=18 are the
-//!   **lane weight** ([`LANE_MASK`], MONKEY portal lane fade): a 4-bit crossfade from the
-//!   exterior result (`0`) to the room result (`15`), so an entity walking through a portal
-//!   blends between the two lanes over the anchor's ramp instead of popping in one frame. It is
-//!   meaningful only alongside bit 14 — [`with_matte_indoor`] writes the pair, and the shader
-//!   mixes by it.
-//! - **Interior probe slot** (interior M2 props/entities — material in interior mode,
-//!   `model_flags.z` set, not a WMO): bits 6..=18 carry the SH-probe TABLE SLOT (see
-//!   [`crate::lighting::PropProbes`]; 8192 slots = 13 bits), alpha and rig ride their fixed
-//!   fields — so a fade (the self-avatar zoom feather, a despawn ramp) and the skin palette both
-//!   compose with the slot through the accessors instead of clobbering it (the pre-0355 layout
-//!   put the slot in the alpha bits: a feathering indoor character lost its probe AND read shade
-//!   byte 0 = the lit exterior intensity — the director's "light jumps outdoor when I zoom in").
-//!   Slot 0 is a valid payload: [`probe_bits`] always carries a non-zero alpha field, so the
-//!   shader's untagged-⇒-opaque `0` sentinel never fires for these.
-//!
-//! A new payload writer claims reserved bits through a typed accessor here, never a whole-payload
+//! A new payload writer claims free bits through a typed accessor here, never a whole-payload
 //! convention of its own. Bit 31's one writer, `target::highlight::apply_highlight`, runs in
 //! `PostUpdate` after the `Update` payload writers, which drop the flag, and re-asserts it.
-
-/// Marks an instance whose bits 6..=18 are an interior probe slot ([`probe_bits`]): every batch of
-/// a lit interior MODD prop. The shade writer skips it even under a WMO-display GameObject, whose
-/// props ride the entity for transform only: their light is their own baked MODD colour (the
-/// reference's `CMapDoodadDef` provider `0x6a8050`).
-#[derive(bevy::prelude::Component)]
-pub struct InteriorProbePayload;
 
 /// Bit 31: the hover/target model-brighten flag, the reference's per-model highlight emissive
 /// (`SetHighlight` `0x614550` writes the config RGB into the CM2), added to the lighting sum.
@@ -75,97 +35,34 @@ pub const HIGHLIGHT_BIT: u32 = 0x8000_0000;
 /// instead of the scene fog. Its owners set it when the model stands in a WMO interior (the
 /// reference's per-unit classification `0x71c110`, collector `+0x184`, lane by `[node+0xc]&2`) and
 /// its room is on the camera's `[0xca7f00]` chain this frame (`[P+0x98] != 0`). With the camera
-/// outside, the interior triple equals the scene's (the crossfade at `t = 0`). The unit's lane
-/// pick (`0x6c31e0`) has no room test of its own, unlike the wall drawer's per-group `0x6b5190`.
+/// outside, the interior triple equals the scene's (the crossfade at `t = 0`).
 pub(crate) const INTERIOR_FOG_BIT: u32 = 0x4000_0000;
 
-/// Bits 0..=5, both modes: the fade alpha as a 6-bit fraction (`63` = opaque).
+/// Bits 0..=5: the fade alpha as a 6-bit fraction (`63` = opaque).
 const ALPHA_MASK: u32 = 0x0000_003f;
 const ALPHA_MAX: f32 = 63.0;
-/// Bits 6..=13 of the exterior payload: the ground-shade byte.
-const SHADE_MASK: u32 = 0x0000_3fc0;
-const SHADE_SHIFT: u32 = 6;
-/// Bit 14 of the exterior payload (MONKEY, torch shadows Phase 3A): the part's anchor classified
-/// INDOORS under the `Matte` law — exterior material mode, but the room's dynamic light applies.
-/// Sits in the exterior payload's reserved bits, so [`with_shade`]/[`with_alpha`]/[`with_rig`]
-/// carry it through and the shader's 8-bit shade decode never sees it.
-pub(crate) const MATTE_INDOOR_BIT: u32 = 0x0000_4000;
-/// Bits 15..=18 of the exterior payload (MONKEY, portal lane fade): the **lane weight**, a 4-bit
-/// crossfade `0` (fully exterior-lit) … [`LANE_MAX`] (fully room-lit) that the shader mixes the
-/// two lanes by. It rides beside [`MATTE_INDOOR_BIT`] — the bit says "this part is on the room
-/// lane at all", the field says how far — and like it, sits above the shade byte so
-/// [`with_shade`]/[`with_alpha`]/[`with_rig`]/[`with_interior_fog`] carry it through and
-/// [`with_exterior_reset`] clears it. 16 steps is past perceptual for a half-second ramp (the
-/// same reasoning as the 6-bit alpha), and the four bits are exactly what the exterior payload
-/// had left over.
+/// Bit 14: the classifier's indoor verdict for an entity part (see the module doc).
+pub(crate) const INDOOR_BIT: u32 = 0x0000_4000;
+/// Bits 15..=18: the indoor crossfade weight, `0` (outdoors) … [`LANE_MAX`] (fully indoors),
+/// meaningful only under [`INDOOR_BIT`]. 16 steps is past perceptual for a half-second ramp.
 const LANE_MASK: u32 = 0x0007_8000;
 const LANE_SHIFT: u32 = 15;
 /// The saturated lane weight — the quantization step count the ramp's owner
 /// (`crate::interior::InteriorAnchor`) rounds its `0..=1` fraction onto.
 pub(crate) const LANE_MAX: u8 = 15;
-/// Bits 6..=18 of the interior payload: the SH-probe table slot (13 bits ⇔ 8192 slots).
-const PROBE_MASK: u32 = 0x0007_ffc0;
-const PROBE_SHIFT: u32 = 6;
-/// Bits 19..=29, both modes: the rig slot, `0` for none.
+/// Bits 19..=29: the rig slot, `0` for none.
 const RIG_MASK: u32 = 0x3ff8_0000;
 const RIG_SHIFT: u32 = 19;
 /// The 11-bit rig field's slot count, slot 0 (none) included; `crate::rig_palette` sizes to it.
 pub const MAX_RIG_SLOTS: usize = 1 << 11;
 
-/// An interior-probe spawn tag for a rig-less part (the static-prop spawner): the slot, an opaque
-/// alpha and [`INTERIOR_FOG_BIT`] set. `apply_model_visibility` rewrites that bit every frame for
-/// room-bound WMO content; a prop no group's MODR references has no `WmoGroupVis` and keeps it
-/// set (the reference never instantiates such a prop).
-pub(crate) fn probe_bits(slot: u16) -> u32 {
-    INTERIOR_FOG_BIT | (u32::from(slot) << PROBE_SHIFT) | alpha_bits(1.0)
-}
-
-/// **Where an M2 prop's interior light comes from**, which is also what its spawn tag encodes.
-///
-/// The probe table is 13 tag bits wide and nothing can widen it ([`PROBE_MASK`] is the last of the
-/// u32), so a dense interior can ask for more slots than exist. A prop that misses out is still
-/// *indoors*, and saying so costs no bits: [`Self::Matte`] is the room's day/night law in the
-/// exterior payload, the same fallback `interior::AppliedLaw::Matte` gives an entity whose
-/// classification finds the table full. The difference it buys is a dim room instead of one lit
-/// like the weather outside.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum PropSeat {
-    /// Not an interior prop: the sky lights it.
-    #[default]
-    Exterior,
-    /// The prop's folded SH probe, at this table slot.
-    Probe(u16),
-    /// An interior prop the probe table had no slot for.
-    Matte,
-}
-
-impl PropSeat {
-    /// The table slot, for the holders that own and free it (`PropProbeSlot`, the merge and
-    /// retained-pass sites).
-    pub fn slot(self) -> Option<u16> {
-        match self {
-            Self::Probe(slot) => Some(slot),
-            Self::Exterior | Self::Matte => None,
-        }
-    }
-
-    /// Whether the prop stands in a room at all, slot or no slot.
-    pub(crate) fn is_interior(self) -> bool {
-        !matches!(self, Self::Exterior)
-    }
-
-    /// The batch's spawn tag: the probe payload for a seated prop, the saturated matte-indoor lane
-    /// for an unseated one, else the plain opaque exterior payload.
-    pub(crate) fn spawn_tag(self) -> u32 {
-        match self {
-            Self::Probe(slot) => probe_bits(slot),
-            // The spawn-time twin of [`with_matte_indoor`]: indoors from its first frame, with no
-            // slot to name and no ramp to wait for. The fog bit is left to [`with_interior_fog`],
-            // as it is for every other matte part.
-            Self::Matte => with_matte_indoor(alpha_bits(1.0), LANE_MAX),
-            Self::Exterior => alpha_bits(1.0),
-        }
-    }
+/// The spawn tag of an authored indoor prop's batch (an interior MODD prop, which says it is
+/// indoors through its material): opaque, with [`INTERIOR_FOG_BIT`] set.
+/// `apply_model_visibility` rewrites that bit every frame for room-bound WMO content; a prop no
+/// group's MODR references has no `WmoGroupVis` and keeps it set (the reference never
+/// instantiates such a prop).
+pub(crate) fn interior_prop_tag() -> u32 {
+    INTERIOR_FOG_BIT | alpha_bits(1.0)
 }
 
 /// The alpha field a whole-payload rewrite carries, the untagged `0` (which [`alpha_bits`] never
@@ -177,48 +74,28 @@ fn carried_alpha(tag: u32) -> u32 {
     }
 }
 
-/// Rewrites a tag as an interior-probe payload, keeping the rig and alpha fields: the classifier's
-/// Bake law. It leaves [`INTERIOR_FOG_BIT`] to [`with_interior_fog`]: standing indoors is not
-/// enough, the room must also be on the camera's `[0xca7f00]` chain.
-pub(crate) fn with_interior_probe(tag: u32, slot: u16) -> u32 {
-    (tag & RIG_MASK) | (u32::from(slot) << PROBE_SHIFT) | carried_alpha(tag)
-}
-
-/// Rewrites a tag as a fresh exterior payload, keeping the rig and alpha fields: the classifier's
-/// outdoor reclaim, whose shade byte the shade writer restores later the same frame.
-pub(crate) fn with_exterior_reset(tag: u32) -> u32 {
+/// Rewrites a tag as outdoors, keeping the rig and alpha fields: the classifier's outdoor verdict.
+/// Clears the indoor bit, its weight and the fog flag.
+pub(crate) fn with_outdoor(tag: u32) -> u32 {
     (tag & RIG_MASK) | carried_alpha(tag)
 }
 
-/// Rewrite a tag as a fresh exterior payload flagged MATTE-INDOOR ([`MATTE_INDOOR_BIT`]) at lane
-/// weight `lane`, preserving the rig and alpha fields: the classifier's `Matte`-law write (MONKEY,
-/// torch shadows Phase 3A) and — since the portal lane fade — every write of a part whose anchor's
-/// crossfade is still in motion, whichever indoor law it is heading for. The shade writer
-/// re-asserts its byte the same frame and carries both the bit and the field through.
-///
-/// The two travel together on purpose: the shader reads the field ONLY under the bit, so a lane
-/// weight can never be mistaken for the reserved zeros of a plain exterior payload. `lane` is
-/// clamped to [`LANE_MAX`] rather than masked — a caller's rounding overshoot must saturate at
-/// "fully room-lit", not wrap to "fully exterior".
-pub(crate) fn with_matte_indoor(tag: u32, lane: u8) -> u32 {
-    with_exterior_reset(tag) | MATTE_INDOOR_BIT | (u32::from(lane.min(LANE_MAX)) << LANE_SHIFT)
+/// Rewrites a tag as indoors at crossfade weight `lane`, keeping the rig and alpha fields: the
+/// classifier's indoor verdict, and every write while the anchor's crossfade is still in motion
+/// in either direction. `lane` saturates at [`LANE_MAX`] rather than wrapping. The fog flag is
+/// left to [`with_interior_fog`].
+pub(crate) fn with_indoor(tag: u32, lane: u8) -> u32 {
+    with_outdoor(tag) | INDOOR_BIT | (u32::from(lane.min(LANE_MAX)) << LANE_SHIFT)
 }
 
-/// Read back the lane weight of an exterior-payload tag (`0`..=[`LANE_MAX`]) — the probe readout
-/// and the tests. Meaningless on an interior payload, where these bits are part of the probe slot.
+/// Read back the lane weight (`0`..=[`LANE_MAX`]): the probe readout and the tests.
 pub(crate) fn lane_of(tag: u32) -> u8 {
     ((tag & LANE_MASK) >> LANE_SHIFT) as u8
 }
 
 /// **A spawned part's initial `MeshTag`** — its rig slot and its starting render alpha, the two
-/// fields every spawner sets and the only two it may.
-///
-/// Six gameplay spawners wrote `rig_bits(slot) | alpha_bits(alpha)` by hand, which is the same
-/// composition each time and the only legitimate one: the payload's other fields (the shade byte,
-/// the interior probe slot, the fog and highlight flags) belong to writers that run later and
-/// read-modify-write. Publishing the pair as one call is what stops a seventh spawner inventing
-/// an ad-hoc whole-payload convention, which decision 0066's rule forbids and 0173's layout
-/// depends on.
+/// fields every spawner sets and the only two it may. The payload's other fields (the indoor
+/// lane, the fog and highlight flags) belong to writers that run later and read-modify-write.
 ///
 /// `rig_slot` is `0` for an unskinned part — [`crate::rig_palette`] never allocates slot 0.
 pub fn spawn_tag(rig_slot: u16, alpha: f32) -> u32 {
@@ -252,8 +129,8 @@ pub fn alpha_bits(alpha: f32) -> u32 {
     }
 }
 
-/// Sets or clears [`INTERIOR_FOG_BIT`] alone: the probe slot says how a prop is lit, the
-/// reference's `[0xca7f00]` only which fog triple its batch gets.
+/// Sets or clears [`INTERIOR_FOG_BIT`] alone: the reference's `[0xca7f00]` decides only which fog
+/// triple a batch gets.
 pub(crate) fn with_interior_fog(tag: u32, on: bool) -> u32 {
     match on {
         true => tag | INTERIOR_FOG_BIT,
@@ -266,36 +143,12 @@ pub fn with_alpha(tag: u32, alpha: f32) -> u32 {
     (tag & !ALPHA_MASK) | alpha_bits(alpha)
 }
 
-/// Proof that an instance is on the exterior payload, so bits 6..=13 are its shade byte and not a
-/// probe slot's low eight; [`with_shade`] and [`shade_of`] require it. The overlap is forced: the
-/// four shared fields take 19 bits, leaving 13 for payloads that want 21 (shade 8, probe 13).
-#[derive(Clone, Copy)]
-pub struct ExteriorPayload(());
-
-/// The payload question: `None` when bits 6..=18 hold a probe slot, as for an entity part on the
-/// classifier's Bake law (`on_bake_law`, `InteriorLit::is_bake`) or a lit interior MODD prop
-/// (`own_probe`, [`InteriorProbePayload`]).
-pub fn exterior_payload(on_bake_law: bool, own_probe: bool) -> Option<ExteriorPayload> {
-    (!on_bake_law && !own_probe).then_some(ExteriorPayload(()))
-}
-
-/// Writes the shade byte, turning an untagged `0` opaque first: a non-zero byte would otherwise
-/// defeat the sentinel and decode as alpha 0.
-pub(crate) fn with_shade(tag: u32, shade: u8, _: ExteriorPayload) -> u32 {
-    (tag & !(ALPHA_MASK | SHADE_MASK)) | carried_alpha(tag) | (u32::from(shade) << SHADE_SHIFT)
-}
-
 /// Reads the alpha field as a fraction; the untagged `0` reads `1.0`.
 pub fn alpha_of(tag: u32) -> f32 {
     if tag == 0 {
         return 1.0;
     }
     (tag & ALPHA_MASK) as f32 / ALPHA_MAX
-}
-
-/// Reads the shade byte of an exterior-payload tag (the shade writer's change gate).
-pub(crate) fn shade_of(tag: u32, _: ExteriorPayload) -> u8 {
-    ((tag & SHADE_MASK) >> SHADE_SHIFT) as u8
 }
 
 /// Whether the instance draws translucent, decoded as the shader does: the trigger of the
@@ -307,7 +160,7 @@ pub(crate) fn translucent(tag: u32) -> bool {
 }
 
 /// A readable decode for the probes (`WOW_PICK`'s shading dump), here so no probe re-derives the
-/// masks. Bits 6..=18 print both ways, shade and slot, since only the material says which.
+/// masks.
 pub fn describe(tag: u32) -> String {
     if tag == 0 {
         return "0 (untagged ⇒ opaque)".to_string();
@@ -318,18 +171,13 @@ pub fn describe(tag: u32) -> String {
         (false, true) => " fog",
         (false, false) => "",
     };
-    // Both readings come off the RAW masks, deliberately: this is the one caller that has no
-    // material context and wants none — printing the ambiguity IS its job, so it is the one place
-    // that must not take an [`ExteriorPayload`] witness (it could not honestly produce one).
-    // MONKEY (portal lane fade): the lane weight is printed with the exterior reading (`shade`),
-    // because it shares the same law -- on an interior payload these bits are inside the `slot`
-    // beside it, exactly as the shade byte is.
+    let indoor = match tag & INDOOR_BIT != 0 {
+        true => format!(" indoor {}/{LANE_MAX}", lane_of(tag)),
+        false => String::new(),
+    };
     format!(
-        "{tag:#010x}{flags} α {:.3} shade {} lane {} / slot {} rig {}",
+        "{tag:#010x}{flags} α {:.3}{indoor} rig {}",
         alpha_of(tag),
-        (tag & SHADE_MASK) >> SHADE_SHIFT,
-        lane_of(tag),
-        (tag & PROBE_MASK) >> PROBE_SHIFT,
         rig_of(tag),
     )
 }
@@ -338,21 +186,14 @@ pub fn describe(tag: u32) -> String {
 mod tests {
     use super::*;
 
-    /// A witness for the tests about the bits rather than the population.
-    fn ext() -> ExteriorPayload {
-        exterior_payload(false, false).expect("neither probe population")
-    }
-
     #[test]
-    fn describe_prints_both_readings_of_the_shared_bits() {
+    fn describe_names_every_field() {
         // The 0 sentinel prints by name, never as the alpha 0 it does not mean.
         assert!(describe(0).contains("untagged"));
-        let t = with_shade(alpha_bits(1.0), 255, ext());
-        assert!(describe(t).contains("shade 255"), "{}", describe(t));
-        assert!(describe(t).contains("slot 255"), "{}", describe(t));
-        // A probe payload: its slot and its baked-in fog flag.
-        let t = probe_bits(6660);
-        assert!(describe(t).contains("slot 6660"), "{}", describe(t));
+        let t = with_indoor(alpha_bits(1.0), 7);
+        assert!(describe(t).contains("indoor 7/15"), "{}", describe(t));
+        assert!(!describe(alpha_bits(1.0)).contains("indoor"));
+        let t = interior_prop_tag();
         assert!(describe(t).contains("fog"), "{}", describe(t));
         let t = rig_bits(1234) | alpha_bits(1.0);
         assert!(describe(t).contains("rig 1234"), "{}", describe(t));
@@ -361,20 +202,14 @@ mod tests {
     }
 
     #[test]
-    fn highlight_bit_is_orthogonal_to_both_payloads() {
+    fn highlight_bit_is_orthogonal_to_the_payload() {
         for a in [0.0, f32::MIN_POSITIVE, 0.25, 0.5, 1.0] {
             assert_eq!(alpha_bits(a) & HIGHLIGHT_BIT, 0);
         }
-        assert_eq!(with_shade(alpha_bits(1.0), 255, ext()) & HIGHLIGHT_BIT, 0);
-        assert_eq!(probe_bits(8191) & HIGHLIGHT_BIT, 0);
+        assert_eq!(with_indoor(alpha_bits(1.0), LANE_MAX) & HIGHLIGHT_BIT, 0);
         assert_eq!(rig_bits(2047) & HIGHLIGHT_BIT, 0);
-        // Both field writers keep a set flag.
         assert_eq!(
             with_alpha(HIGHLIGHT_BIT | 0x3fff_ffff, 0.5) & HIGHLIGHT_BIT,
-            HIGHLIGHT_BIT
-        );
-        assert_eq!(
-            with_shade(HIGHLIGHT_BIT | 0x3f, 7, ext()) & HIGHLIGHT_BIT,
             HIGHLIGHT_BIT
         );
     }
@@ -385,213 +220,93 @@ mod tests {
         assert_eq!(alpha_bits(-0.5), 1);
         assert_ne!(alpha_bits(f32::MIN_POSITIVE), 0);
         assert_eq!(alpha_bits(1.0), ALPHA_MASK);
-        assert_eq!(alpha_bits(1.0) & (SHADE_MASK | PROBE_MASK | RIG_MASK), 0);
-    }
-
-    #[test]
-    fn alpha_and_shade_fields_compose() {
-        let t = with_shade(alpha_bits(1.0), 200, ext());
-        assert_eq!(shade_of(t, ext()), 200);
-        let t = with_alpha(t, 0.25);
-        assert_eq!(shade_of(t, ext()), 200);
-        assert_eq!(t & ALPHA_MASK, alpha_bits(0.25));
-        let t = with_shade(t, 10, ext());
-        assert_eq!(t & ALPHA_MASK, alpha_bits(0.25));
-        assert_eq!(shade_of(t, ext()), 10);
-    }
-
-    /// The three prop seats, and the one that matters: a prop the table had no slot for must still
-    /// read as indoors, or a room full of furniture is lit by the weather outside.
-    #[test]
-    fn an_unseated_interior_prop_spawns_on_the_room_lane_not_the_sky() {
-        let seated = PropSeat::Probe(4321).spawn_tag();
-        assert_eq!((seated & PROBE_MASK) >> PROBE_SHIFT, 4321);
-        assert_eq!(seated & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
-
-        let unseated = PropSeat::Matte.spawn_tag();
-        assert_eq!(unseated & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT, "indoors");
         assert_eq!(
-            lane_of(unseated),
-            LANE_MAX,
-            "fully on the room lane, no ramp"
+            alpha_bits(1.0) & (INDOOR_BIT | LANE_MASK | RIG_MASK | INTERIOR_FOG_BIT),
+            0
         );
-        assert_eq!(unseated & ALPHA_MASK, ALPHA_MASK, "opaque");
-        assert_eq!(unseated & PROBE_MASK & !(MATTE_INDOOR_BIT | LANE_MASK), 0);
-
-        let sky = PropSeat::Exterior.spawn_tag();
-        assert_eq!(sky & MATTE_INDOOR_BIT, 0);
-        assert_eq!(lane_of(sky), 0);
-        assert_eq!(sky & ALPHA_MASK, ALPHA_MASK);
-
-        // The shade ramp is the busiest writer over a prop's tag; it must not eat the lane.
-        let shaded = with_shade(unseated, 200, ext());
-        assert_eq!(shaded & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT);
-        assert_eq!(lane_of(shaded), LANE_MAX);
     }
 
     #[test]
-    fn probe_bits_compose_with_the_alpha_field() {
-        let t = probe_bits(6660);
-        assert_eq!((t & PROBE_MASK) >> PROBE_SHIFT, 6660);
-        assert_eq!(t & ALPHA_MASK, ALPHA_MASK); // opaque, so the 0 sentinel cannot fire
-        let t = with_alpha(t, 0.25);
-        assert_eq!((t & PROBE_MASK) >> PROBE_SHIFT, 6660); // the slot survives a fade
-        assert_eq!(t & ALPHA_MASK, alpha_bits(0.25));
-        assert_eq!(t & HIGHLIGHT_BIT, 0);
-        // The max slot leaves the rig field clear, and the fog flag is baked in.
-        assert_eq!(probe_bits(8191) & RIG_MASK, 0);
-        assert_eq!(probe_bits(8191) & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
+    fn an_interior_prop_spawns_opaque_and_room_fogged() {
+        let t = interior_prop_tag();
+        assert_eq!(t & ALPHA_MASK, ALPHA_MASK, "opaque");
+        assert_eq!(t & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
+        assert_eq!(
+            t & (INDOOR_BIT | LANE_MASK | RIG_MASK),
+            0,
+            "the material says indoors"
+        );
+        assert!(!translucent(t));
     }
 
     #[test]
     fn rig_field_survives_every_runtime_writer() {
         let spawn = rig_bits(1000) | alpha_bits(1.0);
         assert_eq!(rig_of(spawn), 1000);
-        assert_eq!(rig_of(with_alpha(spawn, 0.3)), 1000); // fades (writers 1, 3, 4)
-        assert_eq!(rig_of(with_shade(spawn, 200, ext())), 1000); // the ground-shade ramp (writer 5)
-        let indoor = with_interior_probe(spawn, 4321); // the classifier's Bake law (writer 2)
+        assert_eq!(rig_of(with_alpha(spawn, 0.3)), 1000);
+        let indoor = with_indoor(spawn, 9);
         assert_eq!(rig_of(indoor), 1000);
-        assert_eq!((indoor & PROBE_MASK) >> PROBE_SHIFT, 4321);
-        assert_eq!(
-            indoor & INTERIOR_FOG_BIT,
-            0,
-            "payload only — the flag is decided apart"
-        );
-        let outdoor = with_exterior_reset(indoor); // …and its outdoor reclaim
+        assert_eq!(rig_of(with_interior_fog(indoor, true)), 1000);
+        let outdoor = with_outdoor(indoor);
         assert_eq!(rig_of(outdoor), 1000);
-        assert_eq!(outdoor & (PROBE_MASK | INTERIOR_FOG_BIT), 0);
+        assert_eq!(outdoor & (INDOOR_BIT | LANE_MASK | INTERIOR_FOG_BIT), 0);
         assert_eq!(outdoor & ALPHA_MASK, ALPHA_MASK);
-        // Alpha and probe compose under the rig field.
-        let t = with_alpha(indoor, 0.5);
-        assert_eq!(rig_of(t), 1000);
-        assert_eq!((t & PROBE_MASK) >> PROBE_SHIFT, 4321);
     }
 
     #[test]
     fn interior_fog_bit_survives_the_field_writers() {
-        // A feathering or MCSH-ramping indoor unit keeps its room fog.
         let t = INTERIOR_FOG_BIT | alpha_bits(1.0);
         assert_eq!(with_alpha(t, 0.25) & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
-        assert_eq!(
-            with_shade(t, 191, ext()) & INTERIOR_FOG_BIT,
-            INTERIOR_FOG_BIT
-        );
-        // It never leaks into the payload fields.
-        assert_eq!(shade_of(t, ext()), 0);
+        assert_eq!(with_rig(t, 5) & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
         assert_eq!(t & ALPHA_MASK, ALPHA_MASK);
-        assert_eq!((probe_bits(6660) & PROBE_MASK) >> PROBE_SHIFT, 6660);
     }
 
-    /// MONKEY (torch shadows Phase 3A + portal lane fade): the Matte-law indoor flag rides the
-    /// exterior payload's reserved bit 14 and the lane weight bits 15..=18 — the per-frame
-    /// shade/alpha/rig/fog writers carry BOTH, the shade decode never sees either, and the
-    /// exterior reclaim clears both. The lane field is what makes the flag a crossfade instead of
-    /// a switch, so anything that carried the bit and dropped the field would silently snap an
-    /// entity to fully room-lit the first frame `entity_shade` re-asserted its byte.
+    /// The indoor bit and its weight travel together through every field writer, and the outdoor
+    /// verdict clears both: a writer that carried the bit and dropped the weight would snap an
+    /// entity to fully indoors mid-crossfade.
     #[test]
-    fn matte_indoor_bit_survives_the_field_writers_and_clears_on_exterior() {
-        let t = with_matte_indoor(rig_bits(9) | alpha_bits(0.5), 6);
-        assert_eq!(t & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT);
+    fn the_indoor_lane_survives_the_field_writers_and_clears_outdoors() {
+        let t = with_indoor(rig_bits(9) | alpha_bits(0.5), 6);
+        assert_eq!(t & INDOOR_BIT, INDOOR_BIT);
         assert_eq!(lane_of(t), 6);
         assert_eq!(rig_of(t), 9);
         assert_eq!(t & ALPHA_MASK, alpha_bits(0.5));
-        assert_eq!(
-            with_shade(t, 255, ext()) & MATTE_INDOOR_BIT,
-            MATTE_INDOOR_BIT
-        );
-        assert_eq!(lane_of(with_shade(t, 255, ext())), 6);
-        assert_eq!(shade_of(with_shade(t, 255, ext()), ext()), 255);
-        assert_eq!(with_alpha(t, 0.25) & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT);
-        assert_eq!(lane_of(with_alpha(t, 0.25)), 6);
-        assert_eq!(with_rig(t, 3) & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT);
-        assert_eq!(lane_of(with_rig(t, 3)), 6);
-        assert_eq!(
-            with_interior_fog(t, true) & MATTE_INDOOR_BIT,
-            MATTE_INDOOR_BIT
-        );
-        assert_eq!(lane_of(with_interior_fog(t, true)), 6);
-        assert_eq!(with_exterior_reset(t) & MATTE_INDOOR_BIT, 0);
-        assert_eq!(lane_of(with_exterior_reset(t)), 0);
-        assert_eq!(shade_of(t, ext()), 0, "the flag is outside the shade byte");
-        // …and the lane is outside it too, at BOTH ends of its range: a saturated lane must not
-        // read back as a shade byte of 240 (the failure the pair of decodes is here to catch).
-        let full = with_matte_indoor(alpha_bits(1.0), LANE_MAX);
-        assert_eq!(lane_of(full), LANE_MAX);
-        assert_eq!(shade_of(full, ext()), 0);
-        assert_eq!(shade_of(with_shade(full, 128, ext()), ext()), 128);
-        assert_eq!(lane_of(with_shade(full, 128, ext())), LANE_MAX);
-        // An overshooting caller SATURATES rather than wrapping into the probe/rig neighbourhood.
-        let over = with_matte_indoor(alpha_bits(1.0), 200);
+        for written in [
+            with_alpha(t, 0.25),
+            with_rig(t, 3),
+            with_interior_fog(t, true),
+        ] {
+            assert_eq!(written & INDOOR_BIT, INDOOR_BIT);
+            assert_eq!(lane_of(written), 6);
+        }
+        assert_eq!(with_outdoor(t) & INDOOR_BIT, 0);
+        assert_eq!(lane_of(with_outdoor(t)), 0);
+        // An overshooting caller SATURATES rather than wrapping into the rig field.
+        let over = with_indoor(alpha_bits(1.0), 200);
         assert_eq!(lane_of(over), LANE_MAX);
-        assert_eq!(
-            over & (RIG_MASK | SHADE_MASK),
-            0,
-            "no spill into its neighbours"
-        );
-        // Lane 0 under the flag is legal (the first tick of a ramp) and is NOT the exterior reset:
-        // the bit is what routes the shader into the mix, the field is only its weight.
-        let zero = with_matte_indoor(alpha_bits(1.0), 0);
+        assert_eq!(over & RIG_MASK, 0, "no spill into its neighbour");
+        // Lane 0 under the bit is legal (the first tick of a ramp) and is not the outdoor reset.
+        let zero = with_indoor(alpha_bits(1.0), 0);
         assert_eq!(lane_of(zero), 0);
-        assert_ne!(zero & MATTE_INDOOR_BIT, 0);
+        assert_ne!(zero & INDOOR_BIT, 0);
     }
 
     /// Decision 0755: the classifier's whole-payload rewrites carry the tag's ALPHA field, which
-    /// is what lets a part change light law while a fade owns its ramp. Before this they wrote
-    /// `alpha_bits(1.0)`, so the classifier had to be locked out of fading parts entirely — and a
-    /// streamed indoor entity therefore had no interior law until its 2 s appear ramp latched.
+    /// is what lets a part change verdict while a fade owns its ramp.
     #[test]
-    fn a_law_rewrite_carries_the_fade_alpha() {
+    fn a_verdict_rewrite_carries_the_fade_alpha() {
         let mid_ramp = alpha_bits(0.25);
-        // Into the interior lane and back out again, at a quarter alpha the whole way.
-        let indoor = with_interior_probe(rig_bits(7) | mid_ramp, 1234);
+        let indoor = with_indoor(rig_bits(7) | mid_ramp, LANE_MAX);
         assert_eq!(
             indoor & ALPHA_MASK,
             mid_ramp,
             "the ramp survives the re-lane"
         );
-        assert_eq!((indoor & PROBE_MASK) >> PROBE_SHIFT, 1234);
         assert_eq!(rig_of(indoor), 7);
-        let outdoor = with_exterior_reset(indoor);
+        let outdoor = with_outdoor(indoor);
         assert_eq!(outdoor & ALPHA_MASK, mid_ramp, "and the reclaim too");
-        assert_eq!(rig_of(outdoor), 7);
-        assert_eq!(outdoor & (PROBE_MASK | INTERIOR_FOG_BIT), 0);
-        // An opaque part's Bake payload is the spawn constructor's, less the fog flag.
-        assert_eq!(
-            with_interior_fog(with_interior_probe(alpha_bits(1.0), 1234), true),
-            probe_bits(1234),
-            "an opaque part's Bake payload is unchanged"
-        );
-        assert_eq!(with_exterior_reset(probe_bits(1234)), alpha_bits(1.0));
         // The untagged sentinel becomes opaque, never alpha 0.
-        assert_eq!(with_interior_probe(0, 1234) & ALPHA_MASK, ALPHA_MASK);
-        assert_eq!(with_exterior_reset(0) & ALPHA_MASK, ALPHA_MASK);
-    }
-
-    /// A shade write into a probe payload leaves a valid, wrong slot, `(slot & 0x1f00) | byte`:
-    /// another prop's probe, or a zeroed row that draws black, with no error anywhere.
-    #[test]
-    fn a_shade_write_renames_a_probe_slot_instead_of_breaking_it() {
-        let slot = 440u16; // 0b1_1011_1000: bits 14..=18 hold 1, bits 6..=13 hold 184
-        let tag = with_shade(probe_bits(slot), 191, ext());
-        assert_eq!(
-            (tag & PROBE_MASK) >> PROBE_SHIFT,
-            447,
-            "the boat's shade byte replaced the slot's low 8 bits: 1<<8 | 191"
-        );
-        assert_eq!(
-            alpha_of(tag),
-            1.0,
-            "and the alpha field rode through intact"
-        );
-    }
-
-    #[test]
-    fn with_shade_materializes_the_untagged_sentinel_as_opaque() {
-        let t = with_shade(0, 128, ext());
-        assert_eq!(t & ALPHA_MASK, ALPHA_MASK);
-        assert_eq!(shade_of(t, ext()), 128);
-        // Likewise under the highlight bit, whose payload still reads 0.
-        let t = with_shade(HIGHLIGHT_BIT, 128, ext());
-        assert_eq!(t & ALPHA_MASK, ALPHA_MASK);
+        assert_eq!(with_indoor(0, 3) & ALPHA_MASK, ALPHA_MASK);
+        assert_eq!(with_outdoor(0) & ALPHA_MASK, ALPHA_MASK);
     }
 }

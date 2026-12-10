@@ -341,9 +341,8 @@ pub fn self_model_fade_alpha(dist: f32, nearclip: f32, window: f32) -> f32 {
     0.5 * (1.0 - (std::f32::consts::PI * d / window).cos())
 }
 
-/// Drive every live [`RenderFade`]: write its alpha into the `MeshTag`, draw the blend twin of the
-/// part's live light law ([`crate::interior::InteriorLit`]) while `α < 1`, resolved every frame so
-/// a part that classifies mid-ramp follows its room, and remove an appear fade once opaque.
+/// Drive every live [`RenderFade`]: write its alpha into the `MeshTag`, draw the blend twin while
+/// `α < 1`, and remove an appear fade once opaque.
 #[allow(clippy::type_complexity)]
 pub fn apply_render_fade(
     time: Res<Time>,
@@ -358,12 +357,11 @@ pub fn apply_render_fade(
         &mut MeshMaterial3d<WowModelMaterial>,
         Option<&crate::doodad_anim::MatAnim>,
         Option<&FadeMaterials>,
-        Option<&crate::interior::InteriorLit>,
         Has<crate::model_render::FarSideOfWater>,
     )>,
 ) {
     let now = time.elapsed_secs();
-    for (entity, fade, mut tag, mut mat, anim, fm, lit, far_side) in &mut q {
+    for (entity, fade, mut tag, mut mat, anim, fm, far_side) in &mut q {
         let t = if fade.duration > 0.0 {
             (now - fade.started) / fade.duration
         } else {
@@ -372,7 +370,7 @@ pub fn apply_render_fade(
         // The batch's animated factor multiplies in (`A = instanceAlpha × colourAlpha × weight`,
         // `0x707b0b`, `0x707b33`), or death-only geometry shows through the ramp.
         let alpha = fade.alpha_at(t) * anim.map_or(1.0, |a| a.current);
-        // `with_alpha` keeps the ground shade and never writes the untagged, opaque `0`.
+        // `with_alpha` keeps the other fields and never writes the untagged, opaque `0`.
         let bits = crate::mesh_tag::with_alpha(tag.0, alpha);
         if tag.0 != bits {
             tag.0 = bits;
@@ -380,7 +378,7 @@ pub fn apply_render_fade(
         // The cutout ignores `α`; a part without `FadeMaterials` still ramps, never hanging hidden.
         if let Some(fm) = fm {
             let want = crate::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(alpha < 1.0),
                 far_side,
                 &far_twins,
             );
@@ -388,7 +386,6 @@ pub fn apply_render_fade(
                 mat.0 = want.clone();
             }
         }
-        // An opaque appear fade hands the material back to the interior classifier.
         if t >= 1.0 && fade.to >= 1.0 {
             commands.entity(entity).try_remove::<RenderFade>();
         }
@@ -506,8 +503,6 @@ pub(crate) fn retire_unit_appear_fade(
 pub struct FadeMaterials {
     pub cutout: Handle<WowModelMaterial>,
     pub blend: Handle<WowModelMaterial>,
-    /// The interior bake variant's blend twin, keeping a bake-lit part's room light as it feathers.
-    pub bake_blend: Option<Handle<WowModelMaterial>>,
     /// The depth-prime twin, the reference's `M2UseZFill` clone (`0x707f7d`): while the alpha is in
     /// `(0, 1)` a z-writing, colour-masked child draws first, so the model blends as one layer.
     /// `None` where the material disables z-write or z-test, the reference's own gate.
@@ -515,18 +510,12 @@ pub struct FadeMaterials {
 }
 
 impl FadeMaterials {
-    /// The law's blend twin while `feathering`, its steady material otherwise; the one place the
-    /// two compose, so every fade writer agrees whichever runs last.
-    pub fn material_for<'a>(
-        &'a self,
-        lit: Option<&'a crate::interior::InteriorLit>,
-        feathering: bool,
-    ) -> &'a Handle<WowModelMaterial> {
-        match (feathering, lit) {
-            (true, Some(l)) if l.is_bake() => self.bake_blend.as_ref().unwrap_or(&self.blend),
-            (true, _) => &self.blend,
-            (false, Some(l)) => l.steady_material(),
-            (false, None) => &self.cutout,
+    /// The blend twin while `feathering`, the steady material otherwise; the one place the two
+    /// compose, so every fade writer agrees whichever runs last.
+    pub fn material_for(&self, feathering: bool) -> &Handle<WowModelMaterial> {
+        match feathering {
+            true => &self.blend,
+            false => &self.cutout,
         }
     }
 }
@@ -538,7 +527,6 @@ impl FadeMaterials {
 pub struct FadeSet<'a> {
     pub steady: &'a Handle<WowModelMaterial>,
     pub blend: Option<&'a Handle<WowModelMaterial>>,
-    pub bake_blend: Option<&'a Handle<WowModelMaterial>>,
     pub zfill: Option<&'a Handle<WowModelMaterial>>,
 }
 
@@ -582,7 +570,6 @@ impl PartFade {
             child.insert(FadeMaterials {
                 cutout: set.steady.clone(),
                 blend: blend.clone(),
-                bake_blend: set.bake_blend.cloned(),
                 zfill: set.zfill.cloned(),
             });
         }
@@ -873,49 +860,18 @@ mod tests {
     }
 
     #[test]
-    fn the_material_rule_follows_the_law_not_the_arm_instant() {
-        use crate::interior::{InteriorKind, InteriorLit};
-
+    fn the_material_rule_is_the_twin_while_feathering() {
         let cutout: Handle<WowModelMaterial> =
             bevy::asset::uuid_handle!("c0000000-0000-4000-8000-000000000001");
         let blend: Handle<WowModelMaterial> =
             bevy::asset::uuid_handle!("b1000000-0000-4000-8000-000000000002");
-        let bake: Handle<WowModelMaterial> =
-            bevy::asset::uuid_handle!("ba000000-0000-4000-8000-000000000003");
-        let bake_blend: Handle<WowModelMaterial> =
-            bevy::asset::uuid_handle!("bb000000-0000-4000-8000-000000000004");
         let fm = FadeMaterials {
             cutout: cutout.clone(),
             blend: blend.clone(),
-            bake_blend: Some(bake_blend.clone()),
             zfill: None,
         };
-
-        // Unclassified (a WMO-display part): the exterior pair.
-        assert_eq!(*fm.material_for(None, true), blend);
-        assert_eq!(*fm.material_for(None, false), cutout);
-
-        // Bake-capable but not yet resolved indoors, as a part spawns: the exterior pair.
-        let kind = InteriorKind::Bake {
-            material: bake.clone(),
-            center: Vec3::ZERO,
-        };
-        let unresolved = InteriorLit::new(kind.clone(), cutout.clone());
-        assert_eq!(*fm.material_for(Some(&unresolved), true), blend);
-        assert_eq!(*fm.material_for(Some(&unresolved), false), cutout);
-
-        // The law flips to the room's bake mid-ramp: feathered and settled on the bake variant.
-        let lit = InteriorLit::applied_bake_for_test(kind, cutout.clone());
-        assert_eq!(*fm.material_for(Some(&lit), true), bake_blend);
-        assert_eq!(*fm.material_for(Some(&lit), false), bake);
-
-        // No bake blend twin: the exterior blend, rather than no feather.
-        let no_twin = FadeMaterials {
-            bake_blend: None,
-            zfill: None,
-            ..fm.clone()
-        };
-        assert_eq!(*no_twin.material_for(Some(&lit), true), blend);
+        assert_eq!(*fm.material_for(true), blend);
+        assert_eq!(*fm.material_for(false), cutout);
     }
 
     #[test]
@@ -1151,7 +1107,6 @@ mod tests {
         let fm = || FadeMaterials {
             cutout: Handle::default(),
             blend: Handle::default(),
-            bake_blend: None,
             zfill: None,
         };
         let mut app = App::new();

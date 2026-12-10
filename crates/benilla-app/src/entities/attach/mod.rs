@@ -226,7 +226,7 @@ struct RigBuild {
 /// *queued* when this query runs: the row looks alive, the work is done for it, and the despawn
 /// lands first at the sync point. The panicking form then kills the client for an entity the
 /// server had already taken away. grom's 2026-10-22 06:23 session died exactly there, 183 s in on
-/// first world entry (`Diagnostics/crash-1792671984.txt`): `insert::<GroundShade>` on 4431v0,
+/// first world entry (`Diagnostics/crash-1792671984.txt`): `insert::<GroundShade>` (a component since removed) on 4431v0,
 /// "the entity with ID 4431v0 is invalid; its index now has generation 1", one frame after a
 /// 4301 ms world-entry hitch during which the server sent a burst of creates and destroys.
 ///
@@ -396,19 +396,12 @@ pub(super) fn attach_entity_visuals(
             };
             let emitters = dm.map(|d| d.emitters.as_slice()).unwrap_or_default();
             let model_lights = dm.map(|d| d.lights.as_slice()).unwrap_or_default();
-            // The model-local interior fold point; the classifier applies the entity scale.
-            let bake_center = dm.map(|d| d.bake_center_local).unwrap_or(Vec3::ZERO);
-            // One ground-shade state per object (the reference's `[obj+0xe0]`), the same 2.5/0.5
-            // MCSH chase for every kind; `insert_if_new` so a rebuild keeps the ramped state. The
-            // `try_` is the crash in this function's own doc comment: this was the line.
+            // The model-local containment attach point; the classifier applies the entity scale.
+            // The `try_` is the crash in this function's own doc comment: this was the line.
+            let body_center = dm.map(|d| d.body_center_local).unwrap_or(Vec3::ZERO);
             commands
                 .entity(entity)
-                .try_insert_if_new(benilla_world::entity_shade::GroundShade::default());
-            // Held items share the body's interior verdict (the reference aliases the wearer's
-            // collector into each item, `0x718960`), so they fold at the body's centre.
-            commands
-                .entity(entity)
-                .try_insert(benilla_world::interior::BodyBakeCenter(bake_center));
+                .try_insert(benilla_world::interior::BodyCenter(body_center));
             // The light node's attach mode (`[node+0x90]` bit 13, set from the TYPEMASK at
             // `0x613e10`/`0x670db0`, dispatched at `0x6a86d0`): a GameObject by containment at its
             // bounds centre (`0x6a8c10`), a unit by down-ray at its position (`0x6a8a20`).
@@ -647,7 +640,6 @@ pub(super) fn attach_entity_visuals(
                 inst_slot,
                 rigged: skin.is_some(),
                 anchors: card_anchors,
-                bake_center,
                 idle_aabb,
                 now,
                 // A fresh visual fades in; a rebuild (`Reattached`: a mount transition, a display
@@ -748,7 +740,6 @@ pub(super) fn attach_entity_visuals(
                             alpha: Some(entity),
                             // The entity is the light node, filled whether or not a batch reads
                             // it; a lit emitter consumes it as a lit batch does.
-                            light_node: Some(entity),
                         },
                         // Rate and enable read the instance's playing sequence.
                         particles::EmitClock::Host(entity),
@@ -1013,7 +1004,7 @@ mod tests {
         let mut queue = CommandQueue::default();
         {
             let mut commands = Commands::new(&mut queue, &world);
-            // The rig, a bone anchor and the ground shade: the writes the real system makes onto
+            // The rig, a bone anchor and the body centre: the writes the real system makes onto
             // the root, including the component that named the crash and the `add_child` that
             // used to queue a command *on* it.
             let mut build =
@@ -1025,7 +1016,7 @@ mod tests {
             );
             commands
                 .entity(entity)
-                .try_insert_if_new(benilla_world::entity_shade::GroundShade::default());
+                .try_insert(benilla_world::interior::BodyCenter(Vec3::ZERO));
             commands.entity(entity).try_insert(VisualAttached);
         }
         // The destroy the server sent, applied first because its system ran first.

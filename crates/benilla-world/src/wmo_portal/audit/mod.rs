@@ -20,7 +20,6 @@ use bevy::math::{Affine3A, Mat4, Vec3};
 
 use super::{compute_pvs, down_ray_seeds, floor_z_at, terrain_z_local, WmoModel, EXTERIOR};
 
-mod light_probe;
 mod pin;
 
 /// A building at its real spot: the model, and the MODF placement to find by `uniqueId` in `tile`,
@@ -269,10 +268,8 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         group_footprints,
         material_ground_type: Vec::new(),
         material_diff_color: Vec::new(),
-        group_light_refs: Vec::new(),
         group_liquids,
-        doodad_base: Vec::new(),
-        doodad_owner: Vec::new(),
+        doodad_interior: Vec::new(),
         doodad_groups: Vec::new(),
     };
     Subject {

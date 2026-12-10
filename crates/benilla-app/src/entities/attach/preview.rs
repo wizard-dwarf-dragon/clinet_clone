@@ -1027,7 +1027,7 @@ fn held_wants(
 /// always collected so the ghost edge needs no re-assembly.
 fn part_twins(part: &EntityPart, char_mats: &super::char_skin::CharSkinMaterials) -> BoothTwins {
     // [`steady_material`]'s slot walk; the two must agree.
-    let quint = (|| match part.char_slot {
+    let slot = (|| match part.char_slot {
         Some(CharSkinSlot::Body) => {
             let (single, two) = char_mats.0.as_ref()?;
             Some(if part.two_sided { two } else { single })
@@ -1040,11 +1040,10 @@ fn part_twins(part: &EntityPart, char_mats: &super::char_skin::CharSkinMaterials
         }
         None => None,
     })();
-    match quint {
-        // `MatQuint` order: the fade blend third, the depth-prime twin sixth.
-        Some(q) => BoothTwins {
-            blend: Some(q.2.clone()),
-            zfill: q.5.clone(),
+    match slot {
+        Some(v) => BoothTwins {
+            blend: Some(v.fade_blend.clone()),
+            zfill: v.zfill.clone(),
         },
         None => BoothTwins {
             blend: part.fade_blend.clone(),
@@ -1058,7 +1057,7 @@ fn steady_material(
     part: &EntityPart,
     char_mats: &super::char_skin::CharSkinMaterials,
 ) -> Option<Handle<WowModelMaterial>> {
-    let quint = match part.char_slot {
+    let slot = match part.char_slot {
         Some(CharSkinSlot::Body) => {
             let (single, two) = char_mats.0.as_ref()?;
             if part.two_sided {
@@ -1075,7 +1074,7 @@ fn steady_material(
         }
         None => return None,
     };
-    Some(quint.0.clone())
+    Some(slot.steady.clone())
 }
 
 /// Assemble the select screen's pet, the enum's `petDisplayId` (the reference's secondary model,

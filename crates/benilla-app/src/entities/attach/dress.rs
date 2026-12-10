@@ -29,10 +29,7 @@ pub(in crate::entities) struct DressedPart {
 /// The material variants one part draws through, after the character swap.
 pub(super) struct PartMaterials<'a> {
     pub(super) steady: &'a Handle<WowModelMaterial>,
-    pub(super) interior: Option<&'a Handle<WowModelMaterial>>,
     pub(super) fade_blend: Option<&'a Handle<WowModelMaterial>>,
-    pub(super) bake: Option<&'a Handle<WowModelMaterial>>,
-    pub(super) bake_blend: Option<&'a Handle<WowModelMaterial>>,
     /// The depth-prime twin, swapped per appearance too: its cutout samples the same texture.
     pub(super) zfill: Option<&'a Handle<WowModelMaterial>>,
 }
@@ -59,27 +56,21 @@ pub(super) fn part_materials<'a>(
         None => None,
     };
     match slot_mats {
-        Some((ext, int, fade, bake, bake_blend, zfill)) => PartMaterials {
-            steady: ext,
-            interior: Some(int),
-            fade_blend: Some(fade),
-            bake: Some(bake),
-            bake_blend: Some(bake_blend),
-            zfill: zfill.as_ref(),
+        Some(v) => PartMaterials {
+            steady: &v.steady,
+            fade_blend: Some(&v.fade_blend),
+            zfill: v.zfill.as_ref(),
         },
         None => PartMaterials {
             steady: &part.material,
-            interior: part.material_interior.as_ref(),
             fade_blend: part.fade_blend.as_ref(),
-            bake: part.material_interior_bake.as_ref(),
-            bake_blend: part.material_interior_bake_blend.as_ref(),
             zfill: part.zfill.as_ref(),
         },
     }
 }
 
 /// The material store and animated-material registries for a part that needs materials of its
-/// own; taken at spawn, since the part's interior and fade records are built from the clones.
+/// own; taken at spawn, since the part's fade record is built from the clones.
 pub(super) struct OwnMats<'a> {
     pub(super) store: &'a mut Assets<WowModelMaterial>,
     pub(super) uv: &'a mut benilla_world::doodad_anim::UvAnimMaterials,
@@ -90,10 +81,7 @@ pub(super) struct OwnMats<'a> {
 /// One part's own variant set, the owning form of [`PartMaterials`].
 struct OwnedMaterials {
     steady: Handle<WowModelMaterial>,
-    interior: Option<Handle<WowModelMaterial>>,
     fade_blend: Option<Handle<WowModelMaterial>>,
-    bake: Option<Handle<WowModelMaterial>>,
-    bake_blend: Option<Handle<WowModelMaterial>>,
     zfill: Option<Handle<WowModelMaterial>>,
 }
 
@@ -101,10 +89,7 @@ impl OwnedMaterials {
     fn borrow(&self) -> PartMaterials<'_> {
         PartMaterials {
             steady: &self.steady,
-            interior: self.interior.as_ref(),
             fade_blend: self.fade_blend.as_ref(),
-            bake: self.bake.as_ref(),
-            bake_blend: self.bake_blend.as_ref(),
             zfill: self.zfill.as_ref(),
         }
     }
@@ -135,24 +120,15 @@ fn own_per_sequence_materials(
     };
     let owned = OwnedMaterials {
         steady: clone(src.steady)?,
-        interior: src.interior.and_then(&mut clone),
         fade_blend: src.fade_blend.and_then(&mut clone),
-        bake: src.bake.and_then(&mut clone),
-        bake_blend: src.bake_blend.and_then(&mut clone),
         // Neither cloned nor registered, as on the doodad lane: it draws only while feathering.
         zfill: src.zfill.cloned(),
     };
-    // Every variant the part can swap to takes a row, or it stops mid-scroll indoors or fading.
-    for id in [
-        Some(&owned.steady),
-        owned.interior.as_ref(),
-        owned.fade_blend.as_ref(),
-        owned.bake.as_ref(),
-        owned.bake_blend.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(Handle::id)
+    // Every variant the part can swap to takes a row, or it stops mid-scroll while fading.
+    for id in [Some(&owned.steady), owned.fade_blend.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(Handle::id)
     {
         if uv_seq {
             benilla_world::doodad_anim::register_entity_uv(
@@ -215,7 +191,6 @@ impl<'a> PartMaterials<'a> {
         FadeSet {
             steady: self.steady,
             blend: self.fade_blend,
-            bake_blend: self.bake_blend,
             zfill: self.zfill,
         }
     }
@@ -236,9 +211,6 @@ pub(super) struct PartDress<'a> {
     /// Bone to anchor entity for billboard cards, resolved by the caller, since
     /// `RigPose::anchor_for` needs `&mut` on the pose.
     pub(super) anchors: std::collections::HashMap<u16, Entity>,
-    /// The model-local interior fold point: one verdict per unit, so a body never splits across
-    /// the two light laws.
-    pub(super) bake_center: Vec3,
     /// The armed idle's authored CAaBox, the picker's volume for a skinned part.
     pub(super) idle_aabb: Option<Aabb>,
     /// `Time::elapsed_secs`, for a part joining a ramp already in progress.
@@ -346,15 +318,8 @@ pub(super) fn spawn_part(
         // mesh leaves `calculate_bounds` nothing to derive one from.
         child.insert(aabb);
     }
-    // Indoor lighting, anchored at the unit root so every part shares its verdict: the footprint
-    // MOCV bake (`0x69e4c0`, `0x6a7300`), with the matte ×1.0 as the bake's miss fallback.
-    if let Some(lit) = part_interior_lit(
-        mats.steady,
-        mats.interior,
-        mats.bake,
-        dress.bake_center,
-        dress.unit,
-    ) {
+    // The indoor verdict, anchored at the unit root so every part shares it.
+    if let Some(lit) = part_interior_lit(part.classified, dress.unit) {
         child.insert(lit);
     }
     // Animated material alpha (`0x707680`), authored per sequence: it samples the unit's own
@@ -441,13 +406,7 @@ fn spawn_billboard_part(
     if let Some(aabb) = part.aabb {
         card.insert(aabb);
     }
-    if let Some(lit) = part_interior_lit(
-        mats.steady,
-        mats.interior,
-        mats.bake,
-        dress.bake_center,
-        dress.unit,
-    ) {
+    if let Some(lit) = part_interior_lit(part.classified, dress.unit) {
         card.insert(lit);
     }
     // The batch's per-sequence alpha, off the same unit clock as the mesh parts.
@@ -502,9 +461,7 @@ mod tests {
             skinned_mesh: None,
             welded_billboard: false,
             material: mat(0),
-            material_interior: None,
-            material_interior_bake: None,
-            material_interior_bake_blend: None,
+            classified: true,
             fade_blend: None,
             zfill: None,
             blend: benilla_formats::ModelBlend::Opaque,
@@ -532,24 +489,21 @@ mod tests {
         )
     }
 
-    /// Six distinguishable handles.
-    fn quint(seed: u128) -> super::super::char_skin::MatQuint {
-        (
-            mat(seed * 8),
-            mat(seed * 8 + 1),
-            mat(seed * 8 + 2),
-            mat(seed * 8 + 3),
-            mat(seed * 8 + 4),
-            Some(mat(seed * 8 + 5)),
-        )
+    /// Three distinguishable handles.
+    fn variants(seed: u128) -> super::super::char_skin::SlotMaterials {
+        super::super::char_skin::SlotMaterials {
+            steady: mat(seed * 8),
+            fade_blend: mat(seed * 8 + 1),
+            zfill: Some(mat(seed * 8 + 2)),
+        }
     }
 
     /// A robe skirt (geoset 1302) is authored two-sided while the closed body is not.
     #[test]
     fn a_character_batch_takes_its_slots_variants_at_its_own_sidedness() {
-        let single = quint(1);
-        let two = quint(2);
-        let hair = quint(3);
+        let single = variants(1);
+        let two = variants(2);
+        let hair = variants(3);
         let mats: CharSkinMaterials = (
             Some((single.clone(), two.clone())),
             Some(hair.clone()),
@@ -558,17 +512,15 @@ mod tests {
         );
 
         let body_single = part(Some(CharSkinSlot::Body), false);
-        assert_eq!(*part_materials(&body_single, &mats).steady, single.0);
+        assert_eq!(*part_materials(&body_single, &mats).steady, single.steady);
         let body_two = part(Some(CharSkinSlot::Body), true);
-        assert_eq!(*part_materials(&body_two, &mats).steady, two.0);
+        assert_eq!(*part_materials(&body_two, &mats).steady, two.steady);
 
         let hair_part = part(Some(CharSkinSlot::Hair), false);
         let m = part_materials(&hair_part, &mats);
-        assert_eq!(*m.steady, hair.0);
-        assert_eq!(m.interior, Some(&hair.1));
-        assert_eq!(m.fade_blend, Some(&hair.2));
-        assert_eq!(m.bake, Some(&hair.3));
-        assert_eq!(m.bake_blend, Some(&hair.4));
+        assert_eq!(*m.steady, hair.steady);
+        assert_eq!(m.fade_blend, Some(&hair.fade_blend));
+        assert_eq!(m.zfill, hair.zfill.as_ref());
     }
 
     /// `FadeMaterials` is a material record, not a fade record: the stream-out fade and the
@@ -597,7 +549,6 @@ mod tests {
             inst_slot: 0,
             rigged: false,
             anchors,
-            bake_center: Vec3::ZERO,
             idle_aabb: None,
             now: 0.0,
             fade: JoinedFade::Steady,
@@ -657,7 +608,6 @@ mod tests {
             inst_slot: 0,
             rigged: false,
             anchors,
-            bake_center: Vec3::ZERO,
             idle_aabb: None,
             now: 0.0,
             fade: JoinedFade::Pending { since: SINCE },
@@ -731,7 +681,6 @@ mod tests {
                 inst_slot: 0,
                 rigged: false,
                 anchors: std::collections::HashMap::new(),
-                bake_center: Vec3::ZERO,
                 idle_aabb: None,
                 now: 0.0,
                 fade: JoinedFade::Steady,
@@ -790,7 +739,7 @@ mod tests {
         let empty: CharSkinMaterials = (None, None, None, (None, None));
         let plain = part(None, false);
         assert_eq!(*part_materials(&plain, &empty).steady, plain.material);
-        let mats: CharSkinMaterials = (Some((quint(1), quint(2))), None, None, (None, None));
+        let mats: CharSkinMaterials = (Some((variants(1), variants(2))), None, None, (None, None));
         let bald = part(Some(CharSkinSlot::Hair), false);
         assert_eq!(*part_materials(&bald, &mats).steady, bald.material);
     }

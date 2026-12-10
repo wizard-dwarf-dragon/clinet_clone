@@ -191,10 +191,9 @@ impl MonkeyFrame {
             self.parallax_depth_ground,
             0.0,
         ];
-        // z: only the world frame is packed here. Off-world light blobs (portraits, body panes,
-        // the glue booth) carry no programme block, so their zero keeps them on the old recipe
-        // until those views get a tone curve of their own.
-        rows[20] = [self.modern_sun, self.modern_sky, 1.0, self.modern_point];
+        // z reserved (every lit batch takes the linear law; the marker that kept off-world views
+        // on the old recipe is gone).
+        rows[20] = [self.modern_sun, self.modern_sky, 0.0, self.modern_point];
         rows
     }
 }
@@ -204,10 +203,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_frame_packs_to_zero_but_the_clock_and_the_world_flag() {
+    fn the_default_frame_packs_to_zero_but_the_clock() {
         let rows = MonkeyFrame::default().pack(0.0, 0.0);
-        assert!(rows[..20].iter().flatten().all(|v| *v == 0.0));
-        assert_eq!(rows[20], [0.0, 0.0, 1.0, 0.0]);
+        assert!(rows.iter().flatten().all(|v| *v == 0.0));
         let rows = MonkeyFrame::default().pack(0.5, 1.0);
         assert_eq!(rows[7], [0.0, 0.5, 1.0, 0.0]);
     }
@@ -270,7 +268,7 @@ mod tests {
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
         assert_eq!(r[19], [43.0, 44.0, 45.0, 0.0]);
-        assert_eq!(r[20], [47.0, 48.0, 1.0, 49.0]);
+        assert_eq!(r[20], [47.0, 48.0, 0.0, 49.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

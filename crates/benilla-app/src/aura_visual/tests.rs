@@ -452,14 +452,12 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
-    app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
     app.add_systems(Update, apply_aura_alpha);
 
     let fm = FadeMaterials {
         cutout: cutout.clone(),
         blend: blend.clone(),
-        bake_blend: None,
         zfill: None,
     };
     // root → body part, and root → joint → held weapon (the depth the walk must reach).

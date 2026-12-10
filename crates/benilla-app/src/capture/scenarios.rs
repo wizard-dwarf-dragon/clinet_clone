@@ -286,17 +286,16 @@ pub(super) const FELWOOD_LOOK: [f32; 3] = [4014.0, -954.4, 242.9];
 // The lighting matrix: one subject, three lanes, two sides.
 //
 // The golden spots hold no creature or GameObject, so these cells cover the object light path.
-// The three positions are the three lanes an object's light can take, found with
-// `WOW_LIGHT_AT`/`WOW_LIGHT_GRID` (`wmo_portal::audit::light_probe`):
+// The three positions:
 //
-//   SUN    (-9500, 56)      terrain z 56.48  MCSH false  exterior-on-terrain, sun term at full
-//   SHADE  (-9500, 44)      terrain z 55.95  MCSH true   exterior-on-terrain, sun term dimmed
-//   INDOOR (-9469.4, 31.9)  no terrain       zone-text indoor 5, interior bake group 05, no sun
+//   SUN    (-9500, 56)      terrain z 56.48  exterior-on-terrain, in the open
+//   SHADE  (-9500, 44)      terrain z 55.95  exterior-on-terrain, where the terrain's MCSH map
+//                                            authors shade (the unit takes only the real shadow map)
+//   INDOOR (-9469.4, 31.9)  no terrain       zone-text indoor 5, interior group 05
 //
-// SUN and SHADE differ only in the baked shadow bit `entity_shade` ramps on (2.5 lit, 0.5
-// shadowed). The lighting sun sits near azimuth 45° (`sun::follow`): `front` puts the camera on
-// that bearing, facing the lit side, `rear` opposite. Every cell frames its subject identically,
-// so a diff is about light.
+// The lighting sun sits near azimuth 45° (`sun::follow`): `front` puts the camera on that
+// bearing, facing the lit side, `rear` opposite. Every cell frames its subject identically, so a
+// diff is about light.
 
 /// Lighting-matrix subject positions, the feet, raw WoW coords.
 pub(super) const SUBJECT_SUN: [f32; 3] = [-9500.0, 56.0, 56.48];

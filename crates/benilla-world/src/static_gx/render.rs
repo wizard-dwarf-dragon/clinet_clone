@@ -56,8 +56,6 @@ pub(crate) struct GxItemDraw {
     pub order: u16,
     /// The MOMT SIDN night-glow colour (gamma bytes; zero on cell items).
     pub sidn: [u8; 3],
-    /// The interior prop's SH-probe slot, record column w bits 1..=13; 0 elsewhere.
-    pub slot: u16,
 }
 
 /// One baked cell or region, published by the main-world flush.
@@ -262,7 +260,7 @@ fn adopt_pool_textures(
 }
 
 /// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
-/// kill bit and bits 1..=13 the probe slot.
+/// kill bit; bits 1..=13 are unused.
 const RECORD_FOG_BIT: u32 = 1 << 14;
 
 /// One coalesced draw run: adjacent live bake items sharing (bind-group slot, pipeline
@@ -959,7 +957,7 @@ fn assemble_region(
                 u32::from(item.sidn[0])
                     | (u32::from(item.sidn[1]) << 8)
                     | (u32::from(item.sidn[2]) << 16),
-                kill_bit(&draw.killed, i) | (u32::from(item.slot) << 1),
+                kill_bit(&draw.killed, i),
             ]
         })
         .collect();
@@ -1736,7 +1734,6 @@ mod tests {
             group: None,
             order: 0,
             sidn: [0; 3],
-            slot: 0,
         }
     }
 

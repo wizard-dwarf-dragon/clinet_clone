@@ -101,9 +101,6 @@ pub struct ParticleEmitter {
     /// The model (never the bone joint) whose live translation is this pool's sort point, and
     /// only that: a world-mode store is frozen at birth. `None` sorts at the spawn placement.
     anchor: Option<Entity>,
-    /// The object's light node ([`crate::interior::ParticleLight`]), held so a lit child wired
-    /// under an unlit parent can register its edge late ([`wire_child_emitters`]).
-    light_node: Option<Entity>,
     /// The anchor's last known world translation, kept so a draining pool stays in place.
     anchor_pos: Vec3,
     particles: Vec<Particle>,
@@ -203,9 +200,6 @@ pub struct EmitterFrames {
     pub anchor: Option<Entity>,
     /// The model instance whose render alpha multiplies these particles.
     pub alpha: Option<Entity>,
-    /// The light node: a creature's root, an equipped item's wearer (the reference aliases the
-    /// wearer's collector into each attached model); `None` for a doodad, a WMO prop or a booth.
-    pub light_node: Option<Entity>,
     /// What losing `owner` means ([`OwnerLoss`]).
     pub on_owner_loss: OwnerLoss,
 }
@@ -483,9 +477,6 @@ pub fn spawn_emitter(
     let rng = (t.x.to_bits() ^ t.y.to_bits().rotate_left(11) ^ t.z.to_bits().rotate_left(22))
         .wrapping_mul(0x9E37_79B9)
         | 1;
-    // A lit emitter consumes its object's light node as a lit batch does, and is often the only
-    // consumer (the Onyxia lava trap's batches are all unlit), so it registers the edge itself.
-    let lit_node = frames.light_node.filter(|_| def.lit);
     let mut spawned = commands.spawn((
         // The sim writes the anchor here for the probes; the draw's sort key rides its record.
         Transform::IDENTITY,
@@ -499,7 +490,6 @@ pub fn spawn_emitter(
             alpha_src: frames.alpha,
             alpha: 1.0,
             anchor: frames.anchor,
-            light_node: frames.light_node,
             anchor_pos: placement.translation,
             particles: Vec::new(),
             accumulator: 0.0,
@@ -527,9 +517,6 @@ pub fn spawn_emitter(
     if emitter.recursion.is_some() {
         spawned.insert(PendingChildren);
     }
-    if let Some(node) = lit_node {
-        spawned.insert(crate::interior::EmitterLitBy(node));
-    }
     Some(spawned.id())
 }
 
@@ -552,16 +539,9 @@ pub(crate) struct PendingChildren;
 pub(crate) fn wire_child_emitters(
     mut commands: Commands,
     models: Res<Assets<benilla_assets::M2Model>>,
-    mut emitters: Query<
-        (
-            Entity,
-            &mut ParticleEmitter,
-            Has<crate::interior::EmitterLitBy>,
-        ),
-        With<PendingChildren>,
-    >,
+    mut emitters: Query<(Entity, &mut ParticleEmitter), With<PendingChildren>>,
 ) {
-    for (entity, mut emitter, registered) in &mut emitters {
+    for (entity, mut emitter) in &mut emitters {
         let Some(model) = emitter.recursion.as_ref().and_then(|h| models.get(h)) else {
             continue;
         };
@@ -591,15 +571,6 @@ pub(crate) fn wire_child_emitters(
         emitter.recursion = None;
         emitter.children = children;
         commands.entity(entity).remove::<PendingChildren>();
-        // A child has its own flag word and so its own lighting verdict: a lit child under an
-        // unlit parent registers the light edge here, since nothing did at spawn.
-        if !registered && emitter.children.iter().any(|c| c.def.lit) {
-            if let Some(node) = emitter.light_node {
-                commands
-                    .entity(entity)
-                    .insert(crate::interior::EmitterLitBy(node));
-            }
-        }
     }
 }
 

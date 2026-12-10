@@ -192,15 +192,6 @@ pub const ATTRIBUTE_WOW_FADE_SPHERE: bevy::mesh::MeshVertexAttribute =
         bevy::render::render_resource::VertexFormat::Float32x4,
     );
 
-/// A merged interior-prop blob's per-vertex SH-probe slot, in place of the `MeshTag` payload.
-/// Shader location 13.
-pub const ATTRIBUTE_WOW_MERGED_SLOT: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
-        "Wow_MergedSlot",
-        988_540_920,
-        bevy::render::render_resource::VertexFormat::Uint32,
-    );
-
 /// The static mesh, render-world only. Pair it with an explicit `Aabb`: a render-world mesh races
 /// Bevy's `calculate_bounds`, and the exterior cull draws a mesh that has no bound.
 pub fn submesh_to_static_mesh(sub: &RenderSubmesh) -> Mesh {
@@ -666,22 +657,14 @@ pub(crate) fn build_global_bones(
 }
 
 /// One mesh from many placed static parts, transforms baked in (normals take only the rotation,
-/// as placements scale uniformly), each vertex carrying its part's fade sphere and, with `slots`,
-/// its SH-probe slot; missing normals and colours pad (up, white). Returns the mesh, its local
+/// as placements scale uniformly), each vertex carrying its part's fade sphere; missing normals and
+/// colours pad (up, white). Returns the mesh, its local
 /// bounds and its world centre, where the caller must place the entity: Bevy sorts transparent
 /// draws by entity origin, and a mesh left at the world origin draws first and depth-hides the
 /// transparent draws behind it. The fade spheres stay world-space.
 pub fn merged_static_mesh_faded(
     parts: &[(std::sync::Arc<RenderSubmesh>, Transform)],
     spheres: &[Vec4],
-    slots: Option<&[u32]>,
-) -> (Mesh, Vec3, Vec3, Vec3) {
-    merged_static_mesh_impl(parts, Some((spheres, slots)))
-}
-
-fn merged_static_mesh_impl(
-    parts: &[(std::sync::Arc<RenderSubmesh>, Transform)],
-    extras: Option<(&[Vec4], Option<&[u32]>)>,
 ) -> (Mesh, Vec3, Vec3, Vec3) {
     let any_colors = parts
         .iter()
@@ -692,7 +675,6 @@ fn merged_static_mesh_impl(
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut fade: Vec<[f32; 4]> = Vec::new();
-    let mut slot_verts: Vec<u32> = Vec::new();
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (i, (sub, transform)) in parts.iter().enumerate() {
         let base = u32::try_from(positions.len()).expect("merged mesh under u32 vertices");
@@ -722,15 +704,10 @@ fn merged_static_mesh_impl(
                 ));
             }
         }
-        if let Some((spheres, slots)) = extras {
-            fade.extend(std::iter::repeat_n(
-                spheres[i].to_array(),
-                sub.positions.len(),
-            ));
-            if let Some(slots) = slots {
-                slot_verts.extend(std::iter::repeat_n(slots[i], sub.positions.len()));
-            }
-        }
+        fade.extend(std::iter::repeat_n(
+            spheres[i].to_array(),
+            sub.positions.len(),
+        ));
         indices.extend(sub.indices.iter().map(|i| base + i));
     }
     let mut mesh = Mesh::new(
@@ -743,15 +720,7 @@ fn merged_static_mesh_impl(
     if any_colors {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     }
-    if let Some((_, slots)) = extras {
-        mesh.insert_attribute(ATTRIBUTE_WOW_FADE_SPHERE, fade);
-        if slots.is_some() {
-            mesh.insert_attribute(
-                ATTRIBUTE_WOW_MERGED_SLOT,
-                bevy::mesh::VertexAttributeValues::Uint32(slot_verts),
-            );
-        }
-    }
+    mesh.insert_attribute(ATTRIBUTE_WOW_FADE_SPHERE, fade);
     mesh.insert_indices(Indices::U32(indices));
     // Recentre on the union-AABB centre; with no vertices (`mn > mx`) the centre is the origin.
     let center = if mn.x > mx.x {

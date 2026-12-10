@@ -73,7 +73,7 @@ fn wow_model_wgsl_compiles() {
         with(&["VERTEX_COLORS"]),
         with(&["VERTEX_UVS_B", "WOW_STAGE1"]),
         with(&["WOW_RIG_SKIN"]),
-        with(&["WOW_MERGED_FADE", "WOW_MERGED_SLOT", "VERTEX_COLORS"]),
+        with(&["WOW_MERGED_FADE", "VERTEX_COLORS"]),
         with(&["WOW_WATER_CLIP"]),
         with(&["WOW_SKY_DEPTH"]),
     ];

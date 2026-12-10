@@ -1190,7 +1190,6 @@ pub(crate) fn apply_self_model_fade(
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
-            Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
         ),
         (
@@ -1207,13 +1206,11 @@ pub(crate) fn apply_self_model_fade(
         Option<&benilla_world::doodad_anim::MatAnim>,
         Option<&FadeMaterials>,
         Option<&mut MeshMaterial3d<WowModelMaterial>>,
-        Option<&benilla_world::interior::InteriorLit>,
         Has<benilla_world::model_render::FarSideOfWater>,
     )>,
     // The water-plane twin, composed into every material pick below (`far_resolved`) as the
     // classifier does, so the two never swap against each other.
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
-    mut reauthor: ResMut<benilla_world::interior::InteriorReauthor>,
     mut was_fading: Local<bool>,
 ) {
     let fading = rig.self_fade_alpha < 1.0;
@@ -1236,11 +1233,10 @@ pub(crate) fn apply_self_model_fade(
         &children_of,
         &mut parts,
         &far_twins,
-        &mut reauthor,
         &mut walked,
     );
     let alpha = feather.clamp(0.0, 1.0);
-    for (card, mut tag, anim, fm, mat, lit, far_side) in &mut cards {
+    for (card, mut tag, anim, fm, mat, far_side) in &mut cards {
         if !card
             .follows()
             .is_some_and(|anchor| walked.contains(&anchor))
@@ -1258,7 +1254,7 @@ pub(crate) fn apply_self_model_fade(
         // one only through the twin. `Visibility` is the card's hidden-owner mirror's.
         if let (Some(fm), Some(mut mat)) = (fm, mat) {
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(alpha < 1.0),
                 far_side,
                 &far_twins,
             );
@@ -1284,7 +1280,6 @@ fn apply_self_fade_to_descendants(
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
-            Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
         ),
         (
@@ -1294,13 +1289,12 @@ fn apply_self_fade_to_descendants(
         ),
     >,
     far_twins: &benilla_world::model_render::FarSideTwins,
-    reauthor: &mut benilla_world::interior::InteriorReauthor,
     walked: &mut EntityHashSet,
 ) {
     walked.insert(entity);
-    if let Ok((fm, mut tag, mut mat, mut vis, lit, far_side)) = parts.get_mut(entity) {
+    if let Ok((fm, mut tag, mut mat, mut vis, far_side)) = parts.get_mut(entity) {
         if alpha >= 1.0 {
-            // The release edge: un-hide, restore the alpha and hand the material back. The alpha
+            // The release edge: un-hide, restore the alpha and the steady material. The alpha
             // restore is ours: the classifier's writes carry the tag's alpha through.
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
@@ -1310,20 +1304,15 @@ fn apply_self_fade_to_descendants(
                 tag.0 = bits;
             }
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, false),
+                fm.material_for(false),
                 far_side,
                 far_twins,
             );
             if mat.0 != *want {
                 mat.0 = want.clone();
             }
-            // A classifier-lit part is queued so the next run re-asserts its full payload (probe
-            // slot, fog bit) over this feather's writes.
-            if lit.is_some() {
-                reauthor.0.push(entity);
-            }
         } else if alpha <= 0.0 {
-            // First-person: hide outright. Leave tag/material to the classifier (not drawn anyway).
+            // First-person: hide outright; the tag and material are left as they are (not drawn).
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
@@ -1332,15 +1321,14 @@ fn apply_self_fade_to_descendants(
                 *vis = Visibility::Inherited;
             }
             // Feathering: the blend twin, with the alpha in the tag's alpha field (`with_alpha`
-            // keeps the ground-shade byte, so a shadowed avatar does not flash lit).
+            // keeps the classifier's indoor and fog fields).
             let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
             if tag.0 != bits {
                 tag.0 = bits;
             }
-            // A bake-classified part feathers on the probe-lit blend twin, so the room light rides
-            // the fade; `material_for` is shared with the appear/despawn ramp, so both pick alike.
+            // `material_for` is shared with the appear/despawn ramp, so both pick alike.
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, true),
+                fm.material_for(true),
                 far_side,
                 far_twins,
             );
@@ -1351,15 +1339,7 @@ fn apply_self_fade_to_descendants(
     }
     if let Ok(children) = children_of.get(entity) {
         for &child in children {
-            apply_self_fade_to_descendants(
-                child,
-                alpha,
-                children_of,
-                parts,
-                far_twins,
-                reauthor,
-                walked,
-            );
+            apply_self_fade_to_descendants(child, alpha, children_of, parts, far_twins, walked);
         }
     }
 }
@@ -2059,7 +2039,6 @@ mod tests {
         };
         let mut app = App::new();
         app.init_resource::<CameraControl>();
-        app.init_resource::<benilla_world::interior::InteriorReauthor>();
         // The water-plane twin map the feather composes with, empty in a fixture.
         app.init_resource::<benilla_world::model_render::FarSideTwins>();
         app.add_systems(Update, apply_self_model_fade);

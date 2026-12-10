@@ -183,11 +183,10 @@ struct GxItem {
     foliage_wind: bool,
 }
 
-/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and folded SH-probe slot;
-/// `None` takes exterior light, as on the entity path.
+/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and indoor class.
 struct GxItemProp {
     set: u16,
-    slot: Option<u16>,
+    interior: bool,
 }
 
 /// One fader placement's exile seed and state, keyed by uniqueId and released by owner tile.
@@ -328,11 +327,12 @@ pub struct GxBatch<'a> {
 }
 
 /// The prop half of [`GxBatch`]: the building's instance entity (region key, PVS source and
-/// lifetime), the rooms naming the prop (empty: always admitted) and its SH-probe slot.
+/// lifetime), the rooms naming the prop (empty: always admitted) and its indoor class.
 pub struct GxPropBatch {
     pub instance: Entity,
     pub groups: Arc<[u16]>,
-    pub slot: Option<u16>,
+    /// Named only by interior groups ([`benilla_assets::WmoModel::doodad_interior`]).
+    pub interior: bool,
 }
 
 /// The fader half of [`GxBatch`]: the fade sphere and the bundle the exile respawns.
@@ -355,13 +355,13 @@ pub enum GxSite<'a> {
     /// model's per-batch group map (`WmoModel::submesh_group`, index-parallel with batches).
     Wmo { instance: Entity, groups: &'a [u16] },
     /// A WMO doodad prop (B4, decision 1433 — 1418's lane 3, absorbed): the building's
-    /// instance entity, the referrer set of rooms that name the prop, and the interior
-    /// prop's folded SH-probe slot. Only a placement WITH an instance qualifies (no
-    /// instance ⇒ no PVS identity ⇒ the merge/entity path, tallied).
+    /// instance entity, the referrer set of rooms that name the prop, and its indoor class.
+    /// Only a placement WITH an instance qualifies (no instance ⇒ no PVS identity ⇒ the
+    /// merge/entity path, tallied).
     Prop {
         instance: Entity,
         groups: &'a Arc<[u16]>,
-        slot: Option<u16>,
+        interior: bool,
     },
 }
 
@@ -499,7 +499,7 @@ impl StaticGx {
             };
             GxItemProp {
                 set: u16::try_from(set).expect("gx region under u16 referrer sets"),
-                slot: p.slot,
+                interior: p.interior,
             }
         });
         // A new fader is Steady until the scan classifies it the frame its cell bakes, before the
@@ -944,7 +944,7 @@ mod tests {
         );
     }
 
-    /// Props land in their instance's region, not a cell, with slot and Matte bit on the item.
+    /// Props land in their instance's region, not a cell, with their indoor class on the item.
     #[test]
     fn a_prop_divert_dedups_referrer_sets() {
         let mut gx = StaticGx::default();
@@ -952,19 +952,19 @@ mod tests {
         let instance = Entity::PLACEHOLDER;
         let rooms_a: Arc<[u16]> = Arc::from([3u16, 5].as_slice());
         let rooms_b: Arc<[u16]> = Arc::from([9u16].as_slice());
-        let mk = |groups: &Arc<[u16]>, slot| GxPropBatch {
+        let mk = |groups: &Arc<[u16]>, interior| GxPropBatch {
             instance,
             groups: Arc::clone(groups),
-            slot,
+            interior,
         };
         let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_a, Some(11)));
+        b.prop = Some(mk(&rooms_a, true));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::ONE, None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_a, Some(12)));
+        b.prop = Some(mk(&rooms_a, true));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::ONE, None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_b, None));
+        b.prop = Some(mk(&rooms_b, false));
         assert!(gx.divert(b));
         assert!(gx.cells.is_empty() && gx.wmos.is_empty());
         let region = &gx.props[&instance];
@@ -976,7 +976,7 @@ mod tests {
             .map(|i| i.prop.as_ref().unwrap().set)
             .collect();
         assert_eq!(sets, vec![0, 0, 1]);
-        assert_eq!(region.items[0].prop.as_ref().unwrap().slot, Some(11));
+        assert!(region.items[0].prop.as_ref().unwrap().interior);
         gx.clear();
         assert!(gx.props.is_empty() && gx.world.props.is_empty());
     }

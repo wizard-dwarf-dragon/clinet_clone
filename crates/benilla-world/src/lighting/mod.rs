@@ -25,9 +25,7 @@ mod relief; // GFX (height blend): the terrain relief row of MonkeyFrame (row 18
 pub use relief::{
     HeightBlend, Parallax, ParallaxShade, HEIGHT_BLEND_SOFTNESS, PARALLAX_DEPTH, PARALLAX_FADE_END,
 };
-mod prop_probes; // the per-instance interior-prop SH probe table (slot ↔ MeshTag payload)
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
-mod sh; // the model SH light-probe coefficient math
 pub use blob::{LightBlob, SceneLawMirrors};
 // The two sun directions, read by the water's body optics (`benilla_water`).
 pub use daynight::{celestial_sun_direction, sun_direction};
@@ -53,15 +51,12 @@ pub use global_light::WorldPointLight;
 pub use global_light::{SpellFxLight, SpellLightGain};
 // MONKEY (post): live 0/1/2 emissive tier packed without growing the shared light blob.
 pub use global_light::EmissiveTier;
-pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,
 // never a row index.
 pub(crate) use global_light::per_frame_blob_bytes; // MONKEY (rainshelter)
-pub(crate) use prop_probes::prop_probe_region_offset;
 pub use resolve::DrySky;
 pub use resolve::WmoCrossfade;
 use resolve::{apply_sky_backdrop, setup_lighting, update_dry_sky, update_time_lighting};
-pub(crate) use sh::prop_probe_coeffs;
 
 /// Scene lighting sampled from `Light.dbc` for the time of day. Colours are sRGB 0..1; `sun_dir` is
 /// the Bevy-space direction the sun's light travels.
@@ -321,7 +316,6 @@ impl Plugin for LightingPlugin {
         configure_lighting_sets(app);
         app.init_resource::<WowLighting>()
             .init_resource::<DrySky>()
-            .init_resource::<PropProbes>()
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()
             .init_resource::<WmoCrossfade>()

@@ -40,7 +40,7 @@ struct MergeKey {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum MaterialSource {
     Char(CharSkinSlot),
-    Own([Option<AssetId<WowModelMaterial>>; 6]),
+    Own([Option<AssetId<WowModelMaterial>>; 3]),
 }
 
 /// The key a part merges under, or `None` for a part that stays a singleton.
@@ -57,9 +57,6 @@ fn merge_key(part: &EntityPart) -> Option<MergeKey> {
         Some(slot) => MaterialSource::Char(slot),
         None => MaterialSource::Own([
             Some(part.material.id()),
-            id(&part.material_interior),
-            id(&part.material_interior_bake),
-            id(&part.material_interior_bake_blend),
             id(&part.fade_blend),
             id(&part.zfill),
         ]),
@@ -238,10 +235,7 @@ pub(in crate::entities) fn same_materials(
     let ids = |m: &super::dress::PartMaterials<'_>| {
         [
             Some(m.steady.id()),
-            m.interior.map(Handle::id),
             m.fade_blend.map(Handle::id),
-            m.bake.map(Handle::id),
-            m.bake_blend.map(Handle::id),
             m.zfill.map(Handle::id),
         ]
     };
@@ -305,9 +299,7 @@ mod tests {
             aabb: None,
             skinned_mesh: Some(Handle::default()),
             material: Handle::from(bevy::asset::uuid::Uuid::from_u128(material)),
-            material_interior: None,
-            material_interior_bake: None,
-            material_interior_bake_blend: None,
+            classified: true,
             fade_blend: None,
             zfill: None,
             blend: ModelBlend::Opaque,

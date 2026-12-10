@@ -738,11 +738,11 @@ mod tests {
     }
 
     #[test]
-    fn the_region_is_aligned_for_the_probe_rows_after_it() {
+    fn the_region_is_aligned_for_the_rig_rows_after_it() {
         assert_eq!(REGION_BYTES % 16, 0);
         assert_eq!(region_offset() % 16, 0);
         assert_eq!(
-            crate::lighting::prop_probe_region_offset(),
+            crate::rig_palette::rig_table_region_offset(),
             region_offset() + REGION_BYTES
         );
     }

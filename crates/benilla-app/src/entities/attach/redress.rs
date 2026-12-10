@@ -12,7 +12,6 @@ use crate::net::{NetEntity, ObjectStore};
 use crate::portrait::PortraitPart;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::WorldAssets;
-use benilla_world::interior::InteriorLit;
 use benilla_world::model_fade::{
     join_unit_appear_fade, FadeMaterials, PendingAppearFade, RenderFade,
 };
@@ -29,11 +28,10 @@ use super::char_skin::{
 use super::dress::{part_materials, spawn_group, DressedPart, PartDress};
 use super::merge::{self, DressedGroup, MergedFormsCache};
 
-/// What a re-dress writes on a part: its material and its interior, fade and portrait records;
-/// all optional, since a billboard anchor carries a [`DressedPart`] and none of them.
+/// What a re-dress writes on a part: its material and its fade and portrait records; all
+/// optional, since a billboard anchor carries a [`DressedPart`] and none of them.
 type PartWrites<'a> = (
     Option<Mut<'a, MeshMaterial3d<WowModelMaterial>>>,
-    Option<Mut<'a, InteriorLit>>,
     Option<Mut<'a, FadeMaterials>>,
     Option<Mut<'a, PortraitPart>>,
 );
@@ -54,7 +52,6 @@ pub(in crate::entities) fn redress_player_looks(
             Option<&super::super::BoneAttach>,
             // A revealed billboard batch's card bone resolves its anchor here.
             Option<&mut benilla_world::rig_anim::RigPose>,
-            Option<&benilla_world::interior::BodyBakeCenter>,
             Option<&benilla_world::model_fade::UnitAppearFade>,
         ),
         With<VisualAttached>,
@@ -64,7 +61,6 @@ pub(in crate::entities) fn redress_player_looks(
         &DressedPart,
         Option<&DressedGroup>,
         Option<&mut MeshMaterial3d<WowModelMaterial>>,
-        Option<&mut InteriorLit>,
         Option<&mut FadeMaterials>,
         Option<&mut PortraitPart>,
         Has<RenderFade>,
@@ -104,8 +100,7 @@ pub(in crate::entities) fn redress_player_looks(
         mut merged,
     ) = skin_build;
     let now = time.elapsed_secs();
-    for (entity, net, live, mut applied, children, rig, bones, mut pose, bake_center, unit_fade) in
-        &mut players
+    for (entity, net, live, mut applied, children, rig, bones, mut pose, unit_fade) in &mut players
     {
         // Wait until every visible item has resolved, or a half-dressed atlas composites first.
         if net.kind != EntityKind::Player || !live.settled || *live == applied.0 {
@@ -171,7 +166,7 @@ pub(in crate::entities) fn redress_player_looks(
         let mut present = vec![false; parts.len()];
         let (mut hidden, mut repointed) = (0usize, 0usize);
         for child in children.iter() {
-            let Ok((dp, group, mat, lit, fade_mats, portrait, ramping, pending)) =
+            let Ok((dp, group, mat, fade_mats, portrait, ramping, pending)) =
                 standing.get_mut(child)
             else {
                 continue;
@@ -206,7 +201,7 @@ pub(in crate::entities) fn redress_player_looks(
                 repoint_part(
                     part,
                     &char_mats,
-                    (mat, lit, fade_mats, portrait),
+                    (mat, fade_mats, portrait),
                     ramping || pending,
                 );
                 repointed += 1;
@@ -238,7 +233,6 @@ pub(in crate::entities) fn redress_player_looks(
             inst_slot: rig.map_or(0, |r| r.slot),
             rigged: bones.is_some(),
             anchors: card_anchors,
-            bake_center: bake_center.map_or(dm.bake_center_local, |c| c.0),
             idle_aabb: idle_aabb(dm),
             now,
             fade: join_unit_appear_fade(unit_fade.copied()),
@@ -268,7 +262,7 @@ pub(in crate::entities) fn redress_player_looks(
         info!(
             "redress: {entity} — {hidden} batch(es) hidden, {shown} shown, {repointed} re-pointed, \
              atlas {:?}",
-            char_mats.0.as_ref().map(|(single, _)| single.0.id()),
+            char_mats.0.as_ref().map(|(single, _)| single.steady.id()),
         );
     }
 }
@@ -279,7 +273,7 @@ pub(in crate::entities) fn redress_player_looks(
 fn repoint_part(
     part: &EntityPart,
     char_mats: &CharSkinMaterials,
-    (mat, lit, fade_mats, portrait): PartWrites,
+    (mat, fade_mats, portrait): PartWrites,
     fading: bool,
 ) {
     // Gear changes only the character slots' textures.
@@ -292,18 +286,13 @@ fn repoint_part(
         if let Some(blend) = m.fade_blend {
             fm.blend = blend.clone();
         }
-        fm.bake_blend = m.bake_blend.cloned();
     }
     if let Some(mut p) = portrait {
         p.material = m.steady.clone();
     }
-    let want = match lit {
-        Some(mut lit) => lit.repoint(m.steady, m.bake).clone(),
-        None => m.steady.clone(),
-    };
     if let Some(mut mat) = mat {
-        if !fading && mat.0 != want {
-            mat.0 = want;
+        if !fading && mat.0 != *m.steady {
+            mat.0 = m.steady.clone();
         }
     }
 }
@@ -340,9 +329,7 @@ mod tests {
             material: Handle::from(bevy::asset::uuid::Uuid::from_u128(
                 0xd0d0_0000 + u128::from(n),
             )),
-            material_interior: None,
-            material_interior_bake: None,
-            material_interior_bake_blend: None,
+            classified: true,
             fade_blend: None,
             zfill: None,
             blend: benilla_formats::ModelBlend::Opaque,

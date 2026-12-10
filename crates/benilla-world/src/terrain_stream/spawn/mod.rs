@@ -3,7 +3,7 @@
 mod assemble;
 mod fx;
 mod prebuild;
-pub(crate) mod prop_light;
+pub(crate) mod wmo_prop;
 
 pub use assemble::{spawn_model_entities, SpawnedModel};
 pub(crate) use prebuild::WmoPrebuilds;
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
-use benilla_assets::{DoodadBase, M2Model, WmoModel};
+use benilla_assets::{M2Model, WmoModel};
 use benilla_formats::{world_to_tile, M2Bounds};
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
@@ -29,11 +29,9 @@ use crate::collision::{
 use crate::doodad_anim::wants_rig;
 use crate::interact::WorldObject;
 use crate::lighting::SharedLightBuffer;
-use crate::lighting::{PropProbeSlot, PropProbes};
 use crate::liquid::{spawn_wmo_liquid, LiquidAssets};
 use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_SLOTS, WANT_STATIC};
 use crate::model_render::ModelKind;
-use crate::model_render::ShadeSel;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance, WmoRoom};
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -45,7 +43,7 @@ use super::collider::{
 use super::merge::{MergeSite, StaticMerge};
 use super::weld::{hull_weld_disabled, HullWelds};
 use super::{queries::ground_tile_awaited, ModelHandle, Placements, TerrainStreamer, SPAWN_BUDGET};
-use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
+use wmo_prop::WmoDoodadInst;
 
 /// Placements (models or WMO props) spawned per frame once paced: ~150 × ~50 µs of downstream
 /// cost each is about half a 60 Hz frame of render work.
@@ -53,7 +51,6 @@ const SPAWN_COUNT_CAP: usize = 150;
 
 /// The nested resources of [`spawn_loaded_placements`], under Bevy's 16-parameter limit.
 type SpawnTables<'w> = (
-    ResMut<'w, PropProbes>,
     ResMut<'w, crate::terrain_stream::StreamActivity>,
     Res<'w, crate::terrain_stream::ViewFocus>,
     ResMut<'w, ModelForms>,
@@ -86,17 +83,8 @@ pub(super) fn spawn_loaded_placements(
     mut anim_table: ResMut<crate::mat_anim_table::MatAnimTable>,
     tables: SpawnTables,
 ) {
-    let (
-        mut probes,
-        mut activity,
-        focus,
-        mut forms,
-        mut welds,
-        mut merge,
-        mut staticgx,
-        torch,
-        mut prebuilds,
-    ) = tables;
+    let (mut activity, focus, mut forms, mut welds, mut merge, mut staticgx, torch, mut prebuilds) =
+        tables;
     let Some(shared_light) = shared_light else {
         return;
     };
@@ -179,8 +167,6 @@ pub(super) fn spawn_loaded_placements(
                     ) {
                         continue;
                     }
-                    // A map doodad is lit like every surface: its sun visibility is the shadow map.
-                    let shade = ShadeSel::Matte;
                     let (radius, center) = m2_fade(&m.bounds, p.transform.scale.x);
                     let anim_bound = m2_anim_bound(&m.bounds);
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
@@ -209,8 +195,7 @@ pub(super) fn spawn_loaded_placements(
                         },
                         p.transform,
                         &object,
-                        shade,
-                        crate::mesh_tag::PropSeat::Exterior, // a map doodad is sky-lit
+                        false, // a map doodad is exterior scene
                         Some(&fade),
                         radius,
                         center,
@@ -219,8 +204,7 @@ pub(super) fn spawn_loaded_placements(
                         &mut uv_reg,
                         &mut tint_reg,
                         &mut anim_table,
-                        false, // world-static: not the entity-hosted lane
-                        None,  // world-static placement: cards bake their world pivot
+                        None, // world-static placement: cards bake their world pivot
                         Some((&mut *merge, MergeSite::Doodad { owner: p.owner })),
                         staticgx
                             .as_deref_mut()
@@ -398,9 +382,8 @@ pub(super) fn spawn_loaded_placements(
                         },
                         p.transform,
                         &object,
-                        ShadeSel::Matte, // unread: WMO lights on the FFP N·L path
                         // WMO groups carry their own per-submesh interior flag + batch class.
-                        crate::mesh_tag::PropSeat::Exterior,
+                        false,
                         Some(&fade),
                         f32::INFINITY,
                         Vec3::ZERO,
@@ -409,8 +392,7 @@ pub(super) fn spawn_loaded_placements(
                         &mut uv_reg,
                         &mut tint_reg,
                         &mut anim_table,
-                        false, // world-static: not the entity-hosted lane
-                        None,  // world-static placement: cards bake their world pivot
+                        None, // world-static placement: cards bake their world pivot
                         Some((
                             &mut *merge,
                             MergeSite::Wmo {
@@ -653,9 +635,7 @@ pub(super) fn spawn_loaded_placements(
             };
             // An exterior prop on ground the window has not reached is held like a map doodad
             // (past the far clip); an interior one spawns with its building.
-            if !matches!(d.light, PropLight::Interior { .. })
-                && ground_tile_awaited(&streamer, d.transform.translation)
-            {
+            if !d.interior && ground_tile_awaited(&streamer, d.transform.translation) {
                 d.awaits_ground = true;
                 *awaiting_ground += 1;
                 *pending_spawns -= 1;
@@ -670,7 +650,6 @@ pub(super) fn spawn_loaded_placements(
             ) {
                 continue;
             }
-            let shade = ShadeSel::Matte;
             let (radius, center) = m2_fade(&m.bounds, d.transform.scale.x);
             let anim_bound = m2_anim_bound(&m.bounds);
             // The prop's one gate, with its building's window exemption and rooms: a particles-only
@@ -681,36 +660,6 @@ pub(super) fn spawn_loaded_placements(
                 portal_instance,
                 Some(&d.groups),
             );
-            // An interior prop's light, folded once into its SH probe: the reference refolds at
-            // each light commit, but every input here is static. The reference point is the placed
-            // M2 box centre, the `[def+0x5c]` anchor of `0x6952a0`/`0x713680`.
-            let seat = match &d.light {
-                PropLight::Exterior => crate::mesh_tag::PropSeat::Exterior,
-                PropLight::Interior {
-                    ambient,
-                    diffuse,
-                    lights,
-                } => {
-                    let ref_point = d.transform.transform_point(center);
-                    let coeffs = fold_interior_probe(*ambient, *diffuse, ref_point, lights);
-                    match probes.alloc(coeffs) {
-                        Some(slot) => crate::mesh_tag::PropSeat::Probe(slot),
-                        None => {
-                            // Once per burst, not per prop: a city WMO can flood thousands in a
-                            // frame. The prop keeps the room's day/night law — it is still
-                            // indoors, and only its *probe* is missing.
-                            let (live, peak) = probes.occupancy();
-                            warn_once!(
-                                "interior-prop probe table full (live {live}, peak {peak}, {} \
-                                 distinct probe(s) refused so far); overflowing props take the \
-                                 room's day/night law instead of their own folded probe",
-                                probes.overflow()
-                            );
-                            crate::mesh_tag::PropSeat::Matte
-                        }
-                    }
-                }
-            };
             let object = Arc::new(WorldObject {
                 kind: ModelKind::Doodad,
                 label: handle_label(&d.handle),
@@ -718,7 +667,7 @@ pub(super) fn spawn_loaded_placements(
                 detail: format!(
                     "emitters: {} · WMO prop · {}",
                     m.emitters.len(),
-                    d.light.inspector_label()
+                    if d.interior { "interior" } else { "exterior" }
                 ),
             });
             let SpawnedModel {
@@ -738,8 +687,7 @@ pub(super) fn spawn_loaded_placements(
                 },
                 d.transform,
                 &object,
-                shade,
-                seat, // interior props light off their folded probe, not the sky
+                d.interior,
                 Some(&fade),
                 radius,
                 center,
@@ -748,14 +696,13 @@ pub(super) fn spawn_loaded_placements(
                 &mut uv_reg,
                 &mut tint_reg,
                 &mut anim_table,
-                false, // world-static: not the entity-hosted lane
-                None,  // world-static placement: cards bake their world pivot
+                None, // world-static placement: cards bake their world pivot
                 Some((
                     &mut *merge,
                     MergeSite::Prop {
                         uid: unique_id,
                         groups: &d.groups,
-                        seat,
+                        interior: d.interior,
                     },
                 )),
                 // The retained-pass region is the building's instance, its PVS key and lifetime;
@@ -766,7 +713,7 @@ pub(super) fn spawn_loaded_placements(
                         crate::static_gx::GxSite::Prop {
                             instance,
                             groups: &d.groups,
-                            slot: seat.slot(),
+                            interior: d.interior,
                         },
                     )),
                     (None, Some(gx)) => {
@@ -776,19 +723,6 @@ pub(super) fn spawn_loaded_placements(
                     _ => None,
                 },
             );
-            // A despawn hook returns the slot to the table. A prop whose every batch merged spawns
-            // a bare carrier for it, since a blob cannot own one prop's slot.
-            if let Some(slot) = seat.slot() {
-                let owner = match ents.first() {
-                    Some(&first) => first,
-                    None => {
-                        let carrier = commands.spawn_empty().id();
-                        ents.push(carrier);
-                        carrier
-                    }
-                };
-                commands.entity(owner).insert(PropProbeSlot(slot));
-            }
             // Cull the prop with the rooms that name it: the reference admits a WMO's doodads to
             // the frame per group its portal walk reaches (`0x685d70` → `0x6838f0` over the
             // group's MODR list), so a prop is drawn from any of them. The anim-host root is
@@ -915,32 +849,13 @@ fn resolve_wmo_doodads(
                 continue; // MODN name offset didn't resolve
             }
             let local = wmo_doodad_local(d.position, d.orientation, d.scale);
-            // The asset-level base, with its MOLR lights moved into world space for the fold.
-            let light = match wmo.doodad_base.get(di) {
-                Some(DoodadBase::Interior(b)) => PropLight::Interior {
-                    ambient: b.ambient,
-                    diffuse: b.diffuse,
-                    lights: b
-                        .light_refs
-                        .iter()
-                        .filter_map(|&li| wmo.lights.get(li as usize))
-                        .filter(|l| l.is_omni())
-                        .map(|l| PropLobeLight {
-                            pos: wmo_world.transform_point(wow_to_bevy(l.position)),
-                            color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-                            atten_start: l.attenuation_start,
-                            atten_end: l.attenuation_end,
-                        })
-                        .collect(),
-                },
-                _ => PropLight::Exterior,
-            };
+            let interior = wmo.doodad_interior.get(di).copied().unwrap_or(false);
             out.push(WmoDoodadInst {
                 handle: asset_server.load(m2_url(&d.model)),
                 transform: wmo_world.mul_transform(local),
                 // Every group whose MODR names the prop, inverted at asset load.
                 groups: wmo.doodad_groups.get(di).cloned().unwrap_or_default(),
-                light,
+                interior,
                 spawned: false,
                 awaits_ground: false,
             });

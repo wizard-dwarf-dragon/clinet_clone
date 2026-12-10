@@ -58,8 +58,6 @@ pub struct MatKey {
     fog_policy: benilla_formats::FogPolicy,
     /// The batch samples the generated sphere-map coordinate, not its vertex UVs.
     env_map: bool,
-    /// The static terrain-shade selector, fixed per placement.
-    shade: ShadeSel,
     /// Authored batch index + 1 (0 = unordered): the transparent sort bias of every batch, and for
     /// WMO the clip-z nudge too (MOBA batches draw in strict file order, `0x6b4f10`/`0x6b5190`).
     batch_order: u16,
@@ -71,8 +69,6 @@ pub struct MatKey {
     wmo_class: Option<WmoBatchClass>,
     /// The WMO MOMT SIDN night-glow colour, gamma RGB bytes.
     sidn: Option<[u8; 3]>,
-    /// The WMO MOMT WINDOW flag: an interior-group batch on the brighter midpoint light.
-    window: bool,
     /// A depth-prime twin ([`zfill_material`], the reference's `M2UseZFill` clone at `0x707f7d`).
     zfill: bool,
     /// MONKEY (fix-wind): a classified tree/bush leaf batch's exile copy, marker bit 14
@@ -83,27 +79,6 @@ pub struct MatKey {
     /// The placement owning this material when its animated loop follows the instance's sequence
     /// (the BRM lava bubbles' flipbook); `None` for the shared material.
     instance: Option<Entity>,
-}
-
-/// The light family in `sun_scale.x`, which `wow_model.wgsl` thresholds (entity, doodad).
-/// Entities are always [`ShadeSel::Lit`] and shade per instance by the `MeshTag` byte.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShadeSel {
-    /// Entity M2s: [`crate::entity_shade`] ramps a per-instance shade into the `MeshTag` byte for
-    /// units, players and GameObjects alike.
-    Lit,
-    /// Map doodads and WMO MODD props: the sun at full strength, its visibility the shadow map.
-    Matte,
-}
-
-impl ShadeSel {
-    /// The `sun_scale.x` value, matching `wow_model.wgsl`'s thresholds (0.85 lit, 0.5 matte).
-    pub fn selector(self) -> f32 {
-        match self {
-            ShadeSel::Lit => 1.0,
-            ShadeSel::Matte => 0.6,
-        }
-    }
 }
 
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
@@ -128,13 +103,11 @@ pub fn model_material(
     no_depth_test: bool,
     fog_policy: benilla_formats::FogPolicy,
     env_map: bool,
-    shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
     rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
     wmo_class: Option<WmoBatchClass>,
     sidn: Option<[u8; 3]>,
-    window: bool,
     sky_depth: bool,
     light: &Buffer,
     // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
@@ -161,13 +134,11 @@ pub fn model_material(
         no_depth_test,
         fog_policy,
         env_map,
-        shade,
         batch_order,
         uv_anim,
         rgb_anim,
         wmo_class,
         sidn,
-        window,
         sky_depth,
         light,
         torch,
@@ -194,13 +165,11 @@ pub fn foliage_model_material(
     no_depth_test: bool,
     fog_policy: benilla_formats::FogPolicy,
     env_map: bool,
-    shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
     rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
     wmo_class: Option<WmoBatchClass>,
     sidn: Option<[u8; 3]>,
-    window: bool,
     sky_depth: bool,
     light: &Buffer,
     // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
@@ -227,13 +196,11 @@ pub fn foliage_model_material(
         no_depth_test,
         fog_policy,
         env_map,
-        shade,
         batch_order,
         uv_anim,
         rgb_anim,
         wmo_class,
         sidn,
-        window,
         sky_depth,
         light,
         torch,
@@ -258,13 +225,11 @@ fn model_material_impl(
     no_depth_test: bool,
     fog_policy: benilla_formats::FogPolicy,
     env_map: bool,
-    shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
     rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
     wmo_class: Option<WmoBatchClass>,
     sidn: Option<[u8; 3]>,
-    window: bool,
     sky_depth: bool,
     light: &Buffer,
     // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
@@ -291,13 +256,11 @@ fn model_material_impl(
         no_depth_test,
         fog_policy,
         env_map,
-        shade,
         batch_order,
         uv_anim: uv_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
         rgb_anim: rgb_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
         wmo_class,
         sidn,
-        window,
         zfill: false,
         foliage_wind,
         sky_depth,
@@ -407,7 +370,8 @@ fn model_material_impl(
                     ),
                     0.0,
                 ),
-                // x WMO (FFP N·L × MOCV), y fade variant, z WMO interior group (sun off), w unlit:
+                // x WMO, y fade variant, z an authored indoor surface (an interior WMO group or
+                // interior MODD prop: the indoor sky share, room fog, no parallax sun), w unlit:
                 // M2 UNLIT 0x01, or WMO UNLIT on an exterior group (`0x6b4f10`; the interior
                 // drawer `0x6b5190` ignores it). M2 Mod/Mod2x are always unlit, and additive is
                 // lit unless 0x01 is set (`DAT_00811fa8 = {1,1,1,1,1,0,0}`).
@@ -423,7 +387,7 @@ fn model_material_impl(
                         0.0
                     },
                 ),
-                // x the shade selector. y the WMO batch order, uniform data, not a pipeline key:
+                // x reserved. y the WMO batch order, uniform data, not a pipeline key:
                 // the vertex stage scales clip z by (1 + y·2⁻²³), so a later coplanar batch wins
                 // in any draw order, as in MOBA order. zw the UV-animation offset at t = 0, the
                 // seed the per-frame table row is added to: `0x714260` adds the un-pivoted
@@ -437,7 +401,7 @@ fn model_material_impl(
                     } else {
                         f32::from(batch_order)
                     };
-                    Vec4::new(shade.selector(), order, uv0[0], uv0[1])
+                    Vec4::new(0.0, order, uv0[0], uv0[1])
                 },
                 // xyz the animated M2Color tint's first key (white when static: the vertex colours
                 // carry it). w the WMO interior class: INT batches draw unlit tex × MOCV and TRANS
@@ -451,14 +415,14 @@ fn model_material_impl(
                     };
                     Vec4::new(t0[0], t0[1], t0[2], class_lane)
                 },
-                // xyz the SIDN emissive, ramped by the night fraction; w the WINDOW flag.
+                // xyz the SIDN emissive, ramped by the night fraction; w reserved.
                 sidn: {
                     let c = sidn.unwrap_or([0, 0, 0]);
                     Vec4::new(
                         f32::from(c[0]) / 255.0,
                         f32::from(c[1]) / 255.0,
                         f32::from(c[2]) / 255.0,
-                        if window { 1.0 } else { 0.0 },
+                        0.0,
                     )
                 },
                 // Zero until a sampler registers this material and bakes its table slot in once.
@@ -597,13 +561,11 @@ pub fn zfill_material(
         no_depth_test: false,
         fog_policy: benilla_formats::FogPolicy::Scene,
         env_map: false,
-        shade: ShadeSel::Lit,
         batch_order: 0,
         uv_anim: None,
         rgb_anim: None,
         wmo_class: None,
         sidn: None,
-        window: false,
         zfill: true,
         foliage_wind: false,
         // No skybox batch has a twin: the sky writes no depth.
@@ -636,7 +598,7 @@ pub fn zfill_material(
                 ),
                 // `y` stays 0: the zfill pipeline forces its own depth write.
                 model_flags: Vec4::ZERO,
-                sun_scale: Vec4::new(ShadeSel::Lit.selector(), 0.0, 0.0, 0.0),
+                sun_scale: Vec4::ZERO,
                 tint: Vec4::new(1.0, 1.0, 1.0, 0.0),
                 sidn: Vec4::ZERO,
                 anim_slots: Vec4::ZERO,

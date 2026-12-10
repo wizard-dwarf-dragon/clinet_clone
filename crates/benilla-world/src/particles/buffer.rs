@@ -141,11 +141,18 @@ pub enum EffectLighting {
     #[default]
     None,
     /// The scene's light, per view in the shader against world up (a booth's buffer overrides
-    /// it): a lit emitter outdoors, mostly `World\` environment sheets.
+    /// it): a lit emitter, indoors and out.
     Scene,
-    /// The model's own committed light in a WMO room, never the sun (`0x6a7300`'s interior leg);
-    /// one normal per quad makes it one RGB, already folded into the vertex colours.
-    Committed,
+}
+
+impl EffectLighting {
+    /// An emitter record's verdict from its lit flag.
+    pub fn of(lit: bool) -> Self {
+        match lit {
+            true => Self::Scene,
+            false => Self::None,
+        }
+    }
 }
 
 /// A per-emitter `WowLight` buffer read in place of the world's; the glue-scene booths set it.

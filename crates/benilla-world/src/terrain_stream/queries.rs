@@ -3,7 +3,7 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::AdtTile;
-use benilla_formats::{mcsh_shadowed_at, world_to_tile};
+use benilla_formats::world_to_tile;
 use bevy::prelude::*;
 
 use super::TerrainStreamer;
@@ -49,33 +49,6 @@ fn capture_camera_area(
 /// leaf, indoor bit and names come from one frame (the reference resolves them in one pass).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AreaAuthoritySet;
-
-/// Outcome of the spawn-time MCSH ground-shade lookup.
-pub enum ShadeResolve {
-    /// `true`: the base sits on MCSH-shadowed terrain; `false`: lit, or no loaded ground tile.
-    Ready(bool),
-    /// The ground tile is still decoding: defer the spawn a frame rather than bake it lit.
-    Pending,
-}
-
-/// A doodad's ground shade by a global position → tile → chunk MCSH lookup at its origin (the
-/// reference's `0x69b350`), not a sample of the tile that registered it. A tile outside the loaded
-/// set reads lit, as the reference's null tile does.
-pub fn doodad_ground_shade(
-    streamer: &TerrainStreamer,
-    adt_tiles: &Assets<AdtTile>,
-    bevy_pos: Vec3,
-) -> ShadeResolve {
-    let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
-    match streamer.tiles.get(&(tx as i32, ty as i32)) {
-        None => ShadeResolve::Ready(false),
-        Some(ts) => match adt_tiles.get(&ts.handle) {
-            None => ShadeResolve::Pending,
-            Some(adt) => ShadeResolve::Ready(mcsh_shadowed_at(&adt.chunks, wow).unwrap_or(false)),
-        },
-    }
-}
 
 /// Whether the ground tile under a Bevy-space position exists on the map but stands outside the
 /// loaded set. Such ground is past the residency window, so past the far clip: a placement on it

@@ -375,7 +375,6 @@ pub(crate) fn attach_effect_visuals(
                 // The particles' model is this instance, whose chain carries the host's fade.
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
-                light_node: None,
             },
             // Rate and enable windows follow the current sequence, as the animate kernel `0x714260`
             // samples it; global sequences run on the instance's own age.

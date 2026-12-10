@@ -487,78 +487,54 @@ fn a_hidden_weapon_draws_nothing() {
     assert!(app.world().resource::<EffectQuads>().draws.is_empty());
 }
 
-/// The trail takes its wearer's light, not the scene's: it draws inside the wearer's model draw,
-/// so it inherits the lights committed for that unit (`0x70d982 → 0x70ca50 → 0x70baf0`, held
-/// weapon `[+0x3b8]`). Indoors that is the node's ambient, outdoors the day/night one.
+/// The trail is lit by the scene ambient: it draws inside the wearer's model draw, so it takes the
+/// light committed for that unit (`0x70d982 → 0x70ca50 → 0x70baf0`, held weapon `[+0x3b8]`).
 #[test]
-fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
-    fn strip_rgb(app: &App) -> [f32; 3] {
-        let quads = app.world().resource::<EffectQuads>();
-        let draw = quads.draws.first().expect("one draw");
-        let v = quads.verts[draw.range.start as usize];
-        [v.color[0], v.color[1], v.color[2]]
-    }
-    // A Goldshire-inn character's committed ambient word against a night sky's.
-    const ROOM: [f32; 3] = [0.298, 0.216, 0.141];
+fn the_trail_takes_the_scene_ambient() {
     const SKY: [f32; 3] = [0.224, 0.259, 0.290];
-
-    let mut lit = [[0.0; 3]; 2];
-    for (i, indoors) in [false, true].into_iter().enumerate() {
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<Assets<Image>>()
-            .init_resource::<EffectQuads>()
-            .insert_resource({
-                let mut l = benilla_world::lighting::WowLighting::default();
-                l.ambient = SKY;
-                l
-            })
-            .add_systems(Startup, init_trail_white)
-            .add_systems(Update, (begin_effect_frame, draw_weapon_trails).chain());
-        app.world_mut().spawn(WorldCamera);
-        let mut wearer = app.world_mut().spawn_empty();
-        if indoors {
-            wearer.insert(benilla_world::interior::NodeAmbient(ROOM));
-        }
-        let wearer = wearer.id();
-        let mut trail = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
-        trail.arm(kit_324(), 0);
-        let hand = app
-            .world_mut()
-            .spawn((
-                trail,
-                Transform::default(),
-                GlobalTransform::default(),
-                InheritedVisibility::VISIBLE,
-                benilla_world::model_fade::ParentModel(wearer),
-            ))
-            .id();
-        for f in 1..=4u32 {
-            app.world_mut()
-                .get_mut::<GlobalTransform>(hand)
-                .expect("the hand exists")
-                .clone_from(&GlobalTransform::from_translation(Vec3::X * f as f32));
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_millis(16));
-            app.update();
-        }
-        lit[i] = strip_rgb(&app);
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<EffectQuads>()
+        .insert_resource({
+            let mut l = benilla_world::lighting::WowLighting::default();
+            l.ambient = SKY;
+            l
+        })
+        .add_systems(Startup, init_trail_white)
+        .add_systems(Update, (begin_effect_frame, draw_weapon_trails).chain());
+    app.world_mut().spawn(WorldCamera);
+    let wearer = app.world_mut().spawn_empty().id();
+    let mut trail = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
+    trail.arm(kit_324(), 0);
+    let hand = app
+        .world_mut()
+        .spawn((
+            trail,
+            Transform::default(),
+            GlobalTransform::default(),
+            InheritedVisibility::VISIBLE,
+            benilla_world::model_fade::ParentModel(wearer),
+        ))
+        .id();
+    for f in 1..=4u32 {
+        app.world_mut()
+            .get_mut::<GlobalTransform>(hand)
+            .expect("the hand exists")
+            .clone_from(&GlobalTransform::from_translation(Vec3::X * f as f32));
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(16));
+        app.update();
     }
-    // The two ambients are close in magnitude and opposite in hue, so a channel ratio tells them
-    // apart.
-    let [out_r, out_g, _] = lit[0];
-    let [in_r, in_g, _] = lit[1];
-    assert!(
-        (out_r / (248.0 / 255.0) - SKY[0]).abs() < 1e-5,
-        "outdoors takes the scene ambient: {lit:?}"
-    );
-    assert!(
-        (in_r / (248.0 / 255.0) - ROOM[0]).abs() < 1e-5,
-        "indoors takes the wearer's committed word: {lit:?}"
-    );
-    assert!(
-        in_r > out_r && in_g < out_g,
-        "the room is warmer AND redder than the sky — the hue flip is the visible half: {lit:?}"
-    );
+    let quads = app.world().resource::<EffectQuads>();
+    let draw = quads.draws.first().expect("one draw");
+    let v = quads.verts[draw.range.start as usize];
+    for k in 0..3 {
+        assert!(
+            (v.color[k] / (248.0 / 255.0) - SKY[k]).abs() < 1e-5,
+            "the scene ambient: {:?}",
+            v.color
+        );
+    }
 }

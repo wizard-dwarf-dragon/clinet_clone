@@ -42,7 +42,6 @@ pub use model::{
     ModelAnimations, ModelAttachment, ModelJoint, ModelMarker, ModelSkeleton, ModelSubmesh,
     PoseBone, PoseClip, PoseNode, PoseSource, PoseTrack, WorldTextureNotes,
     ATTRIBUTE_WOW_FADE_SPHERE, ATTRIBUTE_WOW_JOINT_INDEX, ATTRIBUTE_WOW_JOINT_WEIGHT,
-    ATTRIBUTE_WOW_MERGED_SLOT,
 };
 mod adt;
 mod water_hook;
@@ -78,8 +77,8 @@ pub use m2::{
 mod wmo;
 pub use benilla_formats::{WmoPortalInfo, WmoPortalRef};
 pub use wmo::{
-    cap96, collision_tri_bounds, collision_tri_grids, floor168, footprint_tri_bounds,
-    footprint_tri_grids, DoodadBase, WmoGroupNav, WmoModel, WmoModelLoader,
+    collision_tri_bounds, collision_tri_grids, footprint_tri_bounds, footprint_tri_grids,
+    WmoGroupNav, WmoModel, WmoModelLoader,
 };
 
 /// The asset-source id for MPQ-backed assets: load paths look like `mpq://World/Azeroth/foo.adt`.

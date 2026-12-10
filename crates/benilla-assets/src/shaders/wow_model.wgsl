@@ -1,13 +1,7 @@
-// The model pass for M2, WMO and ground-clutter meshes, lit and fogged in gamma space:
-//   M2:           color = clamp01(A + D·I·(4/17)(0.375 + 2μ + 1.875μ²)) × tex × tint, μ = N·L
-//   clutter, WMO: color = clamp(ambient + diffuse·max(N·L, 0)) × tex × tint
-//   fog:          color = mix(fog_color, color, fog_factor); out = color, raw gamma
-// The M2 law is the order-2 SH lobe of `Shaders\Vertex\Model2.bls` (cvar `M2UseShaders`, default
-// 1); M2's one FFP light site (`70bdf6`) runs only with that cvar off. Clutter and WMO are the FFP
-// light (GL_LIGHTING, GL_LIGHT0, GL_COLOR_MATERIAL); clutter's normal is the terrain normal under
-// the tuft, which the reference writes onto the clutter vertex.
-// Not built: a specular term (the M2 per-material shininess is only inferred) and the WMO
-// per-group authored colour.
+// The model pass for M2, WMO and ground-clutter meshes. Every lit batch takes the one linear law
+// (`light_hook::exterior_light`): the sun with its shadow map, the sky hemisphere, every light in
+// the table per pixel (`scene_points`), each with its own shadow; unlit batches emit
+// (`light_hook::emitted`). Fog and the framebuffer are still gamma (the HDR frame comes in step H).
 // Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module
 // wxl-experimental-wind, grass/GrassWind.cpp (grass vertex displacement seam).
 
@@ -48,19 +42,18 @@ struct WowFragOut {
 // Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs).
 //   clutter_fade: x = plateau-end view depth (yd, 0.75·far), y = ramp-zero view depth (the ~70 yd
 //     detail-doodad horizon `[0x867958]`), z = the batch marker bits, w = clutter
-//   model_flags: x = WMO, y = fade blend twin, z = interior (a WMO interior group, or an interior
-//     M2 lit by its SH probe), w = unlit fullbright (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on
-//     an exterior-group batch; the interior drawer ignores it)
+//   model_flags: x = WMO, y = fade blend twin, z = an authored indoor surface (a WMO interior
+//     group or an interior MODD prop), w = unlit (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on an
+//     exterior-group batch)
 struct ModelParams {
     clutter_fade: vec4<f32>,
     model_flags: vec4<f32>,
-    // x = the terrain-shade selector (see the doodad sun), y = the WMO batch order, zw = the
-    // UV-scroll seed.
+    // x reserved, y = the WMO batch order, zw = the UV-scroll seed.
     sun_scale: vec4<f32>,
-    // xyz = the animated M2Color tint (identity when static); w = the WMO interior batch class:
-    // 0 exterior law, 1 INT, 2 TRANS.
+    // xyz = the animated M2Color tint (identity when static); w = the WMO interior batch class
+    // (0 exterior, 1 INT, 2 TRANS), which weights the SIDN glow.
     tint: vec4<f32>,
-    // WMO glass, 0 on M2: xyz = the MOMT SIDN (0x10) emissive (gamma /255), w = MOMT WINDOW (0x20).
+    // WMO glass, 0 on M2: xyz = the MOMT SIDN (0x10) emissive (gamma /255), w reserved.
     sidn: vec4<f32>,
     // Rows of `wow_light.matanim`, 0 = identity: x = UV scroll, y = tint, z = texture-transform
     // affine, w = the UI tile's cell clip.
@@ -79,16 +72,9 @@ struct ModelParams {
 // GFX (normal maps): green-down tangent-space normal map, sampled with the base colour sampler.
 @group(#{MATERIAL_BIND_GROUP}) @binding(96) var normal_texture: texture_2d<f32>;
 
-// A fully covered character shadow retains 45% of the authored model lighting.
-const SHADOW_SUN_FLOOR: f32 = 0.45;
-
-// The shared global light (lighting::global_light): ONE storage buffer every material reads, updated
-// once/frame in place — replaces the per-material light/fog uniforms the old apply_wow_lighting re-pushed
-// each frame. The model reads rows 0-2 (ambient/diffuse/sun) + fog, plus rows 6-12: the disassembled
-// `Model2.bls` probe of the day/night scene light at intensity 1 — the reference's own exterior M2
-// response, and since 0803 the live law on the doodad/entity lane.
-// Shared with terrain.wgsl — a tree and the dirt under it fade into the same haze.
-// (light_spec is part of the prefix layout but the model path never reads it.)
+// The shared global light (lighting::global_light): ONE storage buffer every material reads,
+// updated once a frame in place. Shared with terrain.wgsl, static_gx.wgsl and the rest, which bind
+// the same buffer by its prefix.
 struct WowLight {
     light_ambient: vec4<f32>, // rgb ambient; w = Mod2x scale
     light_diffuse: vec4<f32>, // rgb sun diffuse; w = clamp-light flag (>0.5 ⇒ saturate)
@@ -96,29 +82,10 @@ struct WowLight {
     light_spec: vec4<f32>,    // terrain's specular (w = its shininess); unread here
     fog_color: vec4<f32>,     // rgb row-7 fog (gamma); w = enable (>0.5)
     fog_params: vec4<f32>,    // x=start y=end z=signed +sun / -moon shadow weight w=farclip wall
-    // The global Model2.bls SH rows (6-12): the scene day/night light as an order-2 probe at
-    // intensity 1 — DC (ambient, `.w` of c10) + the sun's linear/quad bands in c10.xyz / c13 /
-    // c16.xyz, the disassembled closed form (wow-re model2-bls-vertex-sh.md). Every sun band is
-    // linear in the committed colour, so a consumer scales them ALL by the per-instance intensity
-    // (never I²); the sun's DC redistribution rides `grade.yzw` (× intensity).
-    //
-    // **LIVE — the exterior doodad/entity response (0803).** History worth knowing before you touch
-    // it: 0410 took this lane OFF the curve onto a hard-cutoff FFP matte on the director's look call,
-    // and the block then sat packed-but-unread for months. 0796 refuted the fidelity premise behind
-    // that retirement (the reference's M2 lane IS this SH shader, not an FFP light slot — the FFP
-    // commits in a world frame are terrain's), which reopened the call as a pure look question;
-    // 0799 restored the eval behind an A/B so it could be seen; 0803 is the director calling it,
-    // and the cutoff branch came out with the flag.
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    // xyz = the true c16 quad band (x²−y², per channel), live with the block above. `.w` is free.
-    sh_c16: vec4<f32>,
+    // Rows 6-12: reserved (the retired 1.12 SH sun lobe; M compacts the layout).
+    _reserved_6_12: array<vec4<f32>, 7>,
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
-    // x = the SIDN night fraction (1 overnight, 0 by day); yzw = the sun's SH DC at intensity 1.
+    // x = the SIDN night fraction (1 overnight, 0 by day); yzw reserved.
     grade: vec4<f32>,
     // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
     wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
@@ -141,9 +108,6 @@ struct WowLight {
     shelter_hdr: vec4<f32>,
     shelter_cfg: vec4<f32>,
     shelter: array<u32, 16384>,
-    // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
-    // shader declares this tail; the other shaders bind the same buffer by its prefix.
-    prop_probes: array<vec4<f32>, 57344>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes`, whose
     // 3 rows per bone are `rig_from_joint × inverse_bindpose` from the rig's own origin.
     rig_table: array<u32, 2048>,
@@ -206,281 +170,25 @@ struct WowVsOut {
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
     @location(6) @interpolate(flat) instance_index: u32,
 #endif
-    // The point-light sum `Σ att·sat(N·L)·colour`, per vertex like the reference FFP.
-    @location(8) point_lit: vec3<f32>,
 #ifdef WOW_MERGED_FADE
     // A merged blob's per-placement fade alpha, constant over the placement.
     @location(9) merged_fade: f32,
 #endif
-#ifdef WOW_MERGED_SLOT
-    @location(10) @interpolate(flat) merged_slot: u32,
-#endif
-    // MONKEY (outdoor torch shadows; ext light k8): WHICH <=`EXT_SEL_K` exterior table entries
-    // `point_lit` was summed from, packed 8 bits each across FOUR u32s (see `EXT_SEL_NONE` /
-    // `ext_sel_get`). FLAT, because it is a choice and not a quantity - interpolating packed
-    // indices would produce a different, meaningless one. `EXT_SEL_NONE` on every lane that takes
-    // no exterior point term (interior WMO surfaces, interior props), which makes the night lane a
-    // no-op there by construction. Widened from ONE u32 of three 10-bit ranks to TWO u32s of eight
-    // 8-bit ranks and then to FOUR u32s of twelve - three extra interstage components in all (25
-    // for this struct, against a 60-component limit) - see `EXT_SEL_K`.
-    @location(11) @interpolate(flat) ext_sel: vec4<u32>,
 }
 
-// The dynamic point-light term at a world-space point (decisions 0016/0273/0278, selection 0285) —
-// the reference commits AT MOST THREE point lights per draw, the nearest to the RECEIVING UNIT'S OWN
-// position (byte law: the gather `0x71bf90` keeps the nearest by squared distance from the
-// caller-supplied unit position — never the camera, never the vertex — and the commit `0x71c730`
-// seats slots 1-3, dropping the 4th; wow-re `wmo-surface-dynamic-light` §4/§6). Summing the whole
-// table instead lit every candelabra pole in the abbey from a dozen sideways fixtures the real
-// client never commits for it — the director's "stands must not light up with the point gain".
-//
-// So: pass 1 picks the ≤`EXT_SEL_K` nearest table entries to `anchor` (the unit position, or its
-// AABB where it has one — a light's packed
-// range bounds candidacy); pass 2 evaluates ONLY those at the vertex — the byte-verified falloff
-// `1/(0.7·d + 0.03·d²)`, diffuse-only (committed ambient/specular are zero), on the SUBMITTED normal
-// (the FFP never enables GL_LIGHT_MODEL_TWO_SIDE — no per-face flip). A selected light reaches every
-// vertex of its unit with no distance cutoff, exactly like a committed GL light — selection pops at
-// unit granularity (the authored vanilla behaviour), never mid-surface. Mirrored in terrain.wgsl.
-// **Zero-normal-safe normalize — the M2 corpus authors `(0,0,0)` vertex normals and the reference
-// draws them lit** (decision 1268). `Creature\QuirajProphet` (the AQ40 Qiraji Brainwasher)
-// authors them on 28 of its sleeve batch's 40 vertices; `Creature\TitanFemale` (Uldaman's Ironaya)
-// on 82. A plain `normalize()` turns that legal, shipped datum into NaN, and NaN poisons the whole
-// lighting chain: every SH dot is NaN, `clamp(NaN, 0, 1)` floors to 0, and the batch renders PURE
-// BLACK over its correct texture — the reported symptom, which only "came back" while the unit was
-// targeted because the highlight (the scene ambient, added) rides OUTSIDE the poisoned factor.
-//
-// The reference lands on the zero vector instead: its `Model2.bls` lit permutations normalize with
-// the era's `RSQ`/`MUL` pair (wow-re `models/scratch/model2-bls-vertex-sh.md` §2), where the
-// `0 × INF` product resolves to 0, so the order-2 SH quadratic form is evaluated at `N = 0` and
-// collapses to its **DC term** — the flat, direction-independent ambient the reference's own
-// screenshots show on exactly these surfaces. Passing the zero vector through reproduces that
-// through every lane here: the SH lobe keeps `c10.w + sun_dc`, `lit_nl` keeps its ambient, and
-// `point_light_sum`'s `max(N·L, 0)` is 0.
-// Guarded around the SAME `normalize` rather than an open-coded `v · inverseSqrt(l2)`: every
-// non-degenerate normal — i.e. the whole corpus outside these few batches — keeps its existing bits,
-// so the visual baselines cannot drift by a rounding step on account of this fix.
+// Zero-normal-safe normalize: the M2 corpus authors `(0,0,0)` vertex normals (decision 1268:
+// `Creature\QuirajProphet` on 28 of its sleeve batch's 40 vertices, `Creature\TitanFemale` on 82),
+// where a plain `normalize()` gives NaN and the batch draws black. The zero vector instead lights
+// as a direction-free surface (every N·L term is 0, the sky keeps its flat share). Guarded around
+// the same `normalize`, so every non-degenerate normal keeps its bits.
 fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     let l2 = dot(v, v);
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
 }
 
-// MONKEY (outdoor torch shadows, MIRRORED from static_gx.wgsl — keep in sync): the
-// ≤`EXT_SEL_K`-nearest EXTERIOR selection packed into FOUR u32s, twelve 8-bit indices (rank 0 in the
-// low byte of `.x`) with `EXT_SEL_EMPTY` for an unfilled rank. It exists so the per-FRAGMENT
-// shadowed term below can re-evaluate the VERTEX stage's choice rather than making its own —
-// re-ranking per fragment would draw a hard line wherever the ranking flips, which is precisely
-// what the Gouraud term never does.
-//
-// MONKEY (ext light k12) - **WHY K WENT 3 -> 8.** Three is the reference FFP's own commit limit (GL
-// slots 1-3; wow-re `wmo-surface-dynamic-light` sections 4/6) and it was the right number for the
-// reference's SPARSE, hand-authored light set: with two or three authored lights in a village the
-// nearest three IS all of them, and no two draw units can disagree. benilla does not have that set
-// - `fire_light.rs` SYNTHESISES a point light for every torch, lantern, brazier and campfire
-// GameObject/doodad in range, so a lamp-lit set piece now puts 15+ exterior fixtures inside ONE
-// chunk's candidacy box (measured at the Darkmoon Faire: 12 `Free Standing Torch 01` + 3
-// `General Lantern 01` within reach of the player's chunk, plus a stall lamp and the fireworks'
-// spell lights). Once the candidates outnumber the slots, adjacent draw units keep DIFFERENT
-// threes; and because the boundary between draw units is a straight line - an MCNK cell edge, or
-// the jump from a cell-anchored chunk to the origin-anchored bench standing on it - the
-// disagreement reads as a HARD STRAIGHT EDGE across a torch's pool of light (the director's
-// "scars"), and as a bench lit by a firework over ground that is not. More slots make neighbouring
-// units AGREE, so a pool ends where the FALLOFF ends instead of where the cell does; the only open
-// question is how many is enough, and the next paragraph answers it with the measurement.
-//
-// 8 bits per rank caps the LIVE table at 255 real entries, `EXT_SEL_EMPTY` = 255 being the
-// sentinel; `global_light::MAX_LIVE_POINT_LIGHTS` enforces that CPU-side. The buffer still carries
-// 256 slots, so `LightStd430` keeps its 8528 B and no mirror struct moves.
-//
-// MONKEY (ext light k12) - **AND WHY 8 -> 12, one round later.** Eight was MARGINAL the day it
-// landed and the note here said so. The Darkmoon Faire's densest chunk holds THIRTEEN candidates
-// and EIGHT of them stand strictly inside its own 33.33 yd cell, so a torch 2.5 yd outside the edge
-// - lighting the grass right at the seam - cannot win a slot under any ranking, and that chunk goes
-// on disagreeing with its neighbour about it. On that particular seam K=8 did not help, it made
-// things WORSE (0.198 -> 0.356 of a falloff unit): raising K let the SPARSE neighbour take in
-// lights the dense chunk still had no room for, so the two sets grew further apart, not closer.
-// Twelve is the first K at which every chunk around the player keeps everything it can see bar one:
-//
-//   worst ABSOLUTE seam jump, the four chunks meeting at the corner nearest WoW (-9557, 99)
-//   (`k12_table.py` in the scratchpad; falloff units, colour and N.L factored out, the byte-verified
-//   `1/(0.7d + 0.03d^2)`, 200 samples along each shared edge)
-//     seam                     cands      K=3      K=8     K=12     K=16
-//     (-288,2)|(-288,3)         6 | 2   0.0418   0.1117   0.1117   0.1117
-//     (-288,2)|(-287,2)        6 | 13   0.6425   0.0882   0.0669   0.1281
-//     (-288,3)|(-287,3)         2 | 7   0.2888   0.0862   0.0862   0.0862
-//     (-287,2)|(-287,3)        13 | 7   0.1980   0.3556   0.1144   0.1406
-//     WORST                            0.6425   0.3556   0.1144   0.1406
-//
-// Read the last two columns together. At K>=13 every chunk keeps ALL its candidates, so 0.1406 is
-// the CANDIDACY BOX's own floor - the residual disagreement two chunks have because their gather
-// boxes are centred 33 yd apart - and no K can touch it (widening the box is a separate change, and
-// it is the byte-verified one). K=12 measures 0.1144, slightly UNDER that floor, because the dense
-// chunk drops exactly one far candidate its neighbour also barely weights. So twelve ENDS this line
-// of attack: 16 is not better, only wider.
-//
-// The own-origin case in the same table - a bench standing on the ground, ranking from its own
-// position, against the chunk under it - goes 79 % / 71 % / 52 % apart at K=3, to 31 % / 27 % / 5 %
-// at K=8, to 3 % / 1 % / 5 % at K=12. That is the "bench lit by a firework over dark grass" closing.
-//
-// RAISING K FURTHER: `ext_sel_get` and the pack tail index the selection vector dynamically
-// (`sel[s >> 2u]`) and the rank arrays are zero-constructed and filled, so K is not spelled out
-// anywhere but here. The vector is `vec4<u32>` now and holds SIXTEEN rank slots, so K = 13..16 is
-// this constant ALONE - no type site, no interstage field, no `EXT_SEL_NONE` edit. Past 16 the next
-// step is a second `vec4<u32>` (four more interstage components) and `ext_sel_get` learning which
-// vector to read, which is a real change rather than a constant.
-const EXT_SEL_K: u32 = 12u;
-const EXT_SEL_EMPTY: u32 = 255u;
-// Twelve empty ranks. MONKEY (ext light k12): FOUR words - the vector holds sixteen 8-bit rank
-// slots and only the first `EXT_SEL_K` are ever read, so filling all four with the sentinel costs
-// nothing and leaves no word that could be mistaken for a real index if K is raised again. (The
-// PACK tail below builds its `vec4<u32>` from ZERO and writes only ranks 0..K-1, so its unused high
-// word reads as index 0 rather than the sentinel - harmless, because no loop here ever looks past
-// `EXT_SEL_K`.)
-const EXT_SEL_NONE: vec4<u32> = vec4<u32>(4294967295u, 4294967295u, 4294967295u, 4294967295u);
-
-// MONKEY (ext light k12): how many of the `EXT_SEL_K` ranks pay for a CUBE-MAP OCCLUSION lookup in
-// the night lane. The ranking is by distance, so ranks 0..2 are the three fixtures whose term
-// dominates this fragment; ranks 3..11 are the long tail that fixes the SELECTION (the scars) and
-// contribute a soft, low-amplitude wash where a hard-edged shadow would not be legible anyway.
-// Holding the shadowed count at the OLD K pins the per-fragment cost of the night lane at exactly
-// what it was - three table scans and their taps - while the selection itself gets twelve deep.
-
-// Unpack rank `s` (0..`EXT_SEL_K`-1) from the four-word selection. MIRRORED - keep in sync.
-fn ext_sel_get(sel: vec4<u32>, s: u32) -> u32 {
-    return (sel[s >> 2u] >> (8u * (s & 3u))) & 255u;
-}
-
-// The ranking half of `point_light_sum` (same tests, same order, same ties — strictly-less
-// inserts, so an equal distance leaves the earlier table index at the better rank).
-//
-// MONKEY (ext light k12): `box` is the draw unit's HORIZONTAL half-extent in yards, and it changes
-// what "nearest" MEANS - ranking is by the distance from the light to the unit's AABB, not to the
-// unit's anchor POINT. A cell-anchored unit (terrain's 33.33 yd MCNK chunk, clutter, an
-// exterior-class WMO street) passes `MCNK_CELL_HALF`: a torch standing 2 yd outside a cell's edge
-// is 2 yd from the nearest surface that cell draws, yet ~18 yd from its CENTRE, which is how it
-// used to lose its slot to three torches clustered near the middle while lighting nothing of the
-// ground right under it. Clamping the light into the box (`max(|d| - box, 0)` per horizontal axis)
-// ranks it the way the surface actually sees it, and - the point of the exercise - makes two
-// ADJACENT cells rank a light on their shared edge almost identically, so their sets agree there.
-// The VERTICAL stays unbounded, exactly as the reference's hash sweep is. `box = 0` reproduces the
-// old point-anchored ranking BIT-FOR-BIT, and that is what the own-origin units (props, entities)
-// pass, so nothing on those lanes moves.
-//
-// CANDIDACY deliberately stays on the anchor POINT (`dc2` below): it is the byte-verified gather
-// test, and widening it is a different question from how the survivors are ordered.
-fn point_light_pick(anchor: vec3<f32>, box: f32) -> vec4<u32> {
-    let count = u32(wow_light.point_count.x);
-    var sel = array<u32, EXT_SEL_K>();
-    var sd = array<f32, EXT_SEL_K>();
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        sd[s] = 1e30;
-    }
-    for (var i = 0u; i < count; i = i + 1u) {
-        let pos_range = wow_light.points[2u * i];
-        let dv = pos_range.xyz - anchor;
-        let dc2 = dot(dv, dv);
-        if (dc2 > pos_range.w * pos_range.w) {
-            continue;
-        }
-        // MONKEY (ext light k12): rank by the distance to the draw unit's BOX (see the header
-        // note). With `box = 0` both `max`es are identities and this is exactly the old `dc2`.
-        let e = max(abs(dv.xz) - vec2<f32>(box), vec2<f32>(0.0));
-        let d2 = dot(e, e) + dv.y * dv.y;
-        // MONKEY (ext light k12): an `EXT_SEL_K`-deep insertion in place of the hand-unrolled
-        // 3-deep cascade. Both loops are bounded by a module const, so the compiler unrolls them;
-        // the comparison is strictly-less, which keeps the old tie order (first-found wins).
-        //
-        // The guard on the WORST kept rank first: `sd` is sorted, so a candidate that cannot beat
-        // `sd[K-1]` cannot beat anything, and the scan below would walk all eight slots only to
-        // decide that. It makes the REJECT path - which is what nearly every table entry takes once
-        // the set is full - ONE comparison, i.e. cheaper than the three the old cascade spent, so
-        // widening K did not make the common case more expensive. Exactly equivalent to letting the
-        // scan run: `d2 >= sd[K-1]` is precisely the condition under which it returns `r = K`.
-        if (d2 >= sd[EXT_SEL_K - 1u]) {
-            continue;
-        }
-        var r = EXT_SEL_K;
-        for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-            if (d2 < sd[s]) {
-                r = s;
-                break;
-            }
-        }
-        if (r < EXT_SEL_K) {
-            for (var s = EXT_SEL_K - 1u; s > r; s = s - 1u) {
-                sd[s] = sd[s - 1u];
-                sel[s] = sel[s - 1u];
-            }
-            sd[r] = d2;
-            sel[r] = i;
-        }
-    }
-    // Pack low-byte-first, `EXT_SEL_EMPTY` for a rank nothing reached. No real index can collide
-    // with the sentinel: the live table caps at 255 (`MAX_LIVE_POINT_LIGHTS`).
-    var packed = vec4<u32>(0u, 0u, 0u, 0u);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = select(EXT_SEL_EMPTY, sel[s], sd[s] <= 9.9e29);
-        packed[s >> 2u] |= idx << (8u * (s & 3u));
-    }
-    return packed;
-}
-
-// The evaluation half — the byte-verified falloff `1/(0.7d + 0.03d²)` × `max(N·L, 0)` × the
-// committed colour, in rank order, stopping at the first empty rank exactly as the old
-// `sd[s] > 9.9e29` break did. Shared by both pickers (their sum loops were already identical).
-// MONKEY (ext light k12): up to `EXT_SEL_K` terms now, still Gouraud (per vertex) and still linear
-// in the falloff, so nothing about the day lane's FORM changed — a unit simply stops dropping the
-// fixtures its neighbour kept.
-fn point_light_eval(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = ext_sel_get(sel, s);
-        if (idx == EXT_SEL_EMPTY) {
-            break;
-        }
-        let to_light = wow_light.points[2u * idx].xyz - P;
-        let d = length(to_light);
-        let atten = 1.0 / (0.7 * d + 0.03 * d * d);
-        let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
-        sum += wow_light.points[2u * idx + 1u].rgb * (atten * nl);
-    }
-    return sum;
-}
-
-// MODERN (lighting, Phase 1 step 4; step B): the fixtures this vertex picked (`sel`), as REAL
-// lights, per fragment, on the bumped normal, with shine (`light_hook::point_light`), each with
-// its visibility (`point_visibility`), day and night. MIRRORS static_gx.wgsl (keep in sync).
-fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    let gain = wow_light.monkey.modern.w;
-    if (gain <= 0.0) {
-        return sum;
-    }
-    for (var r = 0u; r < EXT_SEL_K; r = r + 1u) {
-        let idx = ext_sel_get(sel, r);
-        if (idx == EXT_SEL_EMPTY) {
-            break;
-        }
-        let pos_range = wow_light.points[2u * idx];
-        let to_light = pos_range.xyz - P;
-        let d2 = dot(to_light, to_light);
-        let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
-        var vis = 1.0;
-        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
-            vis = point_visibility(idx, P, s.n);
-        }
-        sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
-    }
-    return sum;
-}
-
-fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
-    return point_light_eval(point_light_pick(anchor, 0.0), P, N);
-}
-
-// MODERN (lighting, step A): every light in the table on one entity fragment — MIRRORED from
-// static_gx.wgsl's `scene_points` (keep in sync): one light list, no lanes, no room claims, each
-// light a real one with its visibility. Used by WMO surfaces and indoor entities; an outdoor M2
-// keeps its vertex pick (`modern_points`).
+// MODERN (lighting, step A): every light in the table on one fragment, MIRRORED from
+// static_gx.wgsl's `scene_points` (keep in sync until M's shared bindings): one light list, no
+// lanes, no pick, each light a real one with its visibility.
 fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let gain = wow_light.monkey.modern.w;
@@ -503,101 +211,6 @@ fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
         sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
     }
     return sum;
-}
-
-// The MCNK chunk cell center under a world point — the light-selection anchor for geometry merged in
-// WORLD space (clutter; terrain.wgsl mirrors this): the reference draws terrain per 33.33-yd MCNK
-// chunk and gathers that unit's lights like any other. Grid constants per the ADT format (chunk =
-// 533.3333/16 yd, world half-extent 32 tiles); WoW x/y are Bevy −z/−x, and the grid is symmetric, so
-// snapping Bevy x/z directly lands on the same cells. Height keeps the vertex's own y (the ref anchors
-// at the chunk record's position; lights sit near the surface, so the horizontal snap is what matters).
-fn mcnk_cell_anchor(P: vec3<f32>) -> vec3<f32> {
-    let cell = 533.33333 / 16.0;
-    let half = 32.0 * 533.33333;
-    let ix = floor((half + P.x) / cell);
-    let iz = floor((half + P.z) / cell);
-    return vec3<f32>((ix + 0.5) * cell - half, P.y, (iz + 0.5) * cell - half);
-}
-
-// MONKEY (ext light k12): the MCNK cell's HORIZONTAL half-extent (yd) - the `box` a cell-anchored
-// draw unit ranks by. The same grid constant as above, halved: 533.33333/16/2 = 16.666666. An
-// own-origin unit passes 0 instead. MIRRORED in terrain.wgsl - keep in sync.
-const MCNK_CELL_HALF: f32 = 533.33333 / 32.0;
-
-// MONKEY (wmo exterior points): the EXTERIOR-lane point term for a WMO's OUTDOOR-class surfaces —
-// MIRRORED VERBATIM from `static_gx.wgsl` (`wmo_exterior_point_sum`; that file owns the full
-// rationale — keep the two bodies identical). This copy exists because the retained WMO collector
-// declines a small minority of batches (env-mapped, depth-flag oddities) and they fall through to
-// this entity pipeline: a Trade District street lit on one pipeline and black on the other is
-// worse than either. It reuses this file's OWN `mcnk_cell_anchor` (identical constants to
-// static_gx's private copy) — a WMO batch's anchor is its PLACEMENT origin, one point for the whole
-// of Stormwind, so ranking from it would commit the same three lights to every street in the city;
-// the 33.33 yd MCNK cell is the unit terrain ranks by, so a street and the road it runs into rank
-// the SAME candidates and agree at the seam. Candidacy is terrain's Chebyshev box, not this file's
-// 48 yd sphere, for that same agreement reason.
-const WMO_EXT_REACH: f32 = 33.570166;
-// MONKEY (outdoor torch shadows): the ranking half, split out for the same reason as
-// `point_light_pick` — the fragment stage re-evaluates the VERTEX's choice, never its own.
-fn wmo_exterior_pick(P: vec3<f32>) -> vec4<u32> {
-    let anchor = mcnk_cell_anchor(P);
-    let count = u32(wow_light.point_count.x);
-    var sel = array<u32, EXT_SEL_K>();
-    var sd = array<f32, EXT_SEL_K>();
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        sd[s] = 1e30;
-    }
-    for (var i = 0u; i < count; i = i + 1u) {
-        let dv = wow_light.points[2u * i].xyz - anchor;
-        // Terrain's hash sweep is horizontal and unbounded vertically; the ranking below is the
-        // full 3-D distance, as `0x71bf90` does.
-        if (max(abs(dv.x), abs(dv.z)) > WMO_EXT_REACH) {
-            continue;
-        }
-        // MONKEY (ext light k12): rank by the distance to the MCNK cell's BOX, not to its centre -
-        // see `point_light_pick`. This is the term that makes a street and the road it runs into
-        // agree about a torch standing on the seam between them.
-        let e = max(abs(dv.xz) - vec2<f32>(MCNK_CELL_HALF), vec2<f32>(0.0));
-        let d2 = dot(e, e) + dv.y * dv.y;
-        // MONKEY (ext light k12): an `EXT_SEL_K`-deep insertion in place of the hand-unrolled
-        // 3-deep cascade. Both loops are bounded by a module const, so the compiler unrolls them;
-        // the comparison is strictly-less, which keeps the old tie order (first-found wins).
-        //
-        // The guard on the WORST kept rank first: `sd` is sorted, so a candidate that cannot beat
-        // `sd[K-1]` cannot beat anything, and the scan below would walk all eight slots only to
-        // decide that. It makes the REJECT path - which is what nearly every table entry takes once
-        // the set is full - ONE comparison, i.e. cheaper than the three the old cascade spent, so
-        // widening K did not make the common case more expensive. Exactly equivalent to letting the
-        // scan run: `d2 >= sd[K-1]` is precisely the condition under which it returns `r = K`.
-        if (d2 >= sd[EXT_SEL_K - 1u]) {
-            continue;
-        }
-        var r = EXT_SEL_K;
-        for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-            if (d2 < sd[s]) {
-                r = s;
-                break;
-            }
-        }
-        if (r < EXT_SEL_K) {
-            for (var s = EXT_SEL_K - 1u; s > r; s = s - 1u) {
-                sd[s] = sd[s - 1u];
-                sel[s] = sel[s - 1u];
-            }
-            sd[r] = d2;
-            sel[r] = i;
-        }
-    }
-    // Pack low-byte-first, `EXT_SEL_EMPTY` for a rank nothing reached. No real index can collide
-    // with the sentinel: the live table caps at 255 (`MAX_LIVE_POINT_LIGHTS`).
-    var packed = vec4<u32>(0u, 0u, 0u, 0u);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = select(EXT_SEL_EMPTY, sel[s], sd[s] <= 9.9e29);
-        packed[s >> 2u] |= idx << (8u * (s & 3u));
-    }
-    return packed;
-}
-fn wmo_exterior_point_sum(P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
-    return point_light_eval(wmo_exterior_pick(P), P, N);
 }
 
 // The vertex input — bevy 0.18's `forward_io::Vertex` fields at bevy's shader locations (the
@@ -630,7 +243,7 @@ fn merged_fade_alpha(radius: f32, horiz_dist: f32) -> f32 {
 
 // Bevy 0.18's `forward_io::Vertex` at Bevy's locations, plus the palette joints at 10/11 (appended
 // by `WowModelExt::specialize` for a mesh with `ATTRIBUTE_WOW_JOINT_INDEX`) and the merged-blob
-// attributes at 12/13.
+// fade sphere at 12.
 struct WowVertex {
     @builtin(instance_index) instance_index: u32,
 #ifdef VERTEX_POSITIONS
@@ -655,10 +268,6 @@ struct WowVertex {
 #ifdef WOW_MERGED_FADE
     // The placement fade sphere: xyz = world centre, w = fade radius.
     @location(12) fade_sphere: vec4<f32>,
-#endif
-#ifdef WOW_MERGED_SLOT
-    // The interior-prop SH-probe slot, in place of the per-entity MeshTag payload.
-    @location(13) merged_slot: u32,
 #endif
 }
 
@@ -716,7 +325,7 @@ fn wow_skin_normals(frame_from_local: mat4x4<f32>, normal: vec3<f32>) -> vec3<f3
 }
 #endif
 
-// Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning and point lights. A `MaterialExtension`
+// Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning. A `MaterialExtension`
 // replaces the whole stage, so this must track Bevy's on upgrades.
 @vertex
 fn vertex(vertex: WowVertex) -> WowVsOut {
@@ -799,9 +408,6 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     if (out.merged_fade <= 0.0) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
-#ifdef WOW_MERGED_SLOT
-    out.merged_slot = vertex.merged_slot;
-#endif
 #endif
 #endif
 
@@ -834,28 +440,6 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.instance_index = vertex.instance_index;
 #endif
 
-    // Dynamic point lights, by receiver class. MODERN (lighting, step A): WMO surfaces and
-    // interior-mode entities gather every light per FRAGMENT (`scene_points`), so they pick none
-    // here. Everything else — exterior doodads, entities, clutter — keeps the nearest-`EXT_SEL_K`
-    // selection: clutter (merged in world space) anchors at its MCNK chunk cell, every M2 at its
-    // INSTANCE origin.
-    if (m.model_flags.x > 0.5 || m.model_flags.z > 0.5) {
-        out.point_lit = vec3<f32>(0.0);
-        out.ext_sel = EXT_SEL_NONE;
-    } else {
-        var anchor = mesh_world_from_local[3].xyz;
-        // MONKEY (ext light k12): CLUTTER is merged in world space and anchors at its MCNK cell, so
-        // it ranks by that cell's BOX like the terrain under it; a standalone M2 keeps its own
-        // origin, i.e. `box = 0` — the old point ranking, unchanged.
-        var box = 0.0;
-        if (m.clutter_fade.w > 0.5) {
-            anchor = mcnk_cell_anchor(out.world_position.xyz);
-            box = MCNK_CELL_HALF;
-        }
-        let sel = point_light_pick(anchor, box);
-        out.ext_sel = sel;
-        out.point_lit = point_light_eval(sel, out.world_position.xyz, out.world_normal);
-    }
     return out;
 }
 
@@ -945,7 +529,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // explicit gradients of the UNSHIFTED footprint inside it and keep Bevy's implicit sample
     // outside it: `parallax 0` and every unmarked batch draw exactly as before.
     let par_on = m.normal_k.y > 0.5 && wow_light.monkey.relief.z > 0.0;
-    // The UV the normal map reads; the sun share and the albedo darkening (1 = none).
+    // The UV the normal map reads; the sun share and the crevice term (1 = none).
     var uv_n = vec2<f32>(0.0);
     var par_sun = 1.0;
     var par_occ = 1.0;
@@ -1076,9 +660,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #endif
 #endif
     // The MeshTag (mesh_tag.rs): bit 31 = highlight, bit 30 = interior fog; payload bits 0-5 = the
-    // fade alpha (a zero payload is untagged, opaque), 19-29 = the rig slot, 6-13 = the ground
-    // shade (0 lit, 255 MCSH-shadowed) or, on an interior-prop material, 6-18 = the SH-probe slot.
-    let interior_prop = m.model_flags.z > 0.5 && m.model_flags.x < 0.5;
+    // fade alpha (a zero payload is untagged, opaque), 14 = indoors, 15-18 = its crossfade weight,
+    // 19-29 = the rig slot.
     let raw_tag = mesh_functions::get_tag(in.instance_index);
     let highlighted = (raw_tag & 0x80000000u) != 0u;
     let interior_fogged = (raw_tag & 0x40000000u) != 0u;
@@ -1112,16 +695,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
     // '_tmp'").
     let faded_alpha = base_color.a * obj_fade;
-    // MODERN (lighting): every lit batch takes the linear law (`light_hook`), indoors and out, in
-    // the world and off it (portraits, body panes, glue screens, UI models: their light buffers
-    // mirror the world's `modern` row). Unlit batches emit (`light_hook::emitted`).
-    let modern_lane = wow_light.monkey.modern.z > 0.5 && m.model_flags.w < 0.5;
-    // GFX (depth occlusion): the hit's depth darkens the albedo (exactly ×1 unless it marched).
-    // The linear recipes take it as the crevice term on the indirect light instead (`cavity`).
-    base_color = vec4<f32>(
-        base_color.rgb * select(par_occ, 1.0, modern_lane),
-        base_color.a,
-    );
+    // An unlit batch emits (`light_hook::emitted`); every other batch takes the linear law.
+    let is_emissive = m.model_flags.w > 0.5;
     let base = alpha_discard(pbr_input.material, base_color);
 
     // --- Lighting --------------------------------------------------------------------------------
@@ -1162,12 +737,12 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         var nt = ntex.xyz * 2.0 - 1.0;
         if (surf.w > 0.5) { nt.y = -nt.y; }
         let dist = distance(in.world_position.xyz, view.world_position.xyz);
-        let k = select(surf.x, 0.0, is_clutter || m.model_flags.w > 0.5)
+        let k = select(surf.x, 0.0, is_clutter || is_emissive)
             * (1.0 - smoothstep(surf.y, surf.z, dist));
         nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
         let pert = normalize(T * inv * nt.x + B * inv * nt.y + n_front * nt.z);
         n_m2 = select(-pert, pert, is_front);
-        if (modern_lane) {
+        if (!is_emissive) {
             // The roughness estimate: the same map two mips coarser. Where the normal turns
             // within a few texels the highlight spreads; a smooth map keeps the base lobe.
             var ctex: vec4<f32>;
@@ -1197,114 +772,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
 #endif
     // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
-    // face); the reference never enables GL_LIGHT_MODEL_TWO_SIDE (`0x59ce30`), so undo it.
+    // face); a face is lit on its own side, so undo it.
     let n_lit = select(-n_m2, n_m2, is_front);
-    let ndotl = max(dot(n_lit, L), 0.0);
-    let lit_nl = clamp(wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl, vec3<f32>(0.0), vec3<f32>(1.0));
-    // The order-2 SH basis, shared by the exterior lobe and the interior probes.
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let n1 = vec4<f32>(n_lit, 1.0);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
-    // Exterior doodads and entities: the header's `Model2.bls` lobe at the per-instance intensity
-    // I, `[node+0xa4]` (animator targets 2.5 lit and 0.5 shadowed, `0x69e4ad`/`0x69e280`; 1.0
-    // indoors, `0x69e36b`). `sun_scale.x` picks the family:
-    //   ≥ 0.85: an entity M2, 2.5 mixed toward 0.5 by the tag's shade byte (ramped like `0x69e770`)
-    //   0.5..0.85: a doodad (ADT MDDF or WMO MODD, both `CMapDoodadDef`): 1.0, never 2.5
-    //   < 0.5: a doodad on MCSH-shadowed ground: 0.5
-    // Deviation: `min(I, 1)`. The reference bakes I into the SH unclamped (`0x71c4e0`), so a lit
-    // entity commits ×2.5 there and ×1.0 here; lifting the cap takes sun-facing surfaces past 1.0.
-    // `entity_shade::LIT_T` aims the lit ramp at 1.0 because of it: lift the cap and set `LIT_T`
-    // back to 0.0 together.
-    let inst_shade = select(f32((fade_tag >> 6u) & 0xffu) / 255.0, 0.0, interior_prop);
-    let mat_shade = select(0.0, 1.0, m.sun_scale.x < 0.5);
-    let shade_t = max(mat_shade, inst_shade);
-    let mid_band = m.sun_scale.x >= 0.5 && m.sun_scale.x < 0.85;
-    let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, mid_band), 1.0);
-    // One `intensity` multiply covers every sun band (never I²); the c10 `.w` ambient does not
-    // scale. `pack_model_core_rows` packs the same closed form.
-    let sun_dc = wow_light.grade.yzw * intensity;
-    let sun_lobe = vec3<f32>(
-        wow_light.sh_c10_r.w + sun_dc.x
-            + intensity
-                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
-                    + wow_light.sh_c16.x * x2y2),
-        wow_light.sh_c10_g.w + sun_dc.y
-            + intensity
-                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
-                    + wow_light.sh_c16.y * x2y2),
-        wow_light.sh_c10_b.w + sun_dc.z
-            + intensity
-                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
-                    + wow_light.sh_c16.z * x2y2),
-    );
-    // Clamp the sum, never a term: the lobe's own ringing dips to −0.037·C near μ ≈ −0.53, and a
-    // per-term clamp would erase it.
-    let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
-    // WMO and clutter take the FFP N·L light with no terrain shade; the lobe needs the directional
-    // light on (`light_sun.w`).
     let is_wmo = m.model_flags.x > 0.5;
     let is_interior = m.model_flags.z > 0.5;
-    let use_doodad_shade = (wow_light.light_sun.w > 0.5) && !is_clutter && !is_wmo;
-    let lit_exterior = select(lit_nl, lit_doodad, use_doodad_shade);
-    // WMO interior groups (`groupFlags & 0x48 == 0`) by batch class (`tint.w`): INT (1) is unlit
-    // `tex × MOCV`; TRANS (2) is the reference's two passes, lit × MOCV.a + unlit × (1 − MOCV.a),
-    // as one lerp; EXT (0) is `lit_nl`. A WINDOW batch (MOMT 0x20) on the interior drawer lights
-    // with ambient = diffuse = the Direct/Ambient midpoint, ambient +16/255 (`0x6d37e0`).
-    var trans_a = 1.0;
-#ifdef VERTEX_COLORS
-    trans_a = in.color.a;
-#endif
-    let window_mid = 0.5 * (wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb);
-    let lit_window = clamp(
-        window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    let lit_int_base = select(lit_nl, lit_window, m.sidn.w > 0.5);
-    var lit_wmo_interior = vec3<f32>(1.0);
-    if (m.tint.w > 1.5) {
-        lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
-    } else if (m.tint.w < 0.5) {
-        lit_wmo_interior = lit_int_base;
-    }
-    // Interior M2 props (WMO MODD doodads): the reference commits the prop's MODD colour through a
-    // fixed-axis diffuse lobe plus its group's MOLR lights as an order-2 SH probe, folded at spawn
-    // by `lighting::prop_probe_coeffs` and evaluated here per fragment (the reference: per vertex).
-    // Its soft wrap (≈ 0.088·C side-on) is the reference's response, not a max(N·L, 0).
-#ifdef WOW_MERGED_SLOT
-    // A merged blob bakes the slot per vertex; its tag carries only fog and alpha.
-    let probe = 7u * in.merged_slot;
-#else
-    let probe = 7u * ((fade_tag >> 6u) & 0x1fffu);
-#endif
-    let lit_m2_interior = clamp(
-        vec3<f32>(
-            dot(wow_light.prop_probes[probe + 0u], n1)
-                + dot(wow_light.prop_probes[probe + 3u], quad)
-                + wow_light.prop_probes[probe + 6u].x * x2y2,
-            dot(wow_light.prop_probes[probe + 1u], n1)
-                + dot(wow_light.prop_probes[probe + 4u], quad)
-                + wow_light.prop_probes[probe + 6u].y * x2y2,
-            dot(wow_light.prop_probes[probe + 2u], n1)
-                + dot(wow_light.prop_probes[probe + 5u], quad)
-                + wow_light.prop_probes[probe + 6u].z * x2y2,
-        ),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    let lit_interior = select(lit_m2_interior, lit_wmo_interior, is_wmo);
-    // The authored-rig lane (`ShadeSel::Rig`, glue scenes): the scene's lights are folded into
-    // probe slot 0 of the material's own buffer, which `lit_m2_interior` already evaluated (tag 0).
-    let is_rig = m.sun_scale.x >= 1.5;
-    let lit = select(select(lit_exterior, lit_interior, is_interior), lit_m2_interior, is_rig);
-    // MONKEY (shadow hook): the realtime shadow (fetch + edge/night fade) is computed by
-    // `benilla::shadow_hook`. This lane keeps only the rig-skin SAMPLE-POINT choice + the
-    // interior/rig exclusion + ambient-preserving apply below.
-    // MONKEY (moon shadows): the NIGHT arm of the same one fetch — 1.0 (inert) by day, by feature-off
-    // and in the sun-down/moon-not-yet-up window. See `shadow_hook::realtime_shadow_terms`.
+    // MONKEY (shadow hook): the realtime terms of the one sun/moon map
+    // (`shadow_hook::realtime_shadow_moonlit`): x the sun's visibility, y the night sky's, z the
+    // moonlight's; 1 (inert) by day for the moon, with the feature off, and past the map.
     var player_shadow = 1.0;
     var player_moon = 1.0;
-    // GFX (moonlight): the moonlight's own visibility (`realtime_shadow_moonlit` `.z`).
     var player_moon_lit = 1.0;
     let view_z = (view.view_from_world * in.world_position).z;
     let shadow_cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
@@ -1312,10 +788,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let moon_lane_w = shadow_hook::moon_shadow_w(wow_light.fog_params.z);
 #ifdef WOW_RIG_SKIN
     // A skinned UNIT samples the map ONCE at its rig origin (between the feet), nudged 2.5 units
-    // TOWARD the sun, and dims uniformly — the reference's per-unit response. Per-fragment sampling
-    // is wrong here: the caster proxy holds a CPU-skinned copy of this very body, so a body fragment
-    // reads its own limbs/weapon as occluders (self-shadow speckle). Gated on the directional-enable
-    // flag so an interior-lit unit never takes an exterior dim (player_shadow stays 1.0).
+    // TOWARD the sun, and dims uniformly: the caster proxy holds a CPU-skinned copy of this very
+    // body, so a per-fragment sample reads its own limbs as occluders (self-shadow speckle). Goes
+    // with the GPU sun cascades (LEFTOVERS row 6, L3).
     if (wow_light.light_sun.w > 0.5) {
         let sun_ray = normalize(wow_light.light_sun.xyz);
         let anchor = vec4<f32>(
@@ -1353,145 +828,59 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     player_moon = terms_frag.y;
     player_moon_lit = terms_frag.z;
 #endif
-    // The realtime map blocks only the directional sun. Preserve the authored ambient/probe
-    // contribution instead of multiplying the whole lighting result; the latter makes interiors,
-    // point-lit props, and shadow-side characters globally too dark.
-    //
-    // `is_rig` (the glue create-booth lane) is excluded DELIBERATELY: a booth scene's light is
-    // entirely its authored rig — there is no world sun to block. World units are `ShadeSel::Lit`
-    // and receive through the WOW_RIG_SKIN ground sample above. The `player_shadow < 0.999`
-    // arm keeps `worldShadows 0` (and a fully sunlit fragment) byte-identical: `ambient +
-    // (lit − ambient) × 1.0` is not guaranteed to round back to `lit`.
-    let shadow_term = mix(SHADOW_SUN_FLOOR, 1.0, player_shadow);
-    var lit_with_shadow = select(
-        lit,
-        clamp(
-            wow_light.light_ambient.rgb + (lit - wow_light.light_ambient.rgb) * shadow_term,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        ),
-        !is_interior && !is_rig && player_shadow < 0.999,
-    );
-    // MONKEY (moon shadows): the night sky includes ambient AND the directional/SH lobe.
-    // Scale its UNCLAMPED value; points join below, then the combine saturates. A saturated
-    // torch must never lose energy to the moon. Interiors/authored rigs and the exact off path
-    // retain their old expressions; no multiply-by-one round trip on daylight or strength zero.
-    if (player_moon < 1.0 && !is_interior && !is_rig) {
-        let sky = select(wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
-            sun_lobe, use_doodad_shade);
-        lit_with_shadow = sky * player_moon;
-    }
-    // GFX (moonlight): ADD the moon onto the exterior night (never interiors or the glue booth).
-    // `moon.w` is exactly 0 by day and with `moonLight 0`: the branch is not entered.
-    if (wow_light.monkey.moon.w > 0.0 && !is_interior && !is_rig) {
-        lit_with_shadow += moonlight_hook::moon_light(n_lit, wow_light.monkey.moon) * player_moon_lit;
-    }
 
-    // Gamma-space albedo: lighting runs on the authored byte values. `m.tint` plus its mat-anim
-    // delta is the animated M2Color tint.
+    // `m.tint` plus its mat-anim delta is the animated M2Color tint.
     let anim_tint = m.tint.rgb + wow_light.matanim[u32(m.anim_slots.y)].xyz;
     let albedo = base.rgb * anim_tint;
-    // An unlit batch replaces the lit path: fullbright, with only the highlight added (below).
-    let is_emissive = m.model_flags.w > 0.5;
-    // SIDN night glow: the emissive × the night fraction (ramping 20:30→21:30, 06:00→07:00), a
-    // GL_EMISSION term inside the clamped lit sum, on lit lanes only.
-    var sidn_w = 1.0;
-    if (is_interior && is_wmo) {
-        if (m.tint.w > 1.5) {
-            sidn_w = trans_a; // TRANS: weighted by its lit pass
-        } else if (m.tint.w > 0.5) {
-            sidn_w = 0.0; // INT: unlit, so no emission
-        }
-    }
-    let sidn_e = m.sidn.rgb * (wow_light.grade.x * sidn_w);
-    // WoW dynamic point lights (decisions 0016/0273/0278, selection 0285) — exterior doodads,
-    // entities, clutter, and terrain receive their unit's committed lights: the ≤`EXT_SEL_K` NEAREST to the
-    // receiving unit's own position or AABB, never the whole scene (`point_light_sum`). INTERIOR WMO
-    // surfaces take ZERO (observed on every WMO surface batch in the abbey capture — an interior
-    // capture, hence the MONKEY split above) and interior props fold their group-MOLR lobes into
-    // the SH probe instead — both zeroed in the VERTEX stage; an EXTERIOR-class WMO group takes
-    // the exterior-lane term (`wmo_exterior_point_sum`) there instead, ranked from its MCNK cell
-    // like the terrain it adjoins, which is what puts a street torch on the cobbles. The term
-    // arrives GOURAUD-INTERPOLATED — per-vertex like the reference FFP, whose tessellation-scale
-    // smoothing is the authored look. Diffuse-only (committed ambient/specular are zero).
-    let point_diffuse = in.point_lit;
-
-    // The hover/target highlight (tag bit 31): the scene's committed ambient
-    // (`0x614576`-`0x6145bd`), added to the batch colour inside the final clamp, lit or unlit
-    // (`c29`). Sampled live, where the reference holds the value sampled when the highlight
-    // began: a unit's tag has no slot to hold a colour, and the ambient moves slowly.
+    // The hover/target highlight (tag bit 31): the scene's ambient added as extra light, lit or
+    // unlit. Sampled live: a unit's tag has no slot to hold a colour, and the ambient moves slowly.
     let highlight = select(vec3<f32>(0.0), wow_light.light_ambient.rgb, highlighted);
-    // The FFP combine: the light sum (lit, point lights, emission) clamps first and the texture
-    // modulates it, `tex × clamp(C·sum + emission)`, with C the GL_COLOR_MATERIAL colour (MOCV on
-    // WMO, the body tint on M2). The WMO branch divides Bevy's MOCV fold back out, guarded; a dim
-    // channel's product is ~0 either way.
-    var lit_rgb: vec3<f32>;
+    var rgb: vec3<f32>;
+    if (is_emissive) {
+        // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
+        // M2Color riding the vertex colour), no scene light, plus the hover highlight.
+        var emit_g = albedo * inst_tint;
+        if (!is_wmo) {
 #ifdef VERTEX_COLORS
-    if (is_wmo) {
-        let vc = in.color.rgb;
-        let primary = clamp(
-            vc * (lit_with_shadow + point_diffuse) + sidn_e + highlight,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        let tex_rgb = base.rgb / max(vc, vec3<f32>(1.0 / 255.0));
-        lit_rgb = tex_rgb * m.tint.rgb * primary;
-        if (is_interior && m.tint.w > 0.5 && m.tint.w < 1.5) {
-            // INT: the reference's interior pixel shader, `tex·MOCV.rgb·(1 + 4·MOCV.a)` with only
-            // the framebuffer's final clamp.
-            lit_rgb = clamp(
-                tex_rgb * m.tint.rgb * vc * (1.0 + 4.0 * trans_a),
-                vec3<f32>(0.0),
-                vec3<f32>(1.0),
-            );
-        }
-    } else {
-        // An M2: the body tint multiplies the light terms as MOCV does above. A WMO surface has
-        // no tint slot, so the WMO branch leaves it out.
-        let primary = clamp(
-            inst_tint * (lit_with_shadow + point_diffuse) + sidn_e + highlight,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        lit_rgb = albedo * primary;
-    }
+            // The constant M2Color rides the vertex colour, which Bevy folded into `base`.
+            let unlit_c = in.color.rgb * anim_tint;
+            let unlit_tex = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0));
 #else
-    // A WMO batch without MOCV lands here too; its tint slot is the identity slot 0.
-    let primary = clamp(
-        inst_tint * (lit_with_shadow + point_diffuse) + sidn_e + highlight,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    lit_rgb = albedo * primary;
+            let unlit_c = anim_tint;
+            let unlit_tex = base.rgb;
 #endif
-    // MODERN (lighting): the linear law replaces the sum above on the world view's lit lanes,
-    // indoors and out. The Light.dbc colours stay the source, calibrated so the two ends match the old
-    // recipe before the gains: a face turned from the sun gets the ambient, a sun-facing one the
-    // ambient plus the direct as the old sum had it, now unclamped. Between, the light falls off
-    // as real light does, and the sun adds a GGX highlight; the sky follows the bumped normal.
-    if (modern_lane) {
+            emit_g = unlit_tex * (unlit_c * inst_tint + highlight);
+        }
+        rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(emit_g));
+    } else {
         // The surface colour and the light's filter: an M2's body tint. A WMO's MOCV (divided
         // back out of Bevy's fold) is the artists' baked light on every group and is not used.
         var albedo_g = albedo;
         var filter_g = inst_tint;
+        // The SIDN night glow (WMO glass): the emissive × the night fraction, weighted on an
+        // interior group's TRANS batch by its MOCV alpha and absent on its INT batch.
+        var sidn_w = 1.0;
 #ifdef VERTEX_COLORS
         if (is_wmo) {
             albedo_g = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0)) * m.tint.rgb;
             filter_g = vec3<f32>(1.0);
+            if (is_interior && m.tint.w > 1.5) {
+                sidn_w = in.color.a;
+            }
         }
 #endif
-        // How indoors this fragment is: 1 for an interior-mode material (an interior WMO group,
-        // an indoor prop or unit); for an exterior-mode entity whose anchor stands indoors (the
-        // classifier's MATTE bit 14), the crossfade weight it ramps over ~half a second as the
-        // anchor crosses a portal (tag bits 15..=18). Read only in exterior material mode: in
-        // interior mode those bits are the probe slot.
+        if (is_interior && is_wmo && m.tint.w > 0.5 && m.tint.w < 1.5) {
+            sidn_w = 0.0;
+        }
+        let sidn_e = m.sidn.rgb * (wow_light.grade.x * sidn_w);
+        // How indoors this fragment is: 1 for an authored indoor surface (an interior WMO group,
+        // an interior MODD prop); for an entity the classifier's verdict, tag bit 14 with the
+        // crossfade weight it ramps over ~half a second as the anchor crosses a portal (bits
+        // 15..=18). Only the sky's share reads it (`INDOOR_SKY_VIS`, until GI, LEFTOVERS row 9).
         var indoor_w = select(0.0, 1.0, is_interior);
         if (!is_interior && (fade_tag & 0x4000u) != 0u) {
             indoor_w = f32((fade_tag >> 15u) & 0xfu) / 15.0;
         }
-        // The direct share is scaled by the doodad/entity bands (MCSH shade 0.5) as they scaled
-        // the lobe; the SIDN night glow and the hover highlight ride as the extra light.
-        let band = select(1.0, intensity, use_doodad_shade);
         var e: light_hook::Exterior;
         e.albedo_g = albedo_g;
         e.filter_g = filter_g;
@@ -1504,38 +893,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.night_vis = player_moon;
         e.moon_vis = player_moon_lit;
         e.extra_g = sidn_e + highlight;
-        // Every light per fragment on WMO surfaces and indoor entities; the vertex's pick on
-        // outdoor ones.
-        if (is_wmo || indoor_w > 0.0) {
-            e.points_l = scene_points(light_hook::exterior_surface(e), in.world_position.xyz);
-        } else {
-            e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel,
-                in.world_position.xyz);
-        }
+        e.points_l = scene_points(light_hook::exterior_surface(e), in.world_position.xyz);
         let moon = wow_light.monkey.moon;
         let lin = light_hook::exterior_light(
-            e, L, wow_light.light_ambient.rgb, wow_light.light_diffuse.rgb * band,
+            e, L, wow_light.light_ambient.rgb, wow_light.light_diffuse.rgb,
             wow_light.monkey.modern, moon.xyz,
             moonlight_hook::MOON_TINT * max(moon.w, 0.0),
         );
-        lit_rgb = light_hook::linear_to_srgb_ext(lin);
+        rgb = light_hook::linear_to_srgb_ext(lin);
     }
-    // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
-    // M2Color riding the vertex colour), no scene light, plus the hover highlight.
-    var emit_g = albedo * inst_tint;
-    if (!is_wmo) {
-#ifdef VERTEX_COLORS
-        // The constant M2Color rides the vertex colour, which Bevy folded into `base`.
-        let unlit_c = in.color.rgb * anim_tint;
-        let unlit_tex = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0));
-#else
-        let unlit_c = anim_tint;
-        let unlit_tex = base.rgb;
-#endif
-        emit_g = unlit_tex * (unlit_c * inst_tint + highlight);
-    }
-    let unlit_rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(emit_g));
-    var rgb = select(lit_rgb, unlit_rgb, is_emissive);
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the
     // animated M2Color nor the body tint reaches it. Its alpha still does, through the lerp below.
@@ -1545,9 +911,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         rgb = base.rgb;
     }
 
-    // MONKEY (wet): rain on sky-exposed WMO/M2 surfaces (wet_hook.wgsl); interior, glue booth, unlit,
+    // MONKEY (wet): rain on sky-exposed WMO/M2 surfaces (wet_hook.wgsl); interior, unlit,
     // Mod/Mod2x, additive and dry = untouched.
-    let wet_dry = is_interior || interior_fogged || is_rig || is_emissive || is_mod || is_mod2x
+    let wet_dry = is_interior || interior_fogged || is_emissive || is_mod || is_mod2x
         || (u32(m.clutter_fade.z) & 4u) != 0u;
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
     var wet_open = 1.0;

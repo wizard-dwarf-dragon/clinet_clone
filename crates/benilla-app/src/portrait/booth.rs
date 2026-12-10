@@ -91,8 +91,6 @@ impl BoothInstance {
         self.feathering().then(|| FadeMaterials {
             cutout: steady.clone(),
             blend,
-            // A booth is never interior-classified: its light is the scene's own rig.
-            bake_blend: None,
             zfill: twins.zfill.clone(),
         })
     }
@@ -283,7 +281,6 @@ pub(super) fn spawn_booth_effects(
                     // The host carries the bake's instance alpha; an opaque bake reads 1.0.
                     alpha: Some(host),
                     // The booth's own light buffer is bound below, never a world light node.
-                    light_node: None,
                 },
                 benilla_world::particles::EmitClock::Pinned, // an item's effects loop forever
             ) else {
@@ -354,7 +351,6 @@ pub(super) fn spawn_booth_own_emitters(
                 owner: Some(owner),
                 anchor: Some(root),
                 // The booth's own light buffer is bound below, never a world light node.
-                light_node: None,
                 // The bake root is torn down and rebuilt as a whole.
                 on_owner_loss: benilla_world::particles::OwnerLoss::Free,
                 // A booth bake has no appear or despawn ramp and no self-avatar feather.
@@ -1600,10 +1596,6 @@ mod instance_tests {
         assert_eq!(fm.cutout, steady, "the steady material it settles back to");
         assert_eq!(fm.blend, blend);
         assert_eq!(fm.zfill, Some(zfill));
-        assert!(
-            fm.bake_blend.is_none(),
-            "a booth is never interior-classified"
-        );
     }
 
     /// An attached model's emitters compose onto the instance alpha (`0x714260`, into

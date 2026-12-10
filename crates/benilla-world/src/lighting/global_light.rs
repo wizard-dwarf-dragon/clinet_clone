@@ -14,8 +14,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 // MONKEY (flame flicker): the wobble's component + evaluator, folded into the packed colour below.
 use super::flicker::{FlameFlicker, FlickerMod};
-use super::prop_probes::MAX_PROP_PROBES;
-use super::{sh, WowLighting};
+use super::WowLighting;
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
@@ -23,17 +22,17 @@ use crate::view::WorldCamera;
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
 /// `static_gx`) mirrors this row order as a prefix; keep them in sync.
-///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w=clamp on) · 2 light_sun (w=dir/SH enable) ·
+///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w=clamp on) · 2 light_sun (w=dir enable) ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) · 5 fog_params (x=start y=end
 ///      w=farclip; MONKEY (moon shadows) `.z` = the SIGNED directional-shadow weight — `+sun_w`
 ///      by day, `−(moon weight × moonShadowStrength)` at night, 0 when neither body casts. The
 ///      two are mutually exclusive by [`moon_shadow_weight`], so one float carries both; see
 ///      [`pack_shadow_lane`]) ·
-///   6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} · 12 sh_c16 (.w = the world-shadow flag) ·
+///   6-12 reserved (the retired 1.12 SH sun lobe; M compacts the layout) ·
 ///   13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean {shallow,deep} (w=alpha) ·
 ///   17 grade — `.x` = the SIDN night fraction (`WowLighting::sidn_night`: 1 overnight, 0 all day;
-///      `wow_model.wgsl` scales every WMO SIDN material's authored emissive by it); `.yzw` = the
-///      sun's isotropic SH DC term at intensity 1 (the exterior M2 lane scales it per instance) ·
+///      `wow_model.wgsl` scales every WMO SIDN material's authored emissive by it); `.yzw`
+///      reserved ·
 ///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end) — the INTERIOR fog triple (the 4 s
 ///      camera-in-WMO MFOG crossfade; == the scene fog outdoors). Read only by `wow_model.wgsl`'s
 ///      interior lanes (round-6 Q-I consumer map); terrain mirrors the rows for layout only ·
@@ -45,7 +44,7 @@ use crate::view::WorldCamera;
 ///      (the authored MOLT end × `interiorAttenScale`, else its range); the colour row's `.w` is
 ///      its shadow slot + 1 (0 = no cube), the link `point_visibility` follows.
 ///
-/// The GPU buffer is larger: the interior-prop probes and the skin-palette regions follow this
+/// The GPU buffer is larger: the rain-shelter grid and the skin-palette regions follow this
 /// prefix. They stay out of this struct because the extract clones it by value every frame, and
 /// ~900 KB overflowed a render thread's stack.
 #[repr(C)]
@@ -62,12 +61,8 @@ struct LightStd430 {
 /// Header row count of the layout above (rows 0..=20), which every light blob sizes against.
 pub const LIGHT_HEADER_ROWS: usize = 21;
 
-/// Packs the model-lighting core from `(ambient, diffuse, sun_dir)` and leaves every other lane
-/// alone: rows 0-2, the SH block (6-11 and 12 `.xyz`, ambient in the DC `.w` lanes) and the sun's
-/// SH DC on 17 `.yzw`, the exterior M2 lane's light. The sun's bands are `Model2.bls`'s
-/// `E(n) = D·(3 + 16μ + 15μ²)/34`, μ = n·u toward the light, the interior lane's
-/// [`sh::prop_probe_coeffs`] fold: all linear in `D`, so a consumer scales each by the intensity
-/// (packed at 1). Producers call this and never copy the layout.
+/// Packs the scene light core, rows 0-2 (ambient, sun diffuse, sun direction), and leaves every
+/// other lane alone. Producers call this and never copy the layout.
 pub fn pack_model_core_rows(
     rows: &mut [[f32; 4]; LIGHT_HEADER_ROWS],
     ambient: [f32; 3],
@@ -76,25 +71,7 @@ pub fn pack_model_core_rows(
 ) {
     rows[0] = [ambient[0], ambient[1], ambient[2], 1.0]; // 0 light_ambient (w=Mod2x 1.0)
     rows[1] = [diffuse[0], diffuse[1], diffuse[2], 1.0]; // 1 light_diffuse (w=clamp on)
-    rows[2] = [sun_dir.x, sun_dir.y, sun_dir.z, 1.0]; // 2 light_sun (w=dir/SH enable 1.0)
-    let sun = sh::prop_probe_coeffs([0.0; 3], &[(-sun_dir, diffuse)]);
-    // The sun folds at intensity 1 without ambient: ambient takes the DC lanes unscaled, and the
-    // fold's own DC moves to row 17 `.yzw`, where the shader scales it by the intensity.
-    for (i, row) in sun.iter().enumerate().take(6) {
-        rows[6 + i] = row.to_array(); // 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b}
-    }
-    rows[6][3] = ambient[0]; // the DC lanes carry ambient alone
-    rows[7][3] = ambient[1];
-    rows[8][3] = ambient[2];
-    rows[12][0] = sun[6].x; // 12 sh_c16 xyz — .w is the shared world-shadow/bake-floor lane, written
-                            // by `build_light_data` alone (the portrait booth leaves it 0, so a
-                            // studio portrait takes neither — the frozen look is deliberate)
-    rows[12][1] = sun[6].y;
-    rows[12][2] = sun[6].z;
-    // 17 `.yzw`: the sun's SH DC at intensity 1; `.x` (SIDN) is the scene's.
-    rows[17][1] = sun[0].w;
-    rows[17][2] = sun[1].w;
-    rows[17][3] = sun[2].w;
+    rows[2] = [sun_dir.x, sun_dir.y, sun_dir.z, 1.0]; // 2 light_sun (w=dir enable 1.0)
 }
 
 /// The reference commits a point light's diffuse raw, `colour × intensity × modelFade` (composed
@@ -115,32 +92,19 @@ pub fn commit_raw(rgb: [f32; 3]) -> [f32; 3] {
 /// many of those slots may actually hold a light is [`MAX_LIVE_POINT_LIGHTS`], which is one less.
 pub(super) const MAX_POINT_LIGHTS: usize = 256;
 
-/// MONKEY (ext light k8): how many of [`MAX_POINT_LIGHTS`] slots may hold a LIVE entry — **255**,
-/// one short of the buffer.
+/// How many of [`MAX_POINT_LIGHTS`] slots may hold a LIVE entry: 255, one short of the buffer.
 ///
-/// The three shaders publish each draw unit's chosen exterior lights from the vertex stage to the
-/// fragment stage as a packed index list (`ext_sel`). Widening that list from three lights to eight
-/// — the fix for the Darkmoon Faire "scars", where adjacent draw units kept different threes out of
-/// 15+ synthesised torch lights and the disagreement drew a straight edge across the grass — cost
-/// bits: eight ranks in two u32s is **8 bits each**, so an index runs 0..=254 and **255 is the
-/// `EXT_SEL_EMPTY` sentinel** for "this rank is unfilled". A 256th live light would pack as 255 and
-/// every shader would read it as "stop here", silently truncating that unit's whole list.
-///
-/// So the pack truncates one entry earlier. The lights are sorted nearest-camera-first before the
-/// truncation, so the one this drops is the farthest of a 256-strong set — sub-pixel and usually
-/// fogged at that density. The BUFFER keeps all 256 slots, so nothing about the layout, the 8784 B
-/// blob or the room-claim table changes.
+/// The one-short cap is inherited from the per-draw-unit light pick that packed 8-bit indices with
+/// 255 as its end-of-list sentinel; every shader now loops the whole table per pixel, so nothing
+/// reads a sentinel any more. Kept at 255 so the admitted set (and the fade band below) is
+/// unchanged until the GPU light binning replaces this cap (CLAUDE.md LEFTOVERS). The lights are
+/// sorted nearest-camera-first, so the one held out is the farthest of a 256-strong set.
 pub(super) const MAX_LIVE_POINT_LIGHTS: usize = MAX_POINT_LIGHTS - 1;
-
-/// The selection byte spends index 255 on `EXT_SEL_EMPTY`, so no live light may land there. At
-/// compile time, where a test could only say it after the build that broke it.
-const _: () = assert!(MAX_LIVE_POINT_LIGHTS <= 255, "EXT_SEL_EMPTY is index 255");
 
 /// GFX (light fade): how many of the last admitted ranks dim out as the table fills.
 ///
-/// [`MAX_LIVE_POINT_LIGHTS`] is a HARD ceiling — the per-unit selection packs 8-bit indices and
-/// 255 is its "no more" sentinel — so in a city with more fixtures than that, some must be left
-/// out, and which ones changes as the camera moves. Measured in the Great Forge: **305 candidates
+/// [`MAX_LIVE_POINT_LIGHTS`] is a HARD ceiling, so in a city with more fixtures than that, some
+/// must be left out, and which ones changes as the camera moves. Measured in the Great Forge: **305 candidates
 /// against the cap of 255**. Without this the 50 that do not fit blink on and off as you walk,
 /// which is what it looks like: lighting "rendering in".
 ///
@@ -529,7 +493,6 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<EmissiveTier>()
         // MONKEY (spellLightGain): and the one on spell-effect lights, which overrides it.
         .init_resource::<SpellLightGain>()
-        .init_resource::<super::prop_probes::PropProbeExtract>()
         // MONKEY (p0 MonkeyFrame): the per-frame programme parameters any system may write.
         .init_resource::<super::MonkeyFrame>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
@@ -537,7 +500,6 @@ pub(super) fn register(app: &mut App) {
         // MODERN (lighting): the off-world buffers that take the world's surface and law rows.
         .init_resource::<super::SceneLawMirrors>()
         .add_plugins(ExtractResourcePlugin::<super::SceneLawMirrors>::default())
-        .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
@@ -556,19 +518,12 @@ pub(super) fn register(app: &mut App) {
                 .in_set(LightPack)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(super::update_time_lighting),
-        )
-        // After the spawners (PostUpdate): publish the probe table for extraction on change.
-        .add_systems(PostUpdate, super::prop_probes::publish_prop_probes);
+        );
     // A headless build (no GPU, `backends: None`), as the schedule tests use, has no render app.
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,
-            (
-                upload_light,
-                upload_scene_law_mirrors,
-                super::prop_probes::upload_prop_probes,
-            )
-                .in_set(RenderSystems::PrepareResources),
+            (upload_light, upload_scene_law_mirrors).in_set(RenderSystems::PrepareResources),
         );
     }
 }
@@ -585,19 +540,18 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
 }
 
 /// The shared light buffer's full size: the per-frame blob ([`LIGHT_HEADER_ROWS`] rows and the
-/// point table), the interior-prop probe region and the skin-palette regions. Every buffer bound
+/// point table), the rain-shelter region and the skin-palette regions. Every buffer bound
 /// as `wow_light` must be this big: wgpu validates the bound size against `wow_model.wgsl`'s
 /// whole layout at each draw.
 pub fn light_blob_bytes() -> u64 {
     per_frame_blob_bytes()
         // MONKEY (rainshelter): the rain-occlusion grid region (`weather::shelter`).
         + crate::weather::shelter::REGION_BYTES
-        + (7 * MAX_PROP_PROBES * 16) as u64
         + crate::rig_palette::palette_regions_bytes()
 }
 
 /// The per-frame prefix's size, which is also the rain-shelter region's offset (MONKEY
-/// (rainshelter); the probe region follows that).
+/// (rainshelter); the skin-palette regions follow that).
 pub(crate) fn per_frame_blob_bytes() -> u64 {
     std::mem::size_of::<LightStd430>() as u64
 }
@@ -1294,7 +1248,6 @@ mod tests {
         let rows = &packed[SCENE_LAW_ROWS];
         assert_eq!(rows[0][0], 1.5, "row 17 surf.x = the normal-map strength");
         assert_eq!(rows[3][0], 1.25, "row 20 modern.x = the sun gain");
-        assert_eq!(rows[3][2], 1.0, "row 20 modern.z marks the linear law");
     }
 
     // MONKEY (review fixes): a reference cannot override resolved terrain or an outdoor WMO
@@ -1388,91 +1341,6 @@ mod tests {
         state.request(0.0, 1.0, 0.0, true, 2.0);
         assert_eq!(state.weight, 0.0);
         assert_shadow_transition(&mut state, ShadowBody::Moon, 0.35);
-    }
-
-    /// GOLDEN — the **live exterior M2 response** (0803): `wow_model.wgsl`'s doodad/entity lane must
-    /// reproduce `E = A + I·D·(4/17)(0.375 + 2μ + 1.875μ²)` off the rows [`pack_model_core_rows`]
-    /// writes, with `A` NOT scaling by the per-instance intensity and every sun band scaling by it
-    /// exactly once (never I²).
-    ///
-    /// This exists because the capture harness cannot check it. `visual.sh`-style captures are
-    /// bit-deterministic on static scenes (water-noon: MAE 0.000) but NOT on the entity/GameObject
-    /// scenarios this lane owns — measured run-to-run at MAE 5.1 (chest-shade-rear) and 8.8
-    /// (creature-sun-rear), a noise floor far above the ~0.24 signal the response change produces
-    /// (0799 §2). So the lane's correctness is pinned HERE, deterministically, and the captures are
-    /// only good for "it compiles and it moves pixels".
-    ///
-    /// `eval_sh_lane` mirrors the WGSL lane-for-lane on purpose — read the two side by side; a
-    /// channel or row swap in the shader is caught by eye against this, not by this test.
-    #[test]
-    fn the_sh_response_lane_matches_the_closed_form_at_every_intensity() {
-        // A committed Stormwind pair at minute ≈1185, from the reference's uploaded constants.
-        let ambient = [102.0 / 255.0, 97.0 / 255.0, 123.0 / 255.0];
-        let diffuse = [255.0 / 255.0, 112.0 / 255.0, 0.0];
-        let sun_dir = Vec3::new(0.31, -0.82, 0.48).normalize(); // travel dir; to-light = −this
-        let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, diffuse, sun_dir);
-
-        /// The SH branch of `wow_model.wgsl`'s exterior lane, verbatim.
-        fn eval_sh_lane(rows: &[[f32; 4]; LIGHT_HEADER_ROWS], n: Vec3, intensity: f32) -> [f32; 3] {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            let x2y2 = n.x * n.x - n.y * n.y;
-            let dot3 = |r: [f32; 4]| r[0] * n.x + r[1] * n.y + r[2] * n.z;
-            let dot4 =
-                |r: [f32; 4]| r[0] * quad[0] + r[1] * quad[1] + r[2] * quad[2] + r[3] * quad[3];
-            [0usize, 1, 2].map(|ch| {
-                // sh_c10_{r,g,b} = rows[6+ch] (.w = ambient) · sh_c13_{r,g,b} = rows[9+ch]
-                // sh_c16.xyz = rows[12][ch] · grade.yzw = rows[17][1+ch] (the sun's DC, at I=1)
-                rows[6 + ch][3]
-                    + rows[17][1 + ch] * intensity
-                    + intensity * (dot3(rows[6 + ch]) + dot4(rows[9 + ch]) + rows[12][ch] * x2y2)
-            })
-        }
-
-        let u = -sun_dir; // toward-light unit
-        let f = |mu: f32| (4.0 / 17.0) * (0.375 + 2.0 * mu + 1.875 * mu * mu);
-        // A side-on normal (μ = 0) and a mid-back one (μ ≈ −0.53, the lobe's negative dip).
-        let side = u.cross(Vec3::Y).normalize();
-        let mid_back = (u * -0.5333 + side * (1.0f32 - 0.5333 * 0.5333).sqrt()).normalize();
-        for (label, n) in [
-            ("facing", u),
-            ("away", -u),
-            ("side-on", side),
-            ("mid-back", mid_back),
-        ] {
-            for intensity in [0.5f32, 1.0, 2.5] {
-                let mu = n.dot(u);
-                let got = eval_sh_lane(&rows, n, intensity);
-                for ch in 0..3 {
-                    let want = ambient[ch] + intensity * diffuse[ch] * f(mu);
-                    assert!(
-                        (got[ch] - want).abs() < 1e-5,
-                        "{label} I={intensity} ch{ch}: got {} want {want}",
-                        got[ch]
-                    );
-                }
-            }
-        }
-        // At μ = 1 the lobe equals the FFP peak `A + D`, by the 16/17 accumulate scale.
-        let peak = eval_sh_lane(&rows, u, 1.0);
-        for ch in 0..3 {
-            let ffp_peak = ambient[ch] + diffuse[ch]; // ambient + D·max(N·L,0) at N·L = 1
-            assert!(
-                (peak[ch] - ffp_peak).abs() < 1e-5,
-                "peak ch{ch}: SH {} vs FFP {}",
-                peak[ch],
-                ffp_peak
-            );
-        }
-        // The mid-back dip goes below ambient, the reference's SH ringing; clamping per term
-        // instead of the sum would erase it.
-        let dip = eval_sh_lane(&rows, mid_back, 1.0);
-        assert!(
-            dip[0] < ambient[0],
-            "mid-back should dip below ambient: {} vs {}",
-            dip[0],
-            ambient[0]
-        );
     }
 
     /// A held torch, authored `(0.467, 0.290, 0.133) × 3.0`, commits its raw product through the
@@ -1847,84 +1715,6 @@ mod tests {
         // Club_1H_Torch (3.0, committed 1.4 red) as a bonfire.
         assert_eq!(m2_light_reach(1.0), 12.0);
         assert_eq!(m2_light_reach(16.0), 24.0, "the ladder has no upper hole");
-    }
-
-    /// GOLDEN — the PACKER's SH block: evaluating the rows this packer writes (DC lane +
-    /// grade.yzw × I + I × (linear + quad + x²−y²)) must reproduce the disassembled `Model2.bls`
-    /// closed form `clamp01(ambient + D·I·(3 + 16μ + 15μ²)/34)` at every intensity rung (2.5 lit /
-    /// 1.0 mid-band / 0.5 MCSH-shadowed). Pins the "every sun band scales by I, never I²" law and
-    /// the row homes (ambient in the DC lanes, the sun's DC redistribution on grade.yzw).
-    ///
-    /// NB (0747): no shader currently READS rows 6-12.xyz / 17.yzw — the live exterior lane in
-    /// `wow_model.wgsl` implements the same closed form inline (sun side only, `max(0, f(μ))`;
-    /// the full block's back-side wrap stays out per the anti-sun ruling). This golden pins the
-    /// packed block itself; the flagged cleanup is either wiring a lane to the rows or retiring
-    /// the dead fold together with this test.
-    #[test]
-    fn exterior_lane_reproduces_the_closed_form_at_every_intensity_rung() {
-        let ambient = [0.30, 0.32, 0.38];
-        let diffuse = [0.85, 0.70, 0.45];
-        let sun_dir = Vec3::new(0.3, -0.8, 0.52).normalize(); // travel dir; to-light = −sun_dir
-        let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, diffuse, sun_dir);
-        // The shader's exterior eval over the packed rows, per channel, at intensity `i`.
-        let eval = |n: Vec3, i: f32| -> [f32; 3] {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            [0usize, 1, 2].map(|ch| {
-                let c10 = rows[6 + ch];
-                let c13 = rows[9 + ch];
-                let lin = c10[0] * n.x + c10[1] * n.y + c10[2] * n.z;
-                let q: f32 = (0..4).map(|k| c13[k] * quad[k]).sum::<f32>()
-                    + rows[12][ch] * (n.x * n.x - n.y * n.y);
-                (c10[3] + rows[17][1 + ch] * i + i * (lin + q)).clamp(0.0, 1.0)
-            })
-        };
-        let u = -sun_dir; // toward-light
-        let side = u.cross(Vec3::Y).normalize();
-        for i in [2.5f32, 1.0, 0.5] {
-            for (n, mu, who) in [
-                (u, 1.0f32, "facing"),
-                (-u, -1.0, "away"),
-                (side, 0.0, "side"),
-            ] {
-                let b = (3.0 + 16.0 * mu + 15.0 * mu * mu) / 34.0;
-                let got = eval(n, i);
-                for ch in 0..3 {
-                    let want = (ambient[ch] + diffuse[ch] * i * b).clamp(0.0, 1.0);
-                    assert!(
-                        (got[ch] - want).abs() < 1e-5,
-                        "I={i} {who}: ch{ch} got {} want {want}",
-                        got[ch]
-                    );
-                }
-            }
-        }
-        // Over the back hemisphere the sun term never dips below the closed form's minimum,
-        // −0.0373·C·I at μ ≈ −0.53.
-        let zero_amb = {
-            let mut r = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-            pack_model_core_rows(&mut r, [0.0; 3], diffuse, sun_dir);
-            r
-        };
-        let eval0 = |n: Vec3, i: f32| -> f32 {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            let c10 = zero_amb[6];
-            let c13 = zero_amb[9];
-            let lin = c10[0] * n.x + c10[1] * n.y + c10[2] * n.z;
-            let q: f32 = (0..4).map(|k| c13[k] * quad[k]).sum::<f32>()
-                + zero_amb[12][0] * (n.x * n.x - n.y * n.y);
-            zero_amb[6][3] + zero_amb[17][1] * i + i * (lin + q)
-        };
-        for k in 0..=20 {
-            let mu = -1.0 + k as f32 / 20.0;
-            let n = (u * mu + side * (1.0 - mu * mu).sqrt()).normalize();
-            let floor = -0.0374 * diffuse[0] * 2.5;
-            assert!(
-                eval0(n, 2.5) >= floor,
-                "μ={mu}: ringing {} below the closed-form floor {floor}",
-                eval0(n, 2.5)
-            );
-        }
     }
 
     /// MONKEY (ext light k8): the LIVE cap is one short of the SLOT cap, and the blob did not grow.

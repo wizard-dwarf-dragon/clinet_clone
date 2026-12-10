@@ -37,13 +37,7 @@ struct WowLight {
     light_spec: vec4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    sh_c16: vec4<f32>,
+    _reserved_6_12: array<vec4<f32>, 7>, // rows 6-12: reserved (the retired SH sun lobe)
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
     wmo_fog_color: vec4<f32>,
@@ -59,8 +53,7 @@ struct WowLight {
     shelter_hdr: vec4<f32>,
     shelter_cfg: vec4<f32>,
     shelter: array<u32, 16384>,
-    // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
-    prop_probes: array<vec4<f32>, 57344>,
+    // The buffer's later regions (rig tables, palettes) are not mirrored here.
 }
 @group(2) @binding(0) var<storage, read> wow_light: WowLight;
 // Per-cell state (static_gx/render.rs `cell_layout`).
@@ -74,7 +67,7 @@ struct GxCell {
 @group(1) @binding(0) var<uniform> cell: GxCell;
 // The per-item records, indexed by the vertex word's low 16 bits: x the texture-array layer, y
 // the WMO batch order (0 on cells), z the MOMT SIDN colour r|g<<8|b<<16 in gamma bytes, w flags:
-// bit 0 exile kill, bits 1..=13 the interior-prop probe slot, bit 14 interior fog (`[0xca7f00]`).
+// bit 0 exile kill, bits 1..=13 unused, bit 14 interior fog (`[0xca7f00]`).
 @group(1) @binding(1) var<storage, read> recs: array<vec4<u32>>;
 @group(1) @binding(2) var tex_array: texture_2d_array<f32>;
 // Repeat and clamp model-albedo samplers: trilinear, aniso 8, the same as the entity path's.

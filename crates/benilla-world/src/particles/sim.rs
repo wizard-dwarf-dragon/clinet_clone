@@ -7,9 +7,7 @@ use bevy::prelude::*;
 
 use crate::view::WorldCamera;
 
-use super::buffer::{
-    EffectDrawSpec, EffectFog, EffectLightOverride, EffectLighting, EffectQuads, EffectVertex,
-};
+use super::buffer::{EffectDrawSpec, EffectFog, EffectLightOverride, EffectLighting, EffectQuads};
 use super::quads::{expand_quads, CamBasis, DrawFrame};
 use super::{
     accumulate_emission, emit_local, next_u32, rand01, rand_s11, ChildDraw, ChildEmitter,
@@ -405,7 +403,6 @@ pub(super) fn simulate_particles(
             Option<Ref<EmitterFade>>,
             Option<&RenderLayers>,
             Option<&EffectLightOverride>,
-            Option<&crate::interior::EmitterLitBy>,
         ),
         Without<WorldCamera>,
     >,
@@ -456,16 +453,8 @@ pub(super) fn simulate_particles(
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
     let emit_dump = dumps.emit.due(time.elapsed_secs());
 
-    for (
-        entity,
-        mut emitter,
-        mut entity_tf,
-        mut entity_global,
-        fade,
-        layers,
-        light_override,
-        lit_by,
-    ) in &mut emitters
+    for (entity, mut emitter, mut entity_tf, mut entity_global, fade, layers, light_override) in
+        &mut emitters
     {
         // The camera the quads face, the LOD measures from and the draw targets: a booth-layered
         // emitter's booth camera, else the world camera.
@@ -599,7 +588,6 @@ pub(super) fn simulate_particles(
             water_bound,
             texture,
             recursion: _,
-            light_node: _,
             children,
             geometry: _,
             model_instances,
@@ -1038,9 +1026,7 @@ pub(super) fn simulate_particles(
                 },
             );
         }
-        // The model's committed light, shared by its child draws: one light node per model.
-        let committed = owner_mul.committed_light(lit_by);
-        let lighting = fold_committed_light(&mut quads.verts[start as usize..], def.lit, committed);
+        let lighting = EffectLighting::of(def.lit);
         quads.commit_quads(
             start,
             EffectDrawSpec {
@@ -1075,11 +1061,7 @@ pub(super) fn simulate_particles(
                 &cam,
                 &mut quads.verts,
             );
-            let child_lighting = fold_committed_light(
-                &mut quads.verts[cstart as usize..],
-                child.def.lit,
-                committed,
-            );
+            let child_lighting = EffectLighting::of(child.def.lit);
             quads.commit_quads(
                 cstart,
                 EffectDrawSpec {
@@ -1105,13 +1087,11 @@ pub(super) fn simulate_particles(
     }
 }
 
-/// The two per-model multipliers a cloud takes from its owner: render alpha and committed light.
+/// The per-model multiplier a cloud takes from its owner: its render alpha.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct OwnerMultipliers<'w, 's> {
     /// The per-model render alpha, composed along the attached-model chain.
     alphas: crate::model_fade::ModelAlphas<'w, 's>,
-    /// A lit emitter's room light node inside a WMO, never the sun (`0x6a7300`); absent outdoors.
-    lights: Query<'w, 's, &'static crate::interior::ParticleLight>,
 }
 
 impl OwnerMultipliers<'_, '_> {
@@ -1119,42 +1099,13 @@ impl OwnerMultipliers<'_, '_> {
     fn alpha(&self, instance: Entity) -> f32 {
         self.alphas.get(instance)
     }
-
-    /// The committed light of the node this emitter registered under, if it has one.
-    fn committed_light(&self, lit_by: Option<&crate::interior::EmitterLitBy>) -> Option<[f32; 3]> {
-        self.lights.get(lit_by?.0).ok().map(|l| l.0)
-    }
-}
-
-/// Fold a lit emitter's committed light into the RGB it just pushed and return its lighting: one
-/// RGB per draw, multiplied in the shader's own gamma space. Without one the shader lights it.
-fn fold_committed_light(
-    verts: &mut [EffectVertex],
-    lit: bool,
-    committed: Option<[f32; 3]>,
-) -> EffectLighting {
-    match (lit, committed) {
-        (false, _) => EffectLighting::None,
-        (true, None) => EffectLighting::Scene,
-        (true, Some(mul)) => {
-            for v in verts {
-                for (c, m) in v.color.iter_mut().zip(mul) {
-                    // Clamp the product, not the light, which the reference leaves unclamped
-                    // (`0x71c2f0`, `0x4549a0`): GL clamps the lit vertex colour.
-                    *c = (*c * m).clamp(0.0, 1.0);
-                }
-            }
-            EffectLighting::Committed
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        birth_age, booth_frozen, fold_committed_light, follow_fraction, inherit_trigger,
-        integrate_particle, is_above, scene_frozen, ChildEmitter, EffectLighting, EffectVertex,
-        Particle, StepEnv, Vec3,
+        birth_age, booth_frozen, follow_fraction, inherit_trigger, integrate_particle, is_above,
+        scene_frozen, ChildEmitter, Particle, StepEnv, Vec3,
     };
     use bevy::prelude::{Quat, Transform};
 
@@ -1189,45 +1140,6 @@ mod tests {
         for _ in 0..256 {
             let age = birth_age(false, 5.0, &mut rng);
             assert!((0.0..0.1).contains(&age), "age {age} outside [0, 0.1)");
-        }
-    }
-
-    fn one_quad() -> Vec<EffectVertex> {
-        vec![
-            EffectVertex {
-                pos: [0.0; 3],
-                uv: [0.0; 2],
-                color: [0.8, 0.4, 0.2, 0.5],
-            };
-            4
-        ]
-    }
-
-    /// Alpha is never lit: it is the blend weight, and the additive `rgb·α` would square the light.
-    #[test]
-    fn a_committed_light_folds_into_the_rgb_and_leaves_the_blend_weight_alone() {
-        let mut verts = one_quad();
-        assert_eq!(
-            fold_committed_light(&mut verts, false, Some([0.5, 0.5, 0.5])),
-            EffectLighting::None,
-            "an UNLIT emitter takes no light at all, committed or not"
-        );
-        assert_eq!(verts[0].color, [0.8, 0.4, 0.2, 0.5]);
-
-        assert_eq!(
-            fold_committed_light(&mut verts, true, None),
-            EffectLighting::Scene,
-            "lit with no node of its own is the exterior lane — the shader's, per view"
-        );
-        assert_eq!(verts[0].color, [0.8, 0.4, 0.2, 0.5], "and it folds nothing");
-
-        assert_eq!(
-            fold_committed_light(&mut verts, true, Some([0.5, 0.25, 0.0])),
-            EffectLighting::Committed,
-            "lit under a light node folds that node's constant in"
-        );
-        for v in &verts {
-            assert_eq!(v.color, [0.4, 0.1, 0.0, 0.5]);
         }
     }
 

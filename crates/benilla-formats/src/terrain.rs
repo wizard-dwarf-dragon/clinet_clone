@@ -72,24 +72,6 @@ pub struct ChunkMesh {
 }
 
 impl ChunkMesh {
-    /// Whether a raw WoW position is in this chunk's MCSH shadow, by the texel the terrain shader
-    /// samples; `None` off the chunk's footprint, and a chunk with no MCSH is lit.
-    pub fn mcsh_shadowed_at(&self, wow: [f32; 3]) -> Option<bool> {
-        let nw = *self.positions.first()?;
-        let south = (nw[0] - wow[0]) / TILE_SIZE * 16.0;
-        let east = (nw[1] - wow[1]) / TILE_SIZE * 16.0;
-        if !(0.0..=1.0).contains(&south) || !(0.0..=1.0).contains(&east) {
-            return None;
-        }
-        let Some(shadow) = self.shadow.as_ref() else {
-            return Some(false); // inside this chunk, no MCSH: lit
-        };
-        let n = SHADOW_MAP_SIZE as usize;
-        let row = ((south * n as f32) as usize).min(n - 1);
-        let col = ((east * n as f32) as usize).min(n - 1);
-        Some(shadow.get(row * n + col).copied().unwrap_or(0) >= 128)
-    }
-
     /// The `GroundEffectTexture` id under a raw WoW position: the `effectId` of the cell's
     /// `predominantTexture` layer, the grid the clutter scatters by.
     pub fn ground_effect_at(&self, wow: [f32; 3]) -> Option<u32> {
@@ -223,17 +205,6 @@ fn chunk_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<&ChunkMesh> {
         return None;
     }
     chunks.get(row as usize * 16 + col as usize)
-}
-
-/// Whether a raw WoW position is in MCSH shadow, from one tile's chunks; `None` off the tile,
-/// never "lit": a doodad straddling tiles is listed in each, and only its origin's tile answers,
-/// as the reference's global world-to-chunk lookup (`0x69b350`) does. It picks a map doodad's
-/// static shade, 1.0 lit or 0.5 shadowed; the 2.5 lit value belongs to an entity's light node.
-pub fn mcsh_shadowed_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<bool> {
-    match chunk_at(chunks, wow) {
-        Some(c) => c.mcsh_shadowed_at(wow),
-        None => chunks.iter().find_map(|c| c.mcsh_shadowed_at(wow)),
-    }
 }
 
 /// A placed M2 doodad (tree, bush, prop): which model, and where, in raw WoW world coords.
@@ -818,7 +789,7 @@ mod tests {
         );
         assert_eq!(here.chunks.iter().filter(|c| c.impassable).count(), 0);
     }
-    /// Height and MCSH alike, sampled off-border across four Elwynn and Stormwind tiles.
+    /// Height, sampled off-border across four Elwynn and Stormwind tiles.
     #[test]
     fn the_chunk_index_answers_exactly_like_the_walk() {
         let data = crate::wow_data_or_skip!();
@@ -853,12 +824,6 @@ mod tests {
                         terrain_height_at(&tile.chunks, wow),
                         walk_h,
                         "height at {wow:?}"
-                    );
-                    let walk_s = tile.chunks.iter().find_map(|c| c.mcsh_shadowed_at(wow));
-                    assert_eq!(
-                        mcsh_shadowed_at(&tile.chunks, wow),
-                        walk_s,
-                        "shadow at {wow:?}"
                     );
                     hits += usize::from(walk_h.is_some());
                 }

@@ -16,25 +16,20 @@
 //! point; vmangos streams transports map-wide, so the far-clip wall in the particle sim is what
 //! bounds the deck lanterns. M2 point lights are children at the prop-local position.
 //!
-//! An indoor-group prop takes the interior SH-probe lane, folded once through the host's spawn
-//! pose. That stays exact on a mover: the ambient word has no direction, the diffuse lobe rides a
-//! fixed world axis, and a MOLR lobe's gain is a relative distance. No 1.12 transport WMO authors a
-//! MOLT light, so no lobe direction freezes at spawn.
+//! A prop named only by indoor groups takes the authored indoor surface (the indoor sky share and
+//! the room's fog), as a terrain WMO's interior props do; light is the scene's, indoors and out.
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
-use benilla_assets::{DoodadBase, M2Model, WmoModel};
+use benilla_assets::{M2Model, WmoModel};
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use crate::net::NetEntity;
 use benilla_assets::m2_url;
-use benilla_world::lighting::{PropProbeSlot, PropProbes};
-use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
 use benilla_world::terrain_stream::{
-    build_collider_task, fold_interior_probe, hex_word, m2_anim_bound, m2_fade,
-    placement_collider_data, point_light, spawn_model_entities, PendingCollider, PropLobeLight,
-    SpawnedModel,
+    build_collider_task, m2_anim_bound, m2_fade, placement_collider_data, point_light,
+    spawn_model_entities, PendingCollider, SpawnedModel,
 };
 
 use super::{GameObjects, ModelHandle, VisualAttached};
@@ -52,21 +47,8 @@ pub(super) struct WmoProps(Vec<WmoProp>);
 struct WmoProp {
     handle: Handle<M2Model>,
     local: Transform,
-    /// Set for a doodad of an indoor group (MODR ownership, [`DoodadBase::Interior`]); `None` is
-    /// the deck lane, lit as an exterior doodad.
-    interior: Option<InteriorLane>,
-}
-
-/// An interior prop's light inputs, kept WMO-local so the fold composes them through the host's
-/// pose at spawn, frames after the resolve.
-struct InteriorLane {
-    /// `cap96(MODD.colour)`, the ambient word.
-    ambient: [f32; 3],
-    /// `floor112(MODD.colour)`, the diffuse word on the fixed interior axis.
-    diffuse: [f32; 3],
-    /// The owning group's MOLR omnis as (WMO-local position, colour × intensity, attenStart,
-    /// attenEnd); empty on every 1.12 transport.
-    lights: Vec<(Vec3, [f32; 3], f32, f32)>,
+    /// Named only by indoor groups ([`WmoModel::doodad_interior`]); `false` is the deck lane.
+    interior: bool,
 }
 
 /// Resolve the set-0 props of each newly attached WMO-display GameObject. Runs after
@@ -107,29 +89,7 @@ pub(super) fn resolve_wmo_gameobject_props(
             .map(|(di, d)| WmoProp {
                 handle: asset_server.load(m2_url(&d.model)),
                 local: wmo_doodad_local(d.position, d.orientation, d.scale),
-                // The indoor classification and MODD colour words; MOLR refs resolve here to
-                // WMO-local lights, so the spawn needs the WMO asset no further.
-                interior: match wmo.doodad_base.get(di) {
-                    Some(DoodadBase::Interior(b)) => Some(InteriorLane {
-                        ambient: b.ambient,
-                        diffuse: b.diffuse,
-                        lights: b
-                            .light_refs
-                            .iter()
-                            .filter_map(|&li| wmo.lights.get(li as usize))
-                            .filter(|l| l.is_omni())
-                            .map(|l| {
-                                (
-                                    wow_to_bevy(l.position),
-                                    l.color.map(|c| c * l.intensity.max(0.0)),
-                                    l.attenuation_start,
-                                    l.attenuation_end,
-                                )
-                            })
-                            .collect(),
-                    }),
-                    _ => None,
-                },
+                interior: wmo.doodad_interior.get(di).copied().unwrap_or(false),
             })
             .collect();
         if !props.is_empty() {
@@ -155,7 +115,6 @@ pub(super) fn spawn_wmo_gameobject_props(
     mut uv_reg: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
     mut tint_reg: ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
     mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-    mut probes: ResMut<PropProbes>,
     time: Res<Time>,
     mut hosts: Query<(Entity, &GlobalTransform, &mut WmoProps)>,
 ) {
@@ -167,8 +126,7 @@ pub(super) fn spawn_wmo_gameobject_props(
     // Animated props take their phase from their spawn time.
     let now = time.elapsed_secs();
     for (entity, host_gt, mut props) in &mut hosts {
-        // The host's pose this frame, the base of the interior fold and the emitters' first
-        // placement; the fold is rigid-motion invariant and the emitters follow their owner.
+        // The host's pose this frame, the emitters' first placement; they follow their owner.
         let host_world = host_gt.compute_transform();
         let (mut hulls, mut emitters, mut ribbons, mut lights, mut interior) =
             (0u32, 0u32, 0u32, 0u32, 0u32);
@@ -192,47 +150,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                 commands.entity(entity).add_child(anchor);
                 anchor
             });
-            let shade = ShadeSel::Matte;
             let (radius, center) = m2_fade(&m.bounds, prop.local.scale.x);
             let anim_bound = m2_anim_bound(&m.bounds);
-            // Fold an interior prop's light once, through the host's current pose (module docs).
-            let seat = prop.interior.as_ref().map_or(
-                benilla_world::mesh_tag::PropSeat::Exterior,
-                |lane| {
-                    let ref_point = host_world.mul_transform(prop.local).transform_point(center);
-                    let world_lights: Vec<PropLobeLight> = lane
-                        .lights
-                        .iter()
-                        .map(|&(pos, color_i, atten_start, atten_end)| PropLobeLight {
-                            pos: host_world.transform_point(pos),
-                            color_i,
-                            atten_start,
-                            atten_end,
-                        })
-                        .collect();
-                    let coeffs = fold_interior_probe(
-                        lane.ambient,
-                        lane.diffuse,
-                        ref_point,
-                        &world_lights,
-                    );
-                    match probes.alloc(coeffs) {
-                        Some(slot) => benilla_world::mesh_tag::PropSeat::Probe(slot),
-                        None => {
-                            // Still indoors, just unseated: the room's day/night law beats the sky
-                            // inside a cabin.
-                            let (live, peak) = probes.occupancy();
-                            warn_once!(
-                                "interior-prop probe table full (live {live}, peak {peak}, {} \
-                                 distinct probe(s) refused so far); cabin props take the room's \
-                                 day/night law instead of their own folded probe",
-                                probes.overflow()
-                            );
-                            benilla_world::mesh_tag::PropSeat::Matte
-                        }
-                    }
-                },
-            );
             // The identity only names the kind and the parts: a pick on the ship answers with the
             // GameObject's own `WorldObject`.
             let object = std::sync::Arc::new(benilla_world::interact::WorldObject {
@@ -243,19 +162,10 @@ pub(super) fn spawn_wmo_gameobject_props(
                     .map(|p| p.path().to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 id: 0,
-                // The prop's lane and probe, as a terrain prop's identity names them.
-                detail: match (&prop.interior, seat.slot()) {
-                    (Some(lane), Some(slot)) => format!(
-                        "WMO gameobject prop · interior amb {} dif {} · {} MOLR · probe slot {slot}",
-                        hex_word(lane.ambient),
-                        hex_word(lane.diffuse),
-                        lane.lights.len(),
-                    ),
-                    (Some(_), None) => {
-                        "WMO gameobject prop · interior, NO PROBE SLOT (table full — matte indoor)"
-                            .into()
-                    }
-                    (None, _) => "WMO gameobject prop · sky-lit".into(),
+                // The prop's lane, as a terrain prop's identity names it.
+                detail: match prop.interior {
+                    true => "WMO gameobject prop · interior".into(),
+                    false => "WMO gameobject prop · exterior".into(),
                 },
             });
             let SpawnedModel {
@@ -272,8 +182,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 forms.slices(&prop.handle),
                 prop.local, // doodad-local; the parent composes the world pose
                 &object,
-                shade,
-                seat,
+                prop.interior,
                 // No draw-set gate, whose `EmitterFade` measures from a fixed world point; the
                 // assembler builds its sphere from `radius` and `center` instead.
                 None,
@@ -284,18 +193,13 @@ pub(super) fn spawn_wmo_gameobject_props(
                 &mut uv_reg,
                 &mut tint_reg,
                 &mut anim_table,
-                true, // the entity-hosted lane: these props are lit by their own def
                 card_owner,
                 // Never diverted: every divert lane bakes world transforms.
                 None,
                 None,
             );
             commands.entity(entity).add_children(&ents);
-            // The slot's component hook returns it to the table whoever despawns the prop.
-            if let (Some(slot), Some(&first)) = (seat.slot(), ents.first()) {
-                commands.entity(first).insert(PropProbeSlot(slot));
-                interior += 1;
-            }
+            interior += u32::from(prop.interior);
             // Solid cargo: the hull bakes the prop-local placement into its vertices, and the
             // child has no `RigidBody`, so avian attaches it to the nearest body ancestor, the
             // transport's kinematic body (a static WMO GameObject's `Static` one).
@@ -333,10 +237,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             anchor: Some(root),
                             // A placed prop's model is destroyed when its placement unloads.
                             on_owner_loss: particles::OwnerLoss::Free,
-                            // A WMO prop is lit by the `CMapDoodadDef` provider (`0x6a8050`), not
-                            // the `WENTITY` one this edge feeds; its interior words, folded at
-                            // spawn, do not reach its emitters.
-                            light_node: None,
+                            // A placed prop is always drawn: no model-alpha source.
                             alpha: None,
                         },
                         // A placed prop re-rolls its variation every play window, so the emitter
