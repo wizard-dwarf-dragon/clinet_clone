@@ -219,102 +219,14 @@ pub fn model_render_alpha(
     (appear * despawn * self_fade * declared).clamp(0.0, 1.0)
 }
 
-/// A streamed unit's render alpha computed from its root, for a consumer that runs before
-/// [`publish_model_alpha`] (in `Update`, or on a unit's first frame). Ask the root: a pending
-/// unit's parts carry no [`RenderFade`], so a walk over them reads it as opaque.
-#[derive(bevy::ecs::system::SystemParam)]
-#[allow(clippy::type_complexity)] // one query, the four facets of a unit's presentation
-pub struct UnitRenderAlpha<'w, 's> {
-    time: Res<'w, Time>,
-    viewer: Res<'w, crate::view::Viewer>,
-    units: Query<
-        'w,
-        's,
-        (
-            Option<&'static UnitAppearFade>,
-            Option<&'static DespawnFade>,
-            Option<&'static ModelFade>,
-            Has<crate::world_unit::ViewerUnit>,
-        ),
-    >,
-}
-
-impl UnitRenderAlpha<'_, '_> {
-    /// `unit`'s render alpha, zoom feather included; `1.0` for an entity it cannot read.
-    pub fn get(&self, unit: Entity) -> f32 {
-        let Ok((appear, despawn, declared, is_self)) = self.units.get(unit) else {
-            return 1.0;
-        };
-        model_render_alpha(
-            self.time.elapsed_secs(),
-            appear.copied(),
-            despawn.and_then(DespawnFade::armed),
-            if is_self { self.viewer.self_fade } else { 1.0 },
-            declared.map_or(1.0, |d| d.0),
-        )
-    }
-}
-
 #[cfg(test)]
-mod unit_render_alpha_tests {
+mod fade_curve_tests {
     use super::*;
-    use bevy::ecs::system::SystemState;
-
-    fn unit_at(now: f32, build: impl FnOnce(&mut bevy::ecs::world::EntityWorldMut)) -> f32 {
-        let mut world = World::new();
-        let mut time = Time::<()>::default();
-        time.advance_by(std::time::Duration::from_secs_f32(now));
-        world.insert_resource(time);
-        world.insert_resource(crate::view::Viewer::default());
-        let mut unit = world.spawn_empty();
-        build(&mut unit);
-        let unit = unit.id();
-        let mut state = SystemState::<UnitRenderAlpha>::new(&mut world);
-        let alpha = state.get(&world).get(unit);
-        alpha
-    }
-
-    #[test]
-    fn a_pending_unit_is_zero_and_a_settled_one_is_opaque() {
-        assert_eq!(
-            unit_at(10.0, |u| {
-                u.insert(UnitAppearFade::Pending { since: 9.0 });
-            }),
-            0.0,
-            "pending: not shown yet, so nothing that rides this number may show either"
-        );
-        assert_eq!(
-            unit_at(11.0, |u| {
-                u.insert(UnitAppearFade::Live { started: 10.0 });
-            }),
-            fade_alpha(0.0, 1.0, 0.5),
-            "live: the same cubic the body's parts run"
-        );
-        assert_eq!(
-            unit_at(10.0, |_| {}),
-            1.0,
-            "nothing in flight: opaque, and no arithmetic paid for it"
-        );
-    }
 
     #[test]
     fn an_unarmed_despawn_stamp_is_not_a_fade() {
         assert_eq!(DespawnFade::default().armed(), None);
         assert_eq!(DespawnFade { started: 4.0 }.armed(), Some(4.0));
-        assert_eq!(
-            unit_at(10.0, |u| {
-                u.insert(DespawnFade::default());
-            }),
-            1.0,
-            "marked but not armed: still fully there"
-        );
-        assert_eq!(
-            unit_at(11.0, |u| {
-                u.insert(DespawnFade { started: 10.0 });
-            }),
-            teardown_fade_alpha(1.0, 0.5),
-            "armed: the ramp down — the SWModelFadeout smoothstep, not the appear cubic reversed"
-        );
     }
 
     #[test]
@@ -345,17 +257,6 @@ mod unit_render_alpha_tests {
             0.0,
             "handed nothing, shows nothing"
         );
-    }
-
-    #[test]
-    fn an_unreadable_owner_is_opaque() {
-        let mut world = World::new();
-        world.insert_resource(Time::<()>::default());
-        world.insert_resource(crate::view::Viewer::default());
-        let gone = world.spawn_empty().id();
-        world.despawn(gone);
-        let mut state = SystemState::<UnitRenderAlpha>::new(&mut world);
-        assert_eq!(state.get(&world).get(gone), 1.0);
     }
 }
 

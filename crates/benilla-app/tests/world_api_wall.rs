@@ -135,7 +135,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("model_fade::ModelFade", "record"),
     ("model_fade::ParentModel", "record"),
     ("model_fade::RenderFade", "record"),
-    ("model_fade::UnitRenderAlpha", "wall"),
     ("model_forms::ModelForms", "record"),
     ("model_render::BatchVariants", "record"),
     ("model_render::EntityUvLane", "record"),

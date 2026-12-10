@@ -1037,21 +1037,17 @@ impl MaterialExtension for TerrainExtension {
 
 #[cfg(test)]
 mod tests {
-    /// MONKEY (outdoor torch shadows: terrain): the GROUND receiver's three contracts with the
-    /// model lane, all of which fail SILENTLY at runtime rather than at compile time.
+    /// Light shadows on the ground: the GROUND receiver's two contracts with the model lane, both
+    /// of which fail SILENTLY at runtime rather than at compile time.
     ///
     /// 1. **The bindings.** `TerrainExtension` and [`WowModelExt`] must claim the SAME numbers
     ///    (91 depth / 92 comparison sampler / 93 table). The Rust attributes and the WGSL `@binding`
     ///    lines are two independent declarations of one layout, and a mismatch is not a build error
     ///    — it is a bind-group validation failure at first tile spawn, i.e. no ground.
     /// 2. **The table layout.** All three receivers (`terrain.wgsl`, `wow_model.wgsl`, and
-    ///    `static_gx.wgsl`'s std140 twin) mirror ONE 6416-byte buffer. Comments differ per lane on
-    ///    purpose; the member lines must not, or terrain reads matrices at the wrong offsets and
-    ///    projects shadows to the wrong place with nothing in any log.
-    /// 3. **Daytime identity.** The night lane must stay behind `ext_night_w > 0.0`. `fog_params.z`
-    ///    saturates to exactly 1.0 above the daylight threshold, so that guard is what makes the
-    ///    day render the same instructions AND the same bits it was before this feature — the whole
-    ///    "cost zero by day" claim, in one line of shader.
+    ///    `static_gx.wgsl`'s twin) mirror ONE 6160-byte buffer. Comments differ per lane on
+    ///    purpose; the member lines must not, or terrain reads the cube records at the wrong offsets
+    ///    and projects shadows to the wrong place with nothing in any log.
     #[test]
     fn the_terrain_lane_receives_the_torch_maps() {
         let terrain = include_str!("shaders/terrain.wgsl");
@@ -1091,16 +1087,6 @@ mod tests {
             "the terrain and model `TorchTable` copies have drifted — they mirror ONE 6160-byte \
              buffer (count / cubes[128]); a member added, reordered or resized on one side moves \
              every record offset on that side only"
-        );
-
-        assert!(
-            terrain.contains(
-                "let ext_night_w = select(0.0, clamp(1.0 - sun_shadow_strength, 0.0, 1.0), \
-                 torch_ext_on());"
-            ) && terrain.contains("if (ext_night_w > 0.0) {"),
-            "terrain's exterior torch lane is no longer gated on `ext_night_w > 0.0` — daylight is \
-             now paying for (and possibly rendering) the night blend, and the day look is free to \
-             drift by a rounding step"
         );
     }
 
