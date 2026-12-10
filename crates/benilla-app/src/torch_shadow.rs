@@ -76,7 +76,7 @@ use crate::entities::CarriedLightMotion;
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
 use benilla_world::static_gx::{
-    cube_view_projs, torch_flame_inside_bounds, LightOwner, TorchDepthWanted, TorchShadowViews,
+    torch_flame_inside_bounds, LightOwner, SlotMask, TorchDepthWanted, TorchShadowViews,
     TORCH_RANGE,
 };
 use benilla_world::view::WorldCamera;
@@ -89,10 +89,23 @@ use crate::shadow_core::{
 };
 use crate::video::VideoConfig;
 
-/// How many interior fixtures can hold a depth map at once — the ALLOCATION. Matches
-/// `torch_depth::MAX_TORCH_MAPS`; the number actually filled is the live `interiorShadowCasters`
-/// cvar (default 12), so raising the cap does not by itself cost a frame.
-const MAX_TORCH_CASTERS: usize = 16;
+/// How many lights can hold a shadow cube at once — the table's length (`MAX_TORCH_MAPS`).
+/// MODERN (lighting, step B2): every eligible light takes one; the atlas sizes their faces.
+const MAX_TORCH_CASTERS: usize = TorchShadowViews::MAX_TORCH_MAPS;
+/// MODERN (lighting, step B2): the static atlas budget the per-light face sizes are fitted into
+/// (texels): 7/8 of the render world's four 4096² pages, the rest is slack for the buddy
+/// allocator and for the old cube a resized light keeps until its new one lands.
+const ATLAS_BUDGET_TEXELS: u64 = 4 * 4096 * 4096 * 7 / 8;
+const FACE_MIN: u16 = 64;
+const FACE_MAX: u16 = 1024;
+/// MODERN (lighting, step B2): a light keeps its face size while the wanted size stays within this
+/// band of it, so a step toward or away from a light does not re-render its cube.
+const SIZE_KEEP_LOW: f32 = 0.6;
+const SIZE_KEEP_HIGH: f32 = 2.4;
+/// MODERN (lighting, step B2): how many lights may be promoted, and how many may rebuild their
+/// part-caster mesh, per frame. With every eligible light holding a cube, a town needs dozens.
+const TORCH_PROMOTIONS_PER_FRAME: usize = 8;
+const TORCH_PART_REBUILDS_PER_FRAME: usize = 4;
 /// MONKEY (live bank rank): the cvar and resource consumer share the render allocation's cap.
 pub(crate) const MAX_TORCH_DYNAMIC: usize = TorchShadowViews::MAX_TORCH_DYNAMIC;
 /// MONKEY (torch caster reach): promote out to FOUR times the fixture's effective reach. Its
@@ -122,8 +135,6 @@ const TORCH_FADE_RATE: f32 = 3.0;
 /// you below a dead candle at your feet.
 const POINT_CORE_YD: f32 = 0.5;
 const POINT_GAIN: f32 = 2.5;
-/// MONKEY (Phase 5): six cube faces per fixture. Keep in sync with `torch_depth::CUBE_FACES`.
-const CUBE_FACES: usize = 6;
 /// MONKEY (static torch cache): how many resident slots have their source FINGERPRINT recomputed
 /// per frame. Hashing one fixture's 48 yd source set walks every rigid model part (MODERN, step
 /// B2: the static world is keyed by the render world, from its GPU meshes); doing that for all twelve residents every frame hands the CPU back the cost the GPU cache
@@ -139,7 +150,7 @@ const CUBE_FACES: usize = 6;
 /// nothing the eye can catch waits on it. Two further things keep that honest: a slot that has
 /// never been fingerprinted JUMPS the queue (see `scan_start`), so a promotion still builds at
 /// once, and the walk itself is skipped whenever the entity-part census has not changed since that slot last looked ([`PartCensus`]).
-const TORCH_SCAN_PER_FRAME: usize = 1;
+const TORCH_SCAN_PER_FRAME: usize = 4;
 /// MONKEY (torch lane perf): slack (yd) added to a fixture's own reach when gathering MOVING
 /// casters for it. The receivers' direct term is `interior_window(d, reach, ..)`, which is exactly
 /// zero at `d >= reach`, so a caster further than `reach` from the fixture can only shadow
@@ -275,6 +286,8 @@ struct TorchSlot {
     /// The cross-fade weight, published as `positions[i].w` and applied as `mix(1, shadow, w)` by
     /// both receivers.
     w: f32,
+    /// MODERN (lighting, step B2): the face edge this light's cube is published at (texels).
+    size: u16,
     /// Set once the slot has lost its contest (or its fixture went out of reach, or the budget
     /// shrank). It keeps rendering while `w` ramps down, and the slot is freed for a challenger
     /// only when `w` reaches 0 — "fade, not switch".
@@ -327,7 +340,7 @@ struct TorchLane {
     /// The mask rides along because a gather is only valid for the fixtures it was gathered
     /// around: when the dynamic set changes the cadence is overridden and the mesh rebuilt at once.
     entity_at: f64,
-    entity_mask: u32,
+    entity_mask: SlotMask,
     /// MONKEY (torch lane perf): `WOW_TORCH_TRACE` accounting for the second in progress — how many
     /// fingerprint walks actually ran, how many regathers, and the last gather's admitted-part
     /// count and radius. Counters, not timings: they are what tells the user whether a cadence or
@@ -426,7 +439,7 @@ fn moving_budget(mut movers: Vec<(usize, f32)>) -> (Vec<usize>, Vec<usize>) {
 /// MONKEY (static torch cache): the nearest promoted fixtures to the player receive entities.
 /// Stable physical-slot tie breaking keeps coincident/equidistant candles deterministic; this
 /// subset is independent of contribution ranking and never moves the resident static maps.
-fn dynamic_set(fixtures: &[(usize, Vec3)], anchor: Vec3, budget: usize) -> u32 {
+fn dynamic_set(fixtures: &[(usize, Vec3)], anchor: Vec3, budget: usize) -> SlotMask {
     let mut nearest = fixtures.to_vec();
     nearest.sort_by(|a, b| {
         a.1.distance_squared(anchor)
@@ -438,6 +451,58 @@ fn dynamic_set(fixtures: &[(usize, Vec3)], anchor: Vec3, budget: usize) -> u32 {
         .iter()
         .take(budget.clamp(1, MAX_TORCH_DYNAMIC))
         .fold(0, |mask, (i, _)| mask | (1 << i))
+}
+
+/// MODERN (lighting, step B2): the camera a light's face size is fitted to.
+struct ScreenFit {
+    height: f32,
+    tan_half_fov: f32,
+}
+
+/// MODERN (lighting, step B2): the face edge (texels) a light of reach `reach` at `pos` wants: one
+/// shadow texel per screen pixel at the nearest point of its pool. A face spans 90° from the light,
+/// so a texel at the pool's edge is `2·reach / edge` yd wide; a pixel at camera distance `D` is
+/// `2·D·tan(fov/2) / height` yd. Inside the pool the whole screen can be under it: the maximum.
+fn wanted_face_px(pos: Vec3, reach: f32, cam: Vec3, screen: &ScreenFit) -> f32 {
+    let nearest = (pos.distance(cam) - reach).max(0.0);
+    let fraction = (reach / (nearest * screen.tan_half_fov).max(1e-3)).min(1.0);
+    fraction * screen.height
+}
+
+/// A power of two in [`FACE_MIN`]..=[`FACE_MAX`], nearest to `px` in log scale.
+fn face_for_px(px: f32) -> u16 {
+    let log = px.max(1.0).log2().round().clamp(6.0, 10.0);
+    (1u16 << log as u16).clamp(FACE_MIN, FACE_MAX)
+}
+
+/// MODERN (lighting, step B2): size every slot's faces. A slot keeps its size while the wanted
+/// pixels stay inside [`SIZE_KEEP_LOW`]..[`SIZE_KEEP_HIGH`] of it (a resize re-renders the cube);
+/// then the sizes are fitted into [`ATLAS_BUDGET_TEXELS`], best-scoring light first, by halving
+/// what does not fit — never below [`FACE_MIN`], so every light keeps a shadow.
+fn fit_sizes(slots: &mut [TorchSlot], cam: Vec3, screen: &ScreenFit) {
+    for slot in slots.iter_mut() {
+        let px = wanted_face_px(slot.pos, slot.reach, cam, screen);
+        let keep = slot.size != 0
+            && px >= f32::from(slot.size) * SIZE_KEEP_LOW
+            && px <= f32::from(slot.size) * SIZE_KEEP_HIGH;
+        if !keep {
+            slot.size = face_for_px(px);
+        }
+    }
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by(|a, b| slots[*b].score.total_cmp(&slots[*a].score));
+    let cost = |e: u16| 6 * u64::from(e).pow(2);
+    let mut left = ATLAS_BUDGET_TEXELS;
+    for (k, &i) in order.iter().enumerate() {
+        // Hold back the minimum for everyone after this light.
+        let reserve = (order.len() - k - 1) as u64 * cost(FACE_MIN);
+        let mut e = slots[i].size;
+        while e > FACE_MIN && cost(e) + reserve > left {
+            e /= 2;
+        }
+        slots[i].size = e;
+        left = left.saturating_sub(cost(e));
+    }
 }
 
 /// MONKEY (torch lane perf): the radius the MOVING-caster gather admits parts inside, for a
@@ -535,7 +600,7 @@ fn hangs_under(ents: &EntityCasters, entity: Entity, frame: Entity) -> bool {
 /// keeping a stale one there would put a shadow in a room the overlay no longer serves. `elapsed`
 /// is compared against `1/rate` with a small tolerance so a 30 Hz cadence on a 60 fps frame lands
 /// on every other frame rather than alternating 1 and 3 frames as the two clocks beat.
-fn entity_gather_due(rate: u32, elapsed: f64, mask: u32, last_mask: u32) -> bool {
+fn entity_gather_due(rate: u32, elapsed: f64, mask: SlotMask, last_mask: SlotMask) -> bool {
     rate == 0 || mask != last_mask || elapsed >= 1.0 / f64::from(rate) - 1e-4
 }
 
@@ -604,7 +669,7 @@ fn update_torch_shadows(
     mut lane: ResMut<TorchLane>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut views: ResMut<TorchShadowViews>,
-    cameras: Query<&GlobalTransform, With<WorldCamera>>,
+    cameras: Query<(&GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
     // MONKEY (torch caster selection): the RANKING ANCHOR. Shadows are for the player's own
     // surroundings — a free-look camera swung across the room must not re-pick the casters — so
     // scoring is done at the body, and only falls back to the camera when there is none (the glue
@@ -654,8 +719,19 @@ fn update_torch_shadows(
         teardown(&mut lane, &mut meshes, &mut views);
         return;
     }
-    let Some(cam) = cameras.iter().next().map(GlobalTransform::translation) else {
+    let Some((cam_gt, camera, projection)) = cameras.iter().next() else {
         return;
+    };
+    let cam = cam_gt.translation();
+    // MODERN (lighting, step B2): the screen the face sizes are fitted to.
+    let screen = ScreenFit {
+        height: camera
+            .physical_viewport_size()
+            .map_or(1080.0, |s| s.y as f32),
+        tan_half_fov: match projection {
+            Projection::Perspective(p) => (p.fov * 0.5).tan(),
+            _ => 1.0,
+        },
     };
 
     // (1) MONKEY (torch caster selection): who casts. Three rules, in this order.
@@ -681,7 +757,8 @@ fn update_torch_shadows(
         .next()
         .map(GlobalTransform::translation)
         .unwrap_or(cam);
-    let want = (video.interior_shadow_casters as usize).clamp(1, MAX_TORCH_CASTERS);
+    // MODERN (lighting, step B2): every eligible light, up to the table (the atlas fits the sizes).
+    let want = MAX_TORCH_CASTERS;
     let dt = time.delta_secs();
     let now = time.elapsed_secs_f64();
     // MONKEY (moving fixture): who held a live rebuild budget LAST frame. Read before the candidate
@@ -827,7 +904,7 @@ fn update_torch_shadows(
     // what stops a churn from being visible even when the SELECTION churns.
     // MONKEY (static torch cache): at most two new residents per frame, including startup.
     let mut promotions = 0;
-    while lane.slots.len() < want && promotions < 2 {
+    while lane.slots.len() < want && promotions < TORCH_PROMOTIONS_PER_FRAME {
         let Some(&(e, p, sc, reach, owner)) = cands
             .iter()
             .find(|(e, ..)| !lane.slots.iter().any(|s| s.fixture == *e))
@@ -860,6 +937,7 @@ fn update_torch_shadows(
             fast_fade: false,
             w: 0.0,
             evicting: false,
+            size: 0,
         });
     }
 
@@ -887,6 +965,9 @@ fn update_torch_shadows(
         }
     }
 
+    // (1f) MODERN (lighting, step B2): each light's face size, by the screen its pool covers.
+    fit_sizes(&mut lane.slots, cam, &screen);
+
     // The published set, in slot order: fixture, position, score (trace only) and fade weight,
     // capped at the table's allocation.
     let promoted: Vec<(usize, Entity, Vec3, f32, f32)> = lane
@@ -910,7 +991,7 @@ fn update_torch_shadows(
         .slots
         .iter()
         .filter(|s| s.moving_live)
-        .fold(0u32, |mask, s| mask | (1 << s.cache_slot));
+        .fold(0 as SlotMask, |mask, s| mask | (1 << s.cache_slot));
     let dynamic = dynamic_set(
         &fixture_positions,
         anchor,
@@ -919,7 +1000,7 @@ fn update_torch_shadows(
     let mut rebuilt = 0;
     // MONKEY (moving fixture): the live slots' own rebuild allowance, kept apart from `rebuilt`.
     let mut moving_rebuilt = 0;
-    let mut static_rebuilt = 0u32;
+    let mut static_rebuilt: SlotMask = 0;
     // MONKEY (torch lane perf): how many fingerprint walks the gate actually let through this
     // frame, folded into the lane's per-second trace below (`lane` is mutably borrowed inside the
     // loop, so the counter cannot live on it until the loop has finished).
@@ -1103,7 +1184,7 @@ fn update_torch_shadows(
         let afford = if moving {
             moving_rebuilt < TORCH_MOVING_MAX
         } else {
-            rebuilt < 2
+            rebuilt < TORCH_PART_REBUILDS_PER_FRAME
         };
         if dirty && afford {
             // MONKEY (moving fixture): recycle THIS slot's own buffers when it is live, so a
@@ -1197,9 +1278,7 @@ fn update_torch_shadows(
         } else {
             TORCH_RANGE
         };
-        for (f, vp) in cube_view_projs(at).into_iter().enumerate() {
-            published.view_projs[i * CUBE_FACES + f] = vp;
-        }
+        published.sizes[i] = slot.size;
     }
     // MONKEY (static torch cache): gather only around the dynamic subset, not every promoted
     // fixture. A single mesh serves those N maps and contains no rigid furniture already cached.
@@ -1651,6 +1730,7 @@ mod tests {
             fast_fade: false,
             w: 1.0,
             evicting: false,
+            size: 0,
         }
     }
 
@@ -1739,5 +1819,49 @@ mod tests {
         assert_eq!(light_score(0.0, 3.0 * r, r), 0.0);
         assert_eq!(light_score(1.0, 4.0 * r + 3.0, r), 0.0);
         assert!(light_score(2.0, 3.0 * r, r) > far);
+    }
+
+    // MODERN (lighting, step B2): a near light gets the biggest faces, a far one small ones, a
+    // small move keeps the size, and a crowd is fitted into the atlas without losing anyone.
+    #[test]
+    fn face_sizes_follow_the_screen_and_fit_the_atlas() {
+        let screen = ScreenFit {
+            height: 1080.0,
+            tan_half_fov: 1.0,
+        };
+        let slot = |i: usize, pos: Vec3, score: f32| {
+            let mut s = moving_slot(None, pos, pos, 0.0);
+            s.cache_slot = i;
+            s.score = score;
+            s
+        };
+        let mut slots = vec![slot(0, Vec3::new(5.0, 0.0, 0.0), 1.0)];
+        slots[0].reach = 10.0;
+        fit_sizes(&mut slots, Vec3::ZERO, &screen);
+        assert_eq!(slots[0].size, 1024, "inside its pool");
+        slots[0].pos = Vec3::new(200.0, 0.0, 0.0);
+        fit_sizes(&mut slots, Vec3::ZERO, &screen);
+        assert_eq!(slots[0].size, 64, "190 yd away: 57 px");
+        // 57 px -> 64; at 70 px it keeps 64 (inside 0.6..2.4 of it).
+        slots[0].pos = Vec3::new(10.0 + 10.0 * 1080.0 / 70.0, 0.0, 0.0);
+        fit_sizes(&mut slots, Vec3::ZERO, &screen);
+        assert_eq!(slots[0].size, 64);
+        // 128 lights all inside their pools: everyone keeps at least the minimum.
+        let mut crowd: Vec<TorchSlot> = (0..128)
+            .map(|i| {
+                let mut s = slot(i, Vec3::ZERO, i as f32);
+                s.reach = 10.0;
+                s
+            })
+            .collect();
+        fit_sizes(&mut crowd, Vec3::ZERO, &screen);
+        let used: u64 = crowd.iter().map(|s| 6 * u64::from(s.size).pow(2)).sum();
+        assert!(used <= ATLAS_BUDGET_TEXELS, "{used}");
+        assert!(crowd.iter().all(|s| s.size >= FACE_MIN));
+        let best = crowd
+            .iter()
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .unwrap();
+        assert_eq!(best.size, 1024, "the strongest light is fitted first");
     }
 }

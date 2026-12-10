@@ -87,14 +87,18 @@ struct WowLight {
 // the fragment stage reads it. The struct text is COPIED VERBATIM from wow_model.wgsl - std430 here,
 // std140 in static_gx, identical bytes because every member is 16-aligned - and a drift between the
 // three copies would not be a compile error, it would be terrain sampling the wrong matrices.
+struct TorchLight {
+    pos: vec4<f32>,
+    a: vec4<u32>,
+    b: vec4<u32>,
+}
 struct TorchTable {
-    // MONKEY (static torch cache): byte-identical in ALL THREE shaders and TorchTableUniform.
-    // count@0 (16): x high-water slot count, y soft*100, z dynamic/live-bank mask, w flags.
-    // positions@16 (256), view_projs@272 (6144): total 6416 bytes. A mismatch hides buildings.
-    // MONKEY (live bank rank): 96 static layers + 48 live layers; matrices stay slot-addressed.
+    // MODERN (lighting, step B2): byte-identical in all three receivers and `TorchTableUniform`.
+    // count (16 B): x high-water slot count, y soft*100, z the live atlas page, w reserved.
+    // cubes[128] (48 B each): position + cross-fade weight, then the light's atlas record
+    // (`shadow_hook::torch_face_rect`). Total 6160 bytes. A mismatch hides buildings.
     count: vec4<u32>,
-    positions: array<vec4<f32>, 16>,
-    view_projs: array<mat4x4<f32>, 96>,
+    cubes: array<TorchLight, 128>,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(91) var torch_depth: texture_depth_2d_array;
 @group(#{MATERIAL_BIND_GROUP}) @binding(92) var torch_samp: sampler_comparison;
@@ -128,16 +132,7 @@ const TORCH_SKIP_EPS: f32 = 1e-4;
 // MONKEY (Phase 5, COPIED VERBATIM from wow_model.wgsl - keep in sync): the cube face that contains
 // direction `d` (fixture -> fragment) - the major axis, signed. Face order is the contract with
 // `benilla_app::torch_shadow::cube_view_projs`: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
-fn torch_face(d: vec3<f32>) -> u32 {
-    let a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        return select(1u, 0u, d.x > 0.0);
-    }
-    if (a.y >= a.z) {
-        return select(3u, 2u, d.y > 0.0);
-    }
-    return select(5u, 4u, d.z > 0.0);
-}
+// (torch_face lives in shadow_hook since step B2.)
 
 // MODERN (lighting, step B): THE visibility question on the ground — how much of light `i` (its
 // index in `wow_light.points`) reaches `P`: the light's own shadow cube, found through the slot the
@@ -148,25 +143,12 @@ fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
     if (slot_plus == 0u || slot_plus > torch_table.count.x) {
         return 1.0;
     }
-    let slot = slot_plus - 1u;
-    // MONKEY (static torch cache): holes and pending uploads never sample stale layers.
-    let w = torch_table.positions[slot].w;
-    if (w <= 0.0) {
-        return 1.0;
-    }
-    // Normal-offset the sample point off the ground (see TORCH_NORMAL_OFFSET).
+    // MODERN (lighting, step B2): the light's own cube, wherever the atlas holds it.
+    let l = torch_table.cubes[slot_plus - 1u];
     let Ps = P + N * TORCH_NORMAL_OFFSET;
-    let face = torch_face(Ps - torch_table.positions[slot].xyz);
-    let layer = slot * 6u + face;
-    // MONKEY (live bank rank): count.z is CPU-ready-filtered; holes must not consume live cubes.
-    let live = (torch_table.count.z & (1u << slot)) != 0u;
-    let rank = countOneBits(torch_table.count.z & ((1u << slot) - 1u));
-    let depth_layer = select(layer, 96u + 6u * rank + face, live);
-    let s = shadow_hook::torch_map_shadow(
-        torch_table.view_projs[layer], i32(depth_layer), Ps, N, torch_depth, torch_samp,
-        TORCH_BIAS, torch_soft(), 1.0);
-    // The slot's cross-fade weight: the ground and the NPC standing on it use the same one.
-    return mix(1.0, s, w);
+    return shadow_hook::torch_cube_shadow(
+        l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
+        TORCH_BIAS, torch_soft());
 }
 
 // MONKEY (torch debug, interiorDebug 2 on TERRAIN): the MIN raw cube-map shadow factor over every
@@ -178,19 +160,11 @@ fn torch_terrain_debug_factor(P: vec3<f32>, N: vec3<f32>) -> f32 {
     let Ps = P + N * TORCH_NORMAL_OFFSET;
     var s = 1.0;
     for (var i = 0u; i < torch_table.count.x; i = i + 1u) {
-        if (torch_table.positions[i].w <= 0.0) { continue; }
-        let face = torch_face(Ps - torch_table.positions[i].xyz);
-        let layer = i * 6u + face;
-        // MONKEY (live bank rank): debug samples the same compact bank as the lit path.
-        let rank = countOneBits(torch_table.count.z & ((1u << i) - 1u));
-        let depth_layer = select(layer, 96u + 6u * rank + face, (torch_table.count.z & (1u << i)) != 0u);
-        // MONKEY (slope bias): the overlay biases against the SAME plane the lit path does, or
-        // `interiorDebug 2` would keep showing acne the render no longer has.
-        let raw = shadow_hook::torch_map_shadow(
-            torch_table.view_projs[layer], i32(depth_layer), Ps, N, torch_depth, torch_samp,
-            TORCH_BIAS, torch_soft(), -1.0);
-        // MONKEY (torch caster selection): the WEIGHTED factor, matching the real render.
-        s = min(s, mix(1.0, raw, torch_table.positions[i].w));
+        let l = torch_table.cubes[i];
+        // The WEIGHTED factor, matching the real render.
+        s = min(s, shadow_hook::torch_cube_shadow(
+            l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
+            TORCH_BIAS, torch_soft()));
     }
     return s;
 }

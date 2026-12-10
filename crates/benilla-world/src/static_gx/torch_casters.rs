@@ -340,15 +340,41 @@ pub(super) struct TorchPipelines {
     pub layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
     by_layout: HashMap<CasterLayout, CachedRenderPipelineId>,
+    /// MODERN (lighting, step B2): the atlas square clear and the live-page copy.
+    clear: CachedRenderPipelineId,
+    copy: CachedRenderPipelineId,
+    pub copy_layout: BindGroupLayoutDescriptor,
 }
 
 impl TorchPipelines {
-    pub fn new(layout: BindGroupLayoutDescriptor, shader: Handle<Shader>) -> Self {
+    pub fn new(
+        layout: BindGroupLayoutDescriptor,
+        shader: Handle<Shader>,
+        clear: CachedRenderPipelineId,
+        copy: CachedRenderPipelineId,
+        copy_layout: BindGroupLayoutDescriptor,
+    ) -> Self {
         Self {
             layout,
             shader,
             by_layout: HashMap::default(),
+            clear,
+            copy,
+            copy_layout,
         }
+    }
+
+    pub fn clear<'a>(&self, cache: &'a PipelineCache) -> Option<&'a RenderPipeline> {
+        cache.get_render_pipeline(self.clear)
+    }
+
+    pub fn copy<'a>(&self, cache: &'a PipelineCache) -> Option<&'a RenderPipeline> {
+        cache.get_render_pipeline(self.copy)
+    }
+
+    /// Both rect pipelines compiled: until then no square can be cleared, so nothing renders.
+    pub fn rects_ready(&self, cache: &PipelineCache) -> bool {
+        self.clear(cache).is_some() && self.copy(cache).is_some()
     }
 
     /// The pipeline for `key`, queued now if this layout is new (ready a few frames later).

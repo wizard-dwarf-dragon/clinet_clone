@@ -191,9 +191,9 @@ pub struct WowModelExt {
     )]
     #[sampler(92, sampler_type = "comparison", visibility(fragment))]
     pub torch_depth: Handle<Image>,
-    /// MONKEY (static torch cache): the ≤16-fixture torch TABLE — the same 6416-byte
-    /// `TorchTableUniform` bytes static_gx's group-3 uniform carries (count / positions[16] /
-    /// view_projs[96]), as a SEPARATE shared raw buffer (`SharedTorchBuffer`) rewritten in place
+    /// MODERN (lighting, step B2): the ≤128-light shadow TABLE — the same 6160-byte
+    /// `TorchTableUniform` bytes static_gx's group-3 uniform carries (count / cubes[128], each a
+    /// position and an atlas record), as a SEPARATE shared raw buffer (`SharedTorchBuffer`) rewritten in place
     /// every frame from `TorchShadowViews`. A raw `Buffer` like `light_buf`, deliberately NOT a
     /// `#[uniform]` field (a per-frame-mutated uniform re-prepares every material every frame)
     /// and NOT a region of the shared light blob (whose `LightStd430` mirror + the booth packer
@@ -1031,7 +1031,7 @@ pub struct TerrainExtension {
     )]
     #[sampler(92, sampler_type = "comparison", visibility(fragment))]
     pub torch_depth: Handle<Image>,
-    /// The 6416-byte `TorchTableUniform` bytes (count / positions[16] / view_projs[96]) as the same
+    /// The 6160-byte `TorchTableUniform` bytes (count / cubes[128]) as the same
     /// shared raw storage buffer the model lane binds, rewritten in place each frame - read by
     /// `terrain.wgsl` as the byte-identical `var<storage, read> torch_table: TorchTable`.
     #[storage(93, read_only, buffer, visibility(fragment))]
@@ -1101,9 +1101,9 @@ mod tests {
         assert_eq!(
             layout(terrain),
             layout(model),
-            "the terrain and model `TorchTable` copies have drifted — they mirror ONE 6416-byte \
-             buffer (count / positions[16] / view_projs[96]); a member added, reordered or resized \
-             on one side moves every matrix offset on that side only"
+            "the terrain and model `TorchTable` copies have drifted — they mirror ONE 6160-byte \
+             buffer (count / cubes[128]); a member added, reordered or resized on one side moves \
+             every record offset on that side only"
         );
 
         assert!(

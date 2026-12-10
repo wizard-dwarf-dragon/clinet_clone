@@ -290,12 +290,127 @@ fn torch_map_depth(
     return textureLoad(depth_tex, c, layer, 0);
 }
 
+// MODERN (lighting, step B2): the cube-face pick, the face projection and the atlas lookup, shared
+// by every receiver (static_gx, wow_model, terrain) so the three cannot drift apart.
+//
+// The cube face that contains direction `d` (light → fragment): the major axis, signed. Face order
+// is the contract with `static_gx::torch_casters`: 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z.
+fn torch_face(d: vec3<f32>) -> u32 {
+    let a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, d.x > 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, d.y > 0.0);
+    }
+    return select(5u, 4u, d.z > 0.0);
+}
+
+// The cube face's reverse-Z `view_proj` in LIGHT-RELATIVE space (the light at the origin): the
+// same matrix `torch_casters::cube_view_projs64` renders with, minus the eye translation. Built
+// here rather than stored per light: a look-to (right = dir × up, up' = right × dir) and a 90°+ε
+// perspective, near 0.1, far 48 (`TORCH_RANGE`), reverse-Z.
+fn torch_face_vp(face: u32) -> mat4x4<f32> {
+    var dir = vec3<f32>(0.0);
+    var up = vec3<f32>(0.0, 1.0, 0.0);
+    switch face {
+        case 0u: { dir = vec3<f32>(1.0, 0.0, 0.0); }
+        case 1u: { dir = vec3<f32>(-1.0, 0.0, 0.0); }
+        case 2u: { dir = vec3<f32>(0.0, 1.0, 0.0); up = vec3<f32>(0.0, 0.0, -1.0); }
+        case 3u: { dir = vec3<f32>(0.0, -1.0, 0.0); up = vec3<f32>(0.0, 0.0, -1.0); }
+        case 4u: { dir = vec3<f32>(0.0, 0.0, 1.0); }
+        default: { dir = vec3<f32>(0.0, 0.0, -1.0); }
+    }
+    let right = normalize(cross(dir, up));
+    let u = cross(right, dir);
+    let f = 1.0 / tan(0.5 * TORCH_FACE_FOV);
+    let a = TORCH_NEAR / (TORCH_FAR - TORCH_NEAR);
+    let b = TORCH_FAR * TORCH_NEAR / (TORCH_FAR - TORCH_NEAR);
+    return mat4x4<f32>(
+        vec4<f32>(f * right.x, f * u.x, -a * dir.x, dir.x),
+        vec4<f32>(f * right.y, f * u.y, -a * dir.y, dir.y),
+        vec4<f32>(f * right.z, f * u.z, -a * dir.z, dir.z),
+        vec4<f32>(0.0, 0.0, b, 0.0),
+    );
+}
+const TORCH_FACE_FOV: f32 = 1.5907963;   // π/2 + 0.02 (`torch_depth::TORCH_FACE_FOV`)
+const TORCH_NEAR: f32 = 0.1;
+const TORCH_FAR: f32 = 48.0;             // `torch_depth::TORCH_RANGE`
+// The live page's face edge and grid (`torch_depth::LIVE_FACE`): rank r's six faces form a 3×2
+// block, two blocks per row.
+const TORCH_LIVE_FACE: u32 = 512u;
+// Static face locations are stored in units of the smallest face (`torch_depth::ATLAS_UNIT`).
+const TORCH_ATLAS_UNIT: u32 = 64u;
+// The face edge the soft radius is calibrated at (B1's 512² faces): the radius in texels scales
+// with the face edge, so a penumbra keeps its width in the world at every atlas size.
+const TORCH_SOFT_EDGE: f32 = 512.0;
+
+// One light's record in the receivers' table (`torch_depth::TorchLightRec`): `a` = faces 0..3,
+// `b.xy` = faces 4..5 (each `x/unit | y/unit << 7 | page << 14`), `b.z` = face edge (texels),
+// `b.w` = live rank + 1 (0 = static). Returns the face's (x, y, edge, page).
+fn torch_face_rect(a: vec4<u32>, b: vec4<u32>, face: u32, live_page: u32) -> vec4<u32> {
+    let edge = b.z & 0xffffu;
+    if (b.w > 0u) {
+        let r = b.w - 1u;
+        return vec4<u32>(
+            (r % 2u) * 3u * TORCH_LIVE_FACE + (face % 3u) * TORCH_LIVE_FACE,
+            (r / 2u) * 2u * TORCH_LIVE_FACE + (face / 3u) * TORCH_LIVE_FACE,
+            min(edge, TORCH_LIVE_FACE),
+            live_page,
+        );
+    }
+    var loc = b.y;
+    switch face {
+        case 0u: { loc = a.x; }
+        case 1u: { loc = a.y; }
+        case 2u: { loc = a.z; }
+        case 3u: { loc = a.w; }
+        case 4u: { loc = b.x; }
+        default: { loc = b.y; }
+    }
+    return vec4<u32>(
+        (loc & 127u) * TORCH_ATLAS_UNIT,
+        ((loc >> 7u) & 127u) * TORCH_ATLAS_UNIT,
+        edge,
+        loc >> 14u,
+    );
+}
+
+// THE shadow-cube lookup for one light: `pos` = light position + cross-fade weight, `a`/`b` its
+// atlas record, `Ps` the (normal-offset) receiver point, `N` its normal. Returns the light's
+// visibility, `mix(1, shadow, weight)`. `soft` is the base tap radius at a 512² face.
+fn torch_cube_shadow(
+    pos: vec4<f32>,
+    a: vec4<u32>,
+    b: vec4<u32>,
+    live_page: u32,
+    Ps: vec3<f32>,
+    N: vec3<f32>,
+    depth_tex: texture_depth_2d_array,
+    comp: sampler_comparison,
+    bias: f32,
+    soft: f32,
+) -> f32 {
+    if (pos.w <= 0.0 || (b.z & 0xffffu) == 0u) {
+        return 1.0;
+    }
+    let rel = Ps - pos.xyz;
+    let face = torch_face(rel);
+    let r = torch_face_rect(a, b, face, live_page);
+    let edge = f32(r.z);
+    let s = torch_map_shadow(
+        torch_face_vp(face), vec4<f32>(f32(r.x), f32(r.y), edge, 0.0), i32(r.w), rel, N,
+        depth_tex, comp, bias, soft * edge / TORCH_SOFT_EDGE, 1.0);
+    return mix(1.0, s, pos.w);
+}
+
 // MONKEY (torch shadows Phase 1): the depth-map projector. Because `shadow_hook` is imported by
 // receivers WITHOUT the group-3 torch bindings (wow_model, terrain), the texture + comparison
 // sampler come in AS PARAMETERS — the caller supplies them only where they are bound (static_gx).
-//   - `view_proj`  the fixture's down-looking reverse-Z matrix.
-//   - `layer`      which array layer (fixture index) to sample.
-//   - `world_pos`  the receiving fragment's world position.
+//   - `view_proj`  the cube face's reverse-Z matrix ([`torch_face_vp`], light-relative).
+//   - `rect`       MODERN (step B2): the face's square in the atlas page (x, y, edge; texels).
+//   - `layer`      which atlas page to sample.
+//   - `world_pos`  the receiving fragment's position relative to the light.
 //   - `normal`     MONKEY (slope bias): the receiving surface's world-space normal, used ONLY to
 //                  build the receiver plane whose depth gradient each tap's compare reference is
 //                  walked along (see `TORCH_SLOPE_MAX`). It need not be unit and may be the zero
@@ -356,6 +471,7 @@ fn torch_map_depth(
 // `EXT_SEL_SHADOWED` there exactly as the taps are.
 fn torch_map_shadow(
     view_proj: mat4x4<f32>,
+    rect: vec4<f32>,
     layer: i32,
     world_pos: vec3<f32>,
     normal: vec3<f32>,
@@ -373,9 +489,18 @@ fn torch_map_shadow(
     if (ndc.x < -1.0 || ndc.x > 1.0 || ndc.y < -1.0 || ndc.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
         return 1.0;
     }
-    let uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    // MODERN (lighting, step B2): the face is one square `rect` (x, y, edge, in texels) of an
+    // atlas page. `uv` is the atlas coordinate; every tap is clamped to the rect's texel centres
+    // (`lo`..`hi`) so a filter never reads a neighbouring light's face. Faces are rendered 90°+ε,
+    // so an edge texel holds this face's own content.
+    let face_uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     let dims = vec2<f32>(textureDimensions(depth_tex).xy);
     let inv_dims = 1.0 / dims;
+    let uv = (rect.xy + face_uv * rect.z) * inv_dims;
+    let lo = (rect.xy + vec2<f32>(0.5)) * inv_dims;
+    let hi = (rect.xy + vec2<f32>(rect.z - 0.5)) * inv_dims;
+    // d(atlas uv) / d(face uv).
+    let uv_scale = rect.z * inv_dims.x;
     // MONKEY (torch caster selection): the base radius, clamped off zero so a table that never got
     // a scale still samples a real (hard) box rather than four copies of one texel.
     let base = max(soft, 0.05);
@@ -429,8 +554,8 @@ fn torch_map_shadow(
         let inv_w = 1.0 / clip.w;
         let grad_first = (clip_first.xyz - ndc * clip_first.w) * inv_w;
         let grad_second = (clip_second.xyz - ndc * clip_second.w) * inv_w;
-        let uv_first = grad_first.xy * vec2<f32>(0.5, -0.5);   // the same ndc -> uv flip `uv` above uses
-        let uv_second = grad_second.xy * vec2<f32>(0.5, -0.5);
+        let uv_first = grad_first.xy * vec2<f32>(0.5, -0.5) * uv_scale;   // ndc -> atlas uv, as `uv`
+        let uv_second = grad_second.xy * vec2<f32>(0.5, -0.5) * uv_scale;
         // Solve `dot(grad, u_i) = g_i.z` for i = 1, 2. `det` collapses only as the plane goes
         // EDGE-ON to the fixture, where the plane projects to a line in the map, `max(N·L, 0)` has
         // already taken the lit term to zero, and a zero gradient is the right answer anyway.
@@ -456,10 +581,10 @@ fn torch_map_shadow(
     let search_offset_b = vec2<f32>( 1.0, -1.0) * search;
     let search_offset_c = vec2<f32>(-1.0,  1.0) * search;
     let search_offset_d = vec2<f32>( 1.0,  1.0) * search;
-    let blocker_a = torch_map_depth(depth_tex, layer, uv + search_offset_a, dims);
-    let blocker_b = torch_map_depth(depth_tex, layer, uv + search_offset_b, dims);
-    let blocker_c = torch_map_depth(depth_tex, layer, uv + search_offset_c, dims);
-    let blocker_d = torch_map_depth(depth_tex, layer, uv + search_offset_d, dims);
+    let blocker_a = torch_map_depth(depth_tex, layer, clamp(uv + search_offset_a, lo, hi), dims);
+    let blocker_b = torch_map_depth(depth_tex, layer, clamp(uv + search_offset_b, lo, hi), dims);
+    let blocker_c = torch_map_depth(depth_tex, layer, clamp(uv + search_offset_c, lo, hi), dims);
+    let blocker_d = torch_map_depth(depth_tex, layer, clamp(uv + search_offset_d, lo, hi), dims);
     var blocker = 0.0;
     var blockers = 0.0;
     // MONKEY (slope bias): the SEARCH is plane-corrected too, and it has to be. Left on the flat
@@ -500,13 +625,13 @@ fn torch_map_shadow(
     let pcf_offset_c = vec2<f32>(-0.5,  0.5) * texel;
     let pcf_offset_d = vec2<f32>( 0.5,  0.5) * texel;
     var sum = 0.0;
-    sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_a, layer,
+    sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_a, lo, hi), layer,
                                      torch_plane_ref(ref_depth, grad, pcf_offset_a, slope_lim));
-    sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_b, layer,
+    sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_b, lo, hi), layer,
                                      torch_plane_ref(ref_depth, grad, pcf_offset_b, slope_lim));
-    sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_c, layer,
+    sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_c, lo, hi), layer,
                                      torch_plane_ref(ref_depth, grad, pcf_offset_c, slope_lim));
-    sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_d, layer,
+    sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_d, lo, hi), layer,
                                      torch_plane_ref(ref_depth, grad, pcf_offset_d, slope_lim));
     var pcf = sum * 0.25;
     if (radius > TORCH_PCSS_WIDE) {
@@ -514,13 +639,13 @@ fn torch_map_shadow(
         let pcf_offset_f = vec2<f32>( 1.0,  0.0) * texel;
         let pcf_offset_g = vec2<f32>( 0.0, -1.0) * texel;
         let pcf_offset_h = vec2<f32>( 0.0,  1.0) * texel;
-        sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_e, layer,
+        sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_e, lo, hi), layer,
                                          torch_plane_ref(ref_depth, grad, pcf_offset_e, slope_lim));
-        sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_f, layer,
+        sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_f, lo, hi), layer,
                                          torch_plane_ref(ref_depth, grad, pcf_offset_f, slope_lim));
-        sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_g, layer,
+        sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_g, lo, hi), layer,
                                          torch_plane_ref(ref_depth, grad, pcf_offset_g, slope_lim));
-        sum += textureSampleCompareLevel(depth_tex, comp, uv + pcf_offset_h, layer,
+        sum += textureSampleCompareLevel(depth_tex, comp, clamp(uv + pcf_offset_h, lo, hi), layer,
                                          torch_plane_ref(ref_depth, grad, pcf_offset_h, slope_lim));
         pcf = sum * 0.125;
     }

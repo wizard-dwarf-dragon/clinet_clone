@@ -116,14 +116,18 @@ const VANILLA_ALPHA_KEY: f32 = 0.8784314;
 // MONKEY (torch shadows Phase 1): group 3 — the interior torch depth map + the ≤16-entry fixture
 // table. Declared (and sampled) ONLY under TORCH_SHADOWS, which the static_gx pipeline always sets.
 #ifdef TORCH_SHADOWS
+struct TorchLight {
+    pos: vec4<f32>,
+    a: vec4<u32>,
+    b: vec4<u32>,
+}
 struct TorchTable {
-    // MONKEY (static torch cache): byte-identical in BOTH shaders and TorchTableUniform.
-    // count@0 (16): x high-water slot count, y soft*100, z dynamic/live-bank mask, w reserved.
-    // positions@16 (256), view_projs@272 (6144): total 6416 bytes. A mismatch hides buildings.
-    // MONKEY (live bank rank): 96 static layers + 48 live layers; matrices stay slot-addressed.
+    // MODERN (lighting, step B2): byte-identical in all three receivers and `TorchTableUniform`.
+    // count (16 B): x high-water slot count, y soft*100, z the live atlas page, w reserved.
+    // cubes[128] (48 B each): position + cross-fade weight, then the light's atlas record
+    // (`shadow_hook::torch_face_rect`). Total 6160 bytes. A mismatch hides buildings.
     count: vec4<u32>,
-    positions: array<vec4<f32>, 16>,
-    view_projs: array<mat4x4<f32>, 96>,
+    cubes: array<TorchLight, 128>,
 }
 @group(3) @binding(0) var torch_depth: texture_depth_2d_array;
 @group(3) @binding(1) var torch_samp: sampler_comparison;
@@ -202,16 +206,7 @@ const TORCH_SKIP_EPS: f32 = 1e-4;
 // axis, signed. The face order is the contract with `benilla_app::torch_shadow::cube_view_projs`:
 // 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z. Each face is a 90°(+ε) frustum down that axis, so the face
 // holding the major axis always contains the direction.
-fn torch_face(d: vec3<f32>) -> u32 {
-    let a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        return select(1u, 0u, d.x > 0.0);
-    }
-    if (a.y >= a.z) {
-        return select(3u, 2u, d.y > 0.0);
-    }
-    return select(5u, 4u, d.z > 0.0);
-}
+// (torch_face lives in shadow_hook since step B2.)
 
 // MODERN (lighting, step B): THE visibility question — how much of light `i` (its index in
 // `wow_light.points`) reaches `P`. One light list: the packer writes each light's shadow slot + 1
@@ -226,26 +221,12 @@ fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
     if (slot_plus == 0u || slot_plus > torch_table.count.x) {
         return 1.0;
     }
-    let slot = slot_plus - 1u;
-    // MONKEY (static torch cache): holes and pending uploads never sample stale layers.
-    let w = torch_table.positions[slot].w;
-    if (w <= 0.0) {
-        return 1.0;
-    }
+    // MODERN (lighting, step B2): the light's own cube, wherever the atlas holds it.
+    let l = torch_table.cubes[slot_plus - 1u];
     let Ps = P + N * TORCH_NORMAL_OFFSET;
-    let face = torch_face(Ps - torch_table.positions[slot].xyz);
-    let layer = slot * 6u + face;
-    // MONKEY (live bank rank): count.z is CPU-ready-filtered; holes must not consume live cubes.
-    // The projection stays on the static slot while the depth layer is compacted.
-    let live = (torch_table.count.z & (1u << slot)) != 0u;
-    let rank = countOneBits(torch_table.count.z & ((1u << slot) - 1u));
-    let depth_layer = select(layer, 96u + 6u * rank + face, live);
-    let s = shadow_hook::torch_map_shadow(
-        torch_table.view_projs[layer], i32(depth_layer), Ps, N, torch_depth, torch_samp,
-        TORCH_BIAS, torch_soft(), 1.0);
-    // `w` is the slot's cross-fade weight: a newly mapped light's shadow ramps in, a released
-    // one ramps out, instead of popping.
-    return mix(1.0, s, w);
+    return shadow_hook::torch_cube_shadow(
+        l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
+        TORCH_BIAS, torch_soft());
 #else
     return 1.0;
 #endif

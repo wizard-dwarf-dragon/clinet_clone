@@ -1137,8 +1137,7 @@ fn prepare_view_bind(
 /// array (Phase 3A: the shared [`super::torch_depth::TorchDepthImage`]'s `GpuImage` D2Array view —
 /// the same texture the entity receiver binds through its material) + static_gx's own comparison
 /// sampler (from [`super::torch_depth::TorchDepthTargets`]) and the `TorchTable` uniform packed from
-/// the extracted [`super::torch_depth::TorchShadowViews`] by the shared
-/// [`super::torch_depth::TorchTableUniform::pack`]. ALWAYS built (with `count = 0` and a zero table
+/// the atlas plan ([`super::torch_depth::TorchTablePacked`]). ALWAYS built (with `count = 0` and a zero table
 /// when the lane is off or absent) so the pipeline's group 3 is never left unbound — except while the
 /// shared image is not yet resident, when static_gx skips the frame (the node early-outs on a
 /// missing `GxTorchBind`).
@@ -1161,7 +1160,7 @@ fn prepare_torch_bind(
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     targets: Option<Res<super::torch_depth::TorchDepthTargets>>,
-    views: Option<Res<super::torch_depth::TorchShadowViews>>,
+    packed: Option<Res<super::torch_depth::TorchTablePacked>>,
     image: Option<Res<super::torch_depth::TorchDepthImage>>,
     images: Res<RenderAssets<GpuImage>>,
     cached: Option<ResMut<GxTorchBind>>,
@@ -1174,7 +1173,8 @@ fn prepare_torch_bind(
     let Some(gpu_image) = image.as_ref().and_then(|h| images.get(&h.0)) else {
         return;
     };
-    let table = super::torch_depth::TorchTableUniform::pack(views.as_deref());
+    // MODERN (lighting, step B2): the table `prepare_torch_depth` packed with the atlas squares.
+    let table = packed.map_or_else(bytemuck::Zeroable::zeroed, |p| p.0);
     let texture = gpu_image.texture.id();
     // The compare is on the BYTES, not on the source resource's change tick: `TorchShadowViews` is
     // republished every frame by the app lane whether or not anything in it moved, so a change
@@ -1234,10 +1234,8 @@ fn build_torch_bind(
         "static_gx_torch",
         &layout,
         &BindGroupEntries::sequential((
-            // MONKEY (live bank rank): the image's default D2Array view spans all 144 layers:
-            // 96 STATIC faces addressed by matrices plus 48 LIVE copies addressed by the
-            // ascending set-bit rank in `count.z`. (wgpu's default view for a
-            // multi-layer 2D texture; `torch_depth.rs` spells out the guarantee).
+            // MODERN (lighting, step B2): the image's default D2Array view spans every atlas
+            // page: the static pages and the live page (`count.z`).
             &gpu_image.texture_view,
             sampler,
             buffer.as_entire_binding(),

@@ -21,6 +21,9 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wgsl");
     // MONKEY (torch shadows Phase 1): the vertex-only depth-map shader for the interior-fixture pass.
     bevy::asset::embedded_asset!(app, "shaders/torch_depth.wgsl");
+    // MODERN (lighting, step B2): clears a cube face's square of the atlas and copies a static
+    // face into the live page.
+    bevy::asset::embedded_asset!(app, "shaders/torch_blit.wgsl");
 }
 
 #[cfg(test)]
@@ -62,6 +65,7 @@ mod tests {
         // 8 since 2016 added `sky_vertex.wgsl` (the sky's shared far-depth vertex stage);
         // 9 since the torch-shadow Phase 1 added `torch_depth.wgsl` (the interior depth map).
         // MONKEY (sky): 10 with `sky_fx.wgsl`, the sky's Enhanced/High library.
-        assert_eq!(found, 10, "the engine's shader set changed size");
+        // MODERN (lighting, step B2): 11 with `torch_blit.wgsl`, the shadow atlas's rect clear/copy.
+        assert_eq!(found, 11, "the engine's shader set changed size");
     }
 }

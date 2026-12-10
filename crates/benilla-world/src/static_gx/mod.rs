@@ -24,6 +24,7 @@ mod pool;
 mod render;
 pub use render::set_gx_prepass; // PERF (depth prepass): the `gxPrepass` CVar's lever
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
+mod torch_atlas; // MODERN (lighting, step B2): the light-shadow atlas allocator
 mod torch_casters; // MODERN (lighting, step B2): cubes draw the GPU's own static meshes
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
                  // MONKEY (world shadows): the snapshot the app's shadow lane builds its caster meshes from.
@@ -33,7 +34,7 @@ pub use torch_depth::TorchShadowViews; // MONKEY (torch shadows Phase 1): the ap
                                        // sites (`terrain_stream::spawn`, `benilla_app::entities::carried_light`) and read by both
                                        // torch caster gathers, so a fixture never casts its own body's shadow into its own map.
 pub use torch_casters::{cube_view_projs, TorchTerrainCell};
-pub use torch_depth::{torch_flame_inside_bounds, LightOwner, TORCH_RANGE};
+pub use torch_depth::{torch_flame_inside_bounds, LightOwner, SlotMask, TORCH_RANGE};
 // MONKEY (torch shadows Phase 3A): the shared depth image + table buffer every model material binds,
 // their startup constructor, the one-param main-world accessor, and the always-on wiring — used by
 // the asset foundation (`crate::assets`) and every material-building site; NOT gated on `enabled()`.
