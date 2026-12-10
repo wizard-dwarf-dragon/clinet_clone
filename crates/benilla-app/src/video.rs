@@ -185,8 +185,7 @@ pub(crate) struct VideoConfig {
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
-    /// Whether the STATIC WORLD (trees, buildings, foliage) casts realtime shadows and baked MCSH
-    /// terrain shadows are suppressed. Independent of [`Self::character_shadows`] — either drives
+    /// Whether the STATIC WORLD (trees, buildings, foliage) casts realtime shadows. Independent of [`Self::character_shadows`] — either drives
     /// the shared shadow rig (`character_shadow` / `world_shadow`).
     pub(crate) world_shadows: bool,
     /// Whether CHARACTERS (players, NPCs, creatures, mounts) cast realtime silhouettes instead of

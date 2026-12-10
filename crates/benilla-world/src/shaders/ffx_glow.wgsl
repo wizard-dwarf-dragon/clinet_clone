@@ -256,8 +256,8 @@ struct UnderLanes {
     // x the underwater clock in seconds reduced by `UW_CLOCK_PERIOD`, y the quality tier, z the
     // veil's mist and w its falls on (above the water).
     clock: vec4<f32>,
-    // The terrain shadow's window (`look.body.shadow`): centre XZ, half extent, valid.
-    shadow: vec4<f32>,
+    // Reserved: a free row until the water's lanes are rebuilt (W3).
+    reserved: vec4<f32>,
 };
 
 // ---- wu law: begin ----------------------------------------------------------------------------
@@ -1111,38 +1111,6 @@ struct FfxUwBlock {
 @group(0) @binding(6) var<uniform> uwb: FfxUwBlock;
 // The opaque world's linear depth (view Z, yards; 0 where nothing was drawn), the water's own.
 @group(0) @binding(7) var uw_depth: texture_2d<f32>;
-// The lighting sun's terrain shadow torus (`benilla_water::mcsh`, 1 shadowed), inside the window
-// `uwb.u.shadow`; the depth stands in, unread, while the window is not valid.
-@group(0) @binding(9) var uw_shadow: texture_2d<f32>;
-
-/// The map's north-west corner from its centre and the shadow torus's span, yards
-/// (`liquid.wgsl`'s `MAP_HALF_YD`, `MCSH_SPAN_YD`).
-const UW_MAP_HALF_YD: f32 = 17066.666;
-const UW_MCSH_SPAN_YD: f32 = 1066.6666;
-
-/// Whether the lighting sun reaches the ground at world point `p`, 1 lit and 0 shadowed: the
-/// terrain's MCSH there, read bilinearly across the torus, as `liquid.wgsl`'s `lighting_sun_mcsh`
-/// reads it for the bed seen from above. Lit outside the window.
-fn uw_sun_lit(p: vec3<f32>, win: vec4<f32>) -> f32 {
-    if (win.w < 0.5 || any(abs(p.xz - win.xy) >= vec2<f32>(win.z))) {
-        return 1.0;
-    }
-    let dims = vec2<i32>(textureDimensions(uw_shadow));
-    let t = fract((p.xz + vec2<f32>(UW_MAP_HALF_YD)) / UW_MCSH_SPAN_YD) * vec2<f32>(dims) - 0.5;
-    let i = vec2<i32>(floor(t));
-    let f = t - floor(t);
-    let s00 = uw_shadow_texel(i, dims);
-    let s10 = uw_shadow_texel(i + vec2<i32>(1, 0), dims);
-    let s01 = uw_shadow_texel(i + vec2<i32>(0, 1), dims);
-    let s11 = uw_shadow_texel(i + vec2<i32>(1, 1), dims);
-    return 1.0 - mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-}
-
-/// One texel of the shadow torus, its index wrapped.
-fn uw_shadow_texel(i: vec2<i32>, dims: vec2<i32>) -> f32 {
-    return textureLoad(uw_shadow, ((i % dims) + dims) % dims, 0).r;
-}
-
 /// The stock warp's reach kept, and the haze's: the water's own absorption replaces most of the
 /// haze's blur.
 const UW_WARP_KEEP: f32 = 0.7;
@@ -1163,8 +1131,9 @@ fn fs_combine_wave_improved(in: FullscreenVertexOutput) -> @location(0) vec4<f32
     // The receiving surface's facing from the depth's own derivatives, in uniform control flow.
     let n_recv = normalize(cross(dpdx(p), dpdy(p)) + vec3<f32>(0.0, 1e-7, 0.0));
     let scene = textureSample(in_tex, in_samp, uv);
-    let lit = uw_sun_lit(p, uw.shadow);
-    let sg = wu_post(clamp(scene.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), rd, z, n_recv, lit, uw);
+    // The caustic net from below is unshadowed: this pass has no sun shadow map (it goes in
+    // step H, the underwater view with it).
+    let sg = wu_post(clamp(scene.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), rd, z, n_recv, 1.0, uw);
     let bg = max(textureSample(blur_tex, in_samp, uv).rgb, vec3<f32>(0.0));
     let hazed = mix(sg, min(bg, vec3<f32>(1.0)), ffx.lane.z * UW_HAZE_KEEP);
     let outg = min(hazed + ffx.lane.x * bg * bg, vec3<f32>(1.0));

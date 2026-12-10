@@ -115,8 +115,7 @@ struct WowLight {
     sh_c13_r: vec4<f32>,
     sh_c13_g: vec4<f32>,
     sh_c13_b: vec4<f32>,
-    // xyz = the true c16 quad band (x²−y², per channel), live with the block above. `.w` is the
-    // `worldShadows` flag (`terrain.wgsl`'s MCSH gate reads `> 0.5`).
+    // xyz = the true c16 quad band (x²−y², per channel), live with the block above. `.w` is free.
     sh_c16: vec4<f32>,
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
     // x = the SIDN night fraction (1 overnight, 0 by day); yzw = the sun's SH DC at intensity 1.
@@ -163,73 +162,22 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
 
-// MONKEY (torch shadows Phase 3A): the ENTITY receiver's torch bindings — the SAME depth array
-// static_gx's group 3 samples (one shared `Image`, rendered by `static_gx::torch_depth`) and the
-// SAME 6416-byte table, riding the material's own group (`WowModelExt` bindings 91/92/93) because
-// a Bevy material draw sets groups 0/1/2 only. ALWAYS bound (the image and buffer exist from
-// startup), so no shader-def guards this block; only the fragment stage reads it. The struct is
-// std430 here and std140 in static_gx — identical bytes, every member is 16-aligned.
-struct TorchLight {
-    pos: vec4<f32>,
-    a: vec4<u32>,
-    b: vec4<u32>,
-}
-struct TorchTable {
-    // MODERN (lighting, step B2): byte-identical in all three receivers and `TorchTableUniform`.
-    // count (16 B): x high-water slot count, y soft*100, z the live atlas page, w reserved.
-    // cubes[128] (48 B each): position + cross-fade weight, then the light's atlas record
-    // (`shadow_hook::torch_face_rect`). Total 6160 bytes. A mismatch hides buildings.
-    count: vec4<u32>,
-    cubes: array<TorchLight, 128>,
-}
+// The light-shadow atlas and its table (`shadow_hook::TorchTable`) on this material's own group
+// (`WowModelExt` bindings 91/92/93): the same atlas static_gx's group 3 samples. Always bound.
 @group(#{MATERIAL_BIND_GROUP}) @binding(91) var torch_depth: texture_depth_2d_array;
 @group(#{MATERIAL_BIND_GROUP}) @binding(92) var torch_samp: sampler_comparison;
-@group(#{MATERIAL_BIND_GROUP}) @binding(93) var<storage, read> torch_table: TorchTable;
-// Reverse-Z receiver bias — KEEP IN SYNC with static_gx.wgsl's TORCH_BIAS (0.001, the known-good
-// value; larger detaches every shadow far from the torch).
-const TORCH_BIAS: f32 = 0.001;
-// NORMAL-OFFSET for entity receivers (yd): sample the map a hand's width OUTSIDE the surface along
-// its normal. An entity's caster is the CPU-skinned copy of the same body; the GPU-skinned receiver
-// differs by tiny pose/interpolation deltas, so with a plain depth compare every fragment sits a
-// hair BEHIND its own caster and the body shadows itself everywhere (a solid-black NPC in
-// interiorDebug 2, flickering shadows in the real render). Pushing the sample point out of the skin
-// makes self-occlusion impossible while a pillar or another character still casts onto it.
-const TORCH_NORMAL_OFFSET: f32 = 0.15;
-// MONKEY (torch caster selection, MIRRORED from static_gx.wgsl): the live PCF tap-radius scale,
-// unpacked from the table's `count.y` (stored x100 — the row is `vec4<u32>`).
-fn torch_soft() -> f32 {
-    return max(f32(torch_table.count.y & 0xffffu) * 0.01, 0.05);
-}
-// MONKEY (torch lane perf): below THIS much unshadowed direct contribution a fragment skips the
-// torch table scan and its four comparison taps entirely, because the shadow factor is multiplied
-// into that contribution and can therefore only ever subtract less than this from the frame.
-//
-// Sized off what the eye can see, not off "small": 1e-4 of linear light is well under one
-// 8-bit code even in a dark room. Most of the skips it buys are exact zeros anyway — the light IS
-// 0 past the fixture's reach and on a surface facing away — so the threshold only has to be small
-// enough to be invisible, never large enough to be useful.
-const TORCH_SKIP_EPS: f32 = 1e-4;
+@group(#{MATERIAL_BIND_GROUP}) @binding(93) var<storage, read> torch_table: shadow_hook::TorchTable;
 
-// MONKEY (Phase 5, MIRRORED from static_gx.wgsl — keep in sync): the cube face that contains
-// direction `d` (fixture → fragment) — the major axis, signed. Face order is the contract with
-// `benilla_app::torch_shadow::cube_view_projs`: 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z.
-// (torch_face lives in shadow_hook since step B2.)
-
-// MODERN (lighting, step B): THE visibility question on an entity — how much of light `i` (its
-// index in `wow_light.points`) reaches `P`: the light's own shadow cube, found through the slot the
-// packer wrote into its colour row's `.w` (slot + 1, 0 = none); 1 where it has none; a shadow ray
-// later. MIRRORS static_gx.wgsl's `point_visibility` (keep in sync).
+// MODERN (lighting, step B): how much of light `i` (its index in `wow_light.points`) reaches `P`:
+// its own shadow cube, found through the slot + 1 the packer wrote into its colour row's `.w`
+// (0 = none, visibility 1); a shadow ray later.
 fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
     let slot_plus = u32(wow_light.points[2u * i + 1u].w + 0.5);
     if (slot_plus == 0u || slot_plus > torch_table.count.x) {
         return 1.0;
     }
-    // MODERN (lighting, step B2): the light's own cube, wherever the atlas holds it.
-    let l = torch_table.cubes[slot_plus - 1u];
-    let Ps = P + N * TORCH_NORMAL_OFFSET;
-    return shadow_hook::torch_cube_shadow(
-        l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
-        TORCH_BIAS, torch_soft());
+    return shadow_hook::light_shadow(torch_table.cubes[slot_plus - 1u], torch_table.count, P, N,
+        torch_depth, torch_samp);
 }
 
 // Vanilla M2 cutout alpha-test reference (224/255 on ≤ WotLK) — kept in sync with
@@ -516,11 +464,8 @@ fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>) -> vec3<f
         let to_light = pos_range.xyz - P;
         let d2 = dot(to_light, to_light);
         let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
-        // Only where the light lands at all: the shadow taps are the expensive half.
-        let lands = light_hook::point_atten(d2, pos_range.w) * max(dot(s.n, to_light), 0.0)
-            * inverseSqrt(max(d2, 1e-8)) * max(c.r, max(c.g, c.b));
         var vis = 1.0;
-        if (lands > TORCH_SKIP_EPS) {
+        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
             vis = point_visibility(idx, P, s.n);
         }
         sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
@@ -551,10 +496,8 @@ fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let c = light_hook::point_color_linear(wow_light.points[2u * i + 1u].rgb) * gain;
-        let lands = light_hook::point_atten(d2, pos_range.w) * max(dot(s.n, to_light), 0.0)
-            * inverseSqrt(max(d2, 1e-8)) * max(c.r, max(c.g, c.b));
         var vis = 1.0;
-        if (lands > TORCH_SKIP_EPS) {
+        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
             vis = point_visibility(i, P, s.n);
         }
         sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
@@ -1089,8 +1032,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The detail-doodad LOD bias (`0x6813f4`): on the atlases whose alpha pyramid is binary below
     // mip 0 it keeps every fragment below full alpha, so the fade erodes per pixel, not per leaf.
     // wgpu has no sampler LOD bias and the sampler is shared with unbiased batches, so it goes on
-    // this sample. Clutter's tint is white and its vertex colour the MCSH grey, so `* vo.color`
-    // reproduces Bevy's fold.
+    // this sample. Clutter's tint is white and it has no vertex colour (`* vo.color` is for
+    // batches that do).
     if (m.clutter_fade.w > 0.5) {
 #ifdef VERTEX_UVS_A
         var biased = textureSampleBias(

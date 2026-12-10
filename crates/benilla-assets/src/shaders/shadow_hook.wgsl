@@ -5,9 +5,8 @@
 // benilla's receivers — `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl` — call `realtime_shadow`
 // instead of each hand-rolling the fetch + fades. Adding or changing the realtime shadow now touches
 // THIS file only; the three receiver shaders (the ones that blanked the terrain when edited by hand)
-// stay untouched. The receivers keep their own downstream gating (terrain's MCSH suppression + spec
-// gate, the model's interior/rig-skin exclusion + ambient-preserving apply, static_gx's ambient arm)
-// — those are lighting composition, not shadow sampling, so they belong to each receiver.
+// stay untouched. How each receiver applies the factor is lighting composition, not shadow
+// sampling, so it belongs to the receiver.
 //
 // It is a no-op whenever no shadow sun exists: the only Bevy `DirectionalLight` benilla ever spawns
 // is the shadow rig's (`benilla_app::shadow_core`), so `lights.n_directional_lights == 0` exactly
@@ -212,7 +211,7 @@ const TORCH_PCSS_WIDE: f32 = 1.5;
 // correction must NOT do is walk so far that a tap on a real OCCLUDER also passes - that is
 // peter-panning, a shadow lifting off its contact - so it is clamped at `TORCH_SLOPE_MAX * bias`.
 //
-// THE ARITHMETIC - and a CORRECTION to round 3's. The receivers' `TORCH_NORMAL_OFFSET` note prices
+// THE ARITHMETIC - and a CORRECTION to round 3's. The old receivers' normal-offset note priced
 // all of this in "yards of RAY distance", which is not what `textureSampleCompareLevel` compares:
 // the stored value is `ndc.z` on the cube FACE the fragment lands in, and under a perspective
 // projection that is a function of the VIEW-SPACE Z - the component along the FACE AXIS - not of
@@ -376,6 +375,42 @@ fn torch_face_rect(a: vec4<u32>, b: vec4<u32>, face: u32, live_page: u32) -> vec
     );
 }
 
+// MODERN (lighting, step B2): the light-shadow table, declared ONCE for every receiver (each
+// binds it itself until step M's shared scene bindings). Mirrors `TorchTableUniform`, 6160 bytes:
+// `count` = x high-water slot count, y soft x 100 (low 16 bits), z the live atlas page, w reserved;
+// then per light its position + cross-fade weight and its atlas record (`torch_face_rect`).
+struct TorchLight {
+    pos: vec4<f32>,
+    a: vec4<u32>,
+    b: vec4<u32>,
+}
+struct TorchTable {
+    count: vec4<u32>,
+    cubes: array<TorchLight, 128>,
+}
+
+// Reverse-Z receiver bias: keeps a surface from shadowing itself; larger detaches real shadows.
+const LIGHT_SHADOW_BIAS: f32 = 0.001;
+// The receiver point is moved this far (yd) along its own normal before the lookup. With the
+// receiver-plane slope bias (`TORCH_SLOPE_MAX`) it keeps a knee-high fixture's pool free of acne
+// out to ~10 yd; a bigger constant would detach real shadows.
+const LIGHT_SHADOW_NORMAL_OFFSET: f32 = 0.15;
+
+// A light's visibility at `P` (normal `N`) from its own cube `l`, `count` the table's header.
+fn light_shadow(
+    l: TorchLight,
+    count: vec4<u32>,
+    P: vec3<f32>,
+    N: vec3<f32>,
+    depth_tex: texture_depth_2d_array,
+    comp: sampler_comparison,
+) -> f32 {
+    // The tap radius (stored x100), floored so a zero table cannot collapse the kernel.
+    let soft = max(f32(count.y & 0xffffu) * 0.01, 0.05);
+    return torch_cube_shadow(l.pos, l.a, l.b, count.z, P + N * LIGHT_SHADOW_NORMAL_OFFSET, N,
+        depth_tex, comp, LIGHT_SHADOW_BIAS, soft);
+}
+
 // THE shadow-cube lookup for one light: `pos` = light position + cross-fade weight, `a`/`b` its
 // atlas record, `Ps` the (normal-offset) receiver point, `N` its normal. Returns the light's
 // visibility, `mix(1, shadow, weight)`. `soft` is the base tap radius at a 512² face.
@@ -416,7 +451,7 @@ fn torch_cube_shadow(
 //                  walked along (see `TORCH_SLOPE_MAX`). It need not be unit and may be the zero
 //                  vector - the M2 corpus authors those, and a zero normal simply switches the
 //                  slope term off, leaving the constant bias exactly as it was. Callers pass the
-//                  SAME normal they already offset `world_pos` along (`TORCH_NORMAL_OFFSET`), so
+//                  SAME normal they already offset `world_pos` along (`LIGHT_SHADOW_NORMAL_OFFSET`), so
 //                  the offset point and the plane through it agree by construction.
 //   - `depth_tex`/`comp`  the group-3 depth array + `GreaterEqual` comparison sampler.
 //   - `bias`       reverse-Z receiver bias (nudges the compare ref up to kill self-shadow acne).

@@ -1369,8 +1369,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ),
     // Benilla's opt-in realtime shadow-map path, split into two INDEPENDENT lanes over one shared
     // shadow rig (one sun / one map). `worldShadows` = the static world (trees, buildings, foliage)
-    // casts realtime shadows and baked MCSH terrain shadows switch off; `characterShadows` =
-    // players/NPCs/creatures/mounts cast realtime silhouettes instead of the legacy oval blob.
+    // casts realtime shadows; `characterShadows` = players/NPCs/creatures/mounts cast realtime
+    // silhouettes.
     //
     // `ours(...)`, not `same(...)`: the reference has no realtime shadow at all — it bakes MCSH
     // into the terrain and draws an oval under every unit — so there is no registered default for
@@ -1381,8 +1381,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "worldShadows",
         "1",
         "benilla's own: the static world (trees, buildings, alpha-tested foliage) casts a realtime \
-         shadow and the baked MCSH terrain shadows stand aside; the reference bakes and has no \
-         such switch",
+         shadow; the reference bakes its terrain shadow and has no such switch",
     ),
     ours(
         "characterShadows",

@@ -56,7 +56,7 @@ const MAX_DIRTY_FRAMES: u32 = 600;
 /// Per-vertex word: the item index in bits 0..16, flag bits above, as `static_gx.wgsl` reads it.
 pub const ATTRIBUTE_GX_WORD: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Word", 988_101, VertexFormat::Uint32);
-/// Per-vertex point-light anchor: the placement's world origin, as in `wow_model.wgsl`.
+/// Per-vertex placement anchor: the placement's world origin, the foliage wind's pivot.
 pub const ATTRIBUTE_GX_ANCHOR: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Anchor", 988_102, VertexFormat::Float32x3);
 
@@ -64,7 +64,6 @@ const WORD_WRAP_X: u32 = 1 << 16;
 const WORD_WRAP_Y: u32 = 1 << 17;
 const WORD_UNLIT: u32 = 1 << 18;
 const WORD_FOG_OFF: u32 = 1 << 19;
-const WORD_SHADE_LIT: u32 = 1 << 20;
 const WORD_TEXTURED: u32 = 1 << 21;
 // The WMO lane, the entity path's material facts as bits. model_flags.x: a WMO surface.
 const WORD_WMO: u32 = 1 << 22;
@@ -78,13 +77,9 @@ const WORD_WINDOW: u32 = 1 << 26;
 // The batch authors vertex colours. White passes every lane unchanged except INT's
 // ×(1 + 4·MOCV.a) self-illumination, which a colourless entity batch skips, so it keys on this.
 const WORD_HAS_VC: u32 = 1 << 27;
-// `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site (`0x69e4ad`). Not
-// `WORD_SHADE_LIT`, so lifting the shader's `min(I, 1)` cap leaves this at 1.0.
-const WORD_MATTE: u32 = 1 << 28;
-// MONKEY (wind): classified alpha-tested tree/bush foliage; bits 30-31 remain free.
+// MONKEY (wind): classified alpha-tested tree/bush foliage; bits 20, 28, 30 and 31 are free.
 const WORD_FOLIAGE_WIND: u32 = 1 << 29;
-// An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
-// flags.z && !flags.x`: SH-probe light from its record slot, interior fog, no live point lights.
+// An interior M2 prop is WORD_INTERIOR with WORD_WMO clear: interior fog and the indoor sky share.
 
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.
 pub fn enabled() -> bool {
@@ -180,11 +175,8 @@ struct GxItem {
     two_sided: bool,
     unlit: bool,
     fog_off: bool,
-    shade_lit: bool,
     wrap_x: bool,
     wrap_y: bool,
-    /// The `ShadeSel::Matte` sun family, intensity fixed at 1.0.
-    matte: bool,
     wmo: Option<GxItemWmo>,
     prop: Option<GxItemProp>,
     /// `Some(uid)` on a fader item: the placement it exiles with.
@@ -464,19 +456,11 @@ impl StaticGx {
         if b.prop.is_some() && prop_lane_disabled() {
             return false;
         }
-        // WMO group batches light on the FFP N·L and skip this. ADT doodads and MODD props are one
-        // class (`CMapDoodadDef`), `Matte` at 1.0: the 2.5 is the entity light node's, which
-        // neither has. `Shaded` reads 0.5; `Lit` has no producer here and is a backstop.
-        let (shade_lit, matte) = match (&b.wmo, &b.prop, b.shade) {
-            (Some(_), _, _) => (false, false),
-            (None, _, ShadeSel::Matte) => (false, true),
-            (None, _, ShadeSel::Lit) => (true, false),
-            (None, _, ShadeSel::Shaded) => (false, false),
-            _ => {
-                self.declined[2] += 1;
-                return false;
-            }
-        };
+        // An authored light rig (the glue booth) stays on the entity path.
+        if b.wmo.is_none() && matches!(b.shade, ShadeSel::Rig) {
+            self.declined[2] += 1;
+            return false;
+        }
         let foliage_wind = foliage_wind_batch(&b.object.label, b.blend, b.wmo.is_some());
         if foliage_wind {
             log_foliage_classification(&b.object.label);
@@ -595,8 +579,6 @@ impl StaticGx {
             two_sided: b.two_sided,
             unlit: b.unlit,
             fog_off: matches!(b.fog_policy, benilla_formats::FogPolicy::Off),
-            shade_lit,
-            matte,
             wrap_x: b.geometry.wrap_x,
             wrap_y: b.geometry.wrap_y,
             wmo,
@@ -1003,7 +985,7 @@ mod tests {
         b.prop = Some(mk(&rooms_a, Some(12)));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::ONE, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Shaded;
+        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_b, None));
         assert!(gx.divert(b));
         assert!(gx.cells.is_empty() && gx.wmos.is_empty());
@@ -1017,8 +999,6 @@ mod tests {
             .collect();
         assert_eq!(sets, vec![0, 0, 1]);
         assert_eq!(region.items[0].prop.as_ref().unwrap().slot, Some(11));
-        assert!(region.items[0].matte, "Matte is the prop lane's own bit");
-        assert!(!region.items[2].matte, "Shaded stays the 0.5 family");
         gx.clear();
         assert!(gx.props.is_empty() && gx.world.props.is_empty());
     }

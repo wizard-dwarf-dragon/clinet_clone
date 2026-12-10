@@ -66,7 +66,7 @@ pub fn spawn_model_entities(
     transform: Transform,
     // The placement's pick identity: a diverted batch spawns no entity, so its lane carries this.
     object: &Arc<crate::interact::WorldObject>,
-    // The MCSH terrain shade at the base; WMO group geometry and interior props ignore it.
+    // The light family (`ShadeSel`); WMO group geometry and interior props ignore it.
     shade: ShadeSel,
     // Where an interior M2 prop's light comes from, carried in `MeshTag` on every batch, cards
     // included: its SH-probe slot, or the room's day/night lane when the table had none.

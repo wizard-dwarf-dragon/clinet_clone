@@ -32,9 +32,9 @@ use benilla_world::lighting::{PropProbeSlot, PropProbes};
 use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
 use benilla_world::terrain_stream::{
-    build_collider_task, doodad_ground_shade, fold_interior_probe, hex_word, m2_anim_bound,
-    m2_fade, placement_collider_data, point_light, spawn_model_entities, PendingCollider,
-    PropLobeLight, ShadeResolve, SpawnedModel, TerrainStreamer,
+    build_collider_task, fold_interior_probe, hex_word, m2_anim_bound, m2_fade,
+    placement_collider_data, point_light, spawn_model_entities, PendingCollider, PropLobeLight,
+    SpawnedModel,
 };
 
 use super::{GameObjects, ModelHandle, VisualAttached};
@@ -156,9 +156,6 @@ pub(super) fn spawn_wmo_gameobject_props(
     mut tint_reg: ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
     mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
     mut probes: ResMut<PropProbes>,
-    // An exterior prop's one-shot MCSH sample, as the reference's queue drain `0x698c50` takes it.
-    streamer: Option<Res<TerrainStreamer>>,
-    adt_tiles: Res<Assets<benilla_assets::AdtTile>>,
     time: Res<Time>,
     mut hosts: Query<(Entity, &GlobalTransform, &mut WmoProps)>,
 ) {
@@ -195,24 +192,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 commands.entity(entity).add_child(anchor);
                 anchor
             });
-            // An exterior prop's sun scale is its own doodad's, not its host's: the reference
-            // samples MCSH once at the doodad's footprint as its pending queue drains it
-            // (`0x698c50`) and freezes 1.0 lit or 0.5 shadowed. A tile not resident answers lit, as
-            // the reference's null-tile legs do; the interior lane never reads the selector.
-            let shade = if prop.interior.is_some() {
-                ShadeSel::Matte
-            } else {
-                let world = host_world.mul_transform(prop.local).translation;
-                match streamer
-                    .as_deref()
-                    .map(|st| doodad_ground_shade(st, &adt_tiles, world))
-                {
-                    Some(ShadeResolve::Ready(true)) => ShadeSel::Shaded,
-                    Some(ShadeResolve::Ready(false)) | None => ShadeSel::Matte,
-                    // A resident tile still decoding defers the prop a frame, as on the terrain.
-                    Some(ShadeResolve::Pending) => return true,
-                }
-            };
+            let shade = ShadeSel::Matte;
             let (radius, center) = m2_fade(&m.bounds, prop.local.scale.x);
             let anim_bound = m2_anim_bound(&m.bounds);
             // Fold an interior prop's light once, through the host's current pose (module docs).

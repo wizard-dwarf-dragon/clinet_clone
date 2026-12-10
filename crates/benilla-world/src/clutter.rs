@@ -18,7 +18,7 @@ use benilla_assets::LockRecover;
 use benilla_assets::{AssetSet, WorldAssets};
 use benilla_formats::{
     load_ground_effect_catalog, load_m2_mesh, scatter_ground_doodads, ChunkMesh,
-    GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh, SHADOW_MAP_SIZE,
+    GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh,
 };
 
 /// Loads the ground-effect catalog at startup and runs the per-chunk build and teardown.
@@ -218,34 +218,6 @@ const CLUTTER_TUFT_HEIGHT: f32 = 3.0;
 /// Most chunks built per frame, so an arrival in a dense area spreads over a few frames.
 const CLUTTER_BUILDS_PER_FRAME: usize = 8;
 
-/// The reference's per-tuft detail-doodad diffuse, picked from the chunk's MCSH map at the
-/// placement: `0xFFFFFFFF` lit, `0xFFC0C0C0` shadowed. Baked into the vertex colour.
-const MCSH_LIT: f32 = 1.0;
-const MCSH_SHADOWED: f32 = 192.0 / 255.0; // 0xC0 / 0xFF
-
-/// The MCSH tint at a world position; lit when the chunk has no MCSH or the point falls outside.
-/// MCSH is 64×64, row-major, rows running south and columns east from the chunk's NW corner.
-fn mcsh_tint_at(chunk: &ChunkMesh, world: [f32; 3]) -> f32 {
-    let Some(shadow) = chunk.shadow.as_ref() else {
-        return MCSH_LIT;
-    };
-    let nw_x = chunk.positions[0][0];
-    let nw_y = chunk.positions[0][1];
-    let south = (nw_x - world[0]) / benilla_formats::TILE_SIZE * 16.0; // 0..1 across the chunk
-    let east = (nw_y - world[1]) / benilla_formats::TILE_SIZE * 16.0;
-    if !(0.0..=1.0).contains(&south) || !(0.0..=1.0).contains(&east) {
-        return MCSH_LIT;
-    }
-    let n = SHADOW_MAP_SIZE as usize;
-    let row = ((south * n as f32) as usize).min(n - 1);
-    let col = ((east * n as f32) as usize).min(n - 1);
-    if shadow[row * n + col] >= 128 {
-        MCSH_SHADOWED
-    } else {
-        MCSH_LIT
-    }
-}
-
 /// The MCNR normal (WoW space) at the outer-grid vertex nearest a position, the ground under a
 /// tuft; `+Z` when the chunk has no MCNR.
 fn terrain_normal_at(chunk: &ChunkMesh, world: [f32; 3]) -> [f32; 3] {
@@ -261,10 +233,9 @@ fn terrain_normal_at(chunk: &ChunkMesh, world: [f32; 3]) -> [f32; 3] {
     chunk.normals[row * 17 + col]
 }
 
-/// A scattered placement with its baked MCSH tint and ground normal.
+/// A scattered placement with its ground normal.
 struct ShadedPlacement {
     placement: GroundDoodadPlacement,
-    tint: f32,
     /// The ground normal under the tuft, in Bevy space, on every vertex: here the MCNR normal of
     /// the nearest outer-grid vertex ([`terrain_normal_at`]). The reference uses the plane of the
     /// cell's centre-fan triangle the tuft lands in (planes built at `0x6bfec1`–`0x6bfefe`, the
@@ -272,7 +243,7 @@ struct ShadedPlacement {
     ground_normal: [f32; 3],
 }
 
-/// Scatter a tile's clutter into [`ClutterChunk`]s, tint and normal baked, building no meshes.
+/// Scatter a tile's clutter into [`ClutterChunk`]s, normals baked, building no meshes.
 pub(crate) fn scatter_tile_clutter(
     commands: &mut Commands,
     chunks: &[ChunkMesh],
@@ -285,7 +256,6 @@ pub(crate) fn scatter_tile_clutter(
     for chunk in chunks {
         let mut by_model: HashMap<String, Vec<ShadedPlacement>> = HashMap::new();
         for placement in scatter_ground_doodads(chunk, catalog, tile_x, tile_y, density) {
-            let tint = mcsh_tint_at(chunk, placement.position);
             let ground_normal =
                 wow_to_bevy(terrain_normal_at(chunk, placement.position)).to_array();
             by_model
@@ -293,7 +263,6 @@ pub(crate) fn scatter_tile_clutter(
                 .or_default()
                 .push(ShadedPlacement {
                     placement,
-                    tint,
                     ground_normal,
                 });
         }
@@ -321,7 +290,7 @@ pub(crate) fn scatter_tile_clutter(
 }
 
 /// Build one chunk's clutter: each model's instances merged into one mesh per submesh, every tuft's
-/// transform, tint and ground normal baked in, spawned as children of `chunk_entity`.
+/// transform and ground normal baked in, spawned as children of `chunk_entity`.
 fn build_chunk_clutter(
     chunk_entity: Entity,
     models: &[(String, Vec<ShadedPlacement>)],
@@ -361,7 +330,6 @@ fn build_chunk_clutter(
             let mut wind = Vec::with_capacity(vcount);
             // The ground normal under each tuft, never the blade's own M2 normal.
             let mut normals = Vec::with_capacity(vcount);
-            let mut colors = Vec::with_capacity(vcount);
             let mut indices = Vec::with_capacity(sub.indices.len() * placements.len());
             for sp in placements {
                 let d = &sp.placement;
@@ -371,21 +339,15 @@ fn build_chunk_clutter(
                 // The reference's random per-tuft scale, in [0.9, 1.1].
                 let inst_scale = d.scale;
                 let phase = tuft_phase(origin);
-                // One tint per tuft. The reference makes the grey the lit material (colour material
-                // on ambient and diffuse, `0x59cfec`), `clamp(grey × light) × texture`; the shader
-                // multiplies it outside the clamp, `texture × grey × clamp(light)`, so under light
-                // above 1.0 a shadowed tuft comes out darker than the reference's.
-                let tint = [sp.tint, sp.tint, sp.tint, 1.0];
                 for (i, p) in sub.positions.iter().enumerate() {
                     positions.push((rot * (wow_to_bevy(*p) * inst_scale) + origin).to_array());
                     uvs.push(sub.uvs[i]);
                     wind.push([((p[2] - min_z) / height_span).clamp(0.0, 1.0), phase]);
                     normals.push(sp.ground_normal);
-                    colors.push(tint);
                 }
                 indices.extend(sub.indices.iter().map(|idx| base + idx));
             }
-            let mesh = meshes.add(clutter_mesh(positions, uvs, wind, normals, colors, indices));
+            let mesh = meshes.add(clutter_mesh(positions, uvs, wind, normals, indices));
             // The detail-doodad pass owns the render state, never the batch: the reference sets one
             // for every tuft (`0x6b2b80`: alpha blend, ALPHAREF `detailDoodadAlpha`, cull off,
             // depth write on), and its per-slot draw `0x6b2d60` binds only the texture.
@@ -458,7 +420,6 @@ fn clutter_mesh(
     uvs: Vec<[f32; 2]>,
     wind: Vec<[f32; 2]>,
     normals: Vec<[f32; 3]>,
-    colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
 ) -> Mesh {
     let mut mesh = Mesh::new(
@@ -470,8 +431,6 @@ fn clutter_mesh(
     // MONKEY (wind): second UV set enables VERTEX_UVS_B only for clutter meshes.
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, wind);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    // The MCSH tint, under the `VERTEX_COLORS` def the shader's clutter path reads.
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -483,7 +442,6 @@ pub fn warm_clutter_mesh() -> Mesh {
         vec![[0.0, 0.0]; 3],
         vec![[0.0, 0.0]; 3],
         vec![[0.0, 1.0, 0.0]; 3],
-        vec![[1.0; 4]; 3],
         vec![0, 1, 2],
     )
 }

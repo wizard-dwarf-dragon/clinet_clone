@@ -18,7 +18,6 @@ use bevy::window::PrimaryWindow;
 
 use crate::body::{body_lanes, transparency_clarity, transparency_floor, BodyLook, BODY_FLOATS};
 use crate::lighting::WowLighting;
-use crate::mcsh::WaterShadowWindow;
 use crate::view::WorldCamera;
 use benilla_world::liquid::{
     RippleAniso, RippleStats, WaterQuality, LOOK_BODY, LOOK_COMPOSITE, LOOK_DETAIL, LOOK_GRADE,
@@ -380,7 +379,6 @@ pub(crate) struct LookSources<'w, 's> {
     bias: Query<'w, 's, &'static MipBias, With<WorldCamera>>,
     camera: Query<'w, 's, &'static Camera, With<WorldCamera>>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-    shadow: Res<'w, WaterShadowWindow>,
     dev: Res<'w, crate::dev_state::DebugState>,
     loss: Local<'s, LossTable>,
 }
@@ -402,7 +400,7 @@ impl LookSources<'_, '_> {
             depth_falloff: falloff,
             ..self.look.body.clone()
         };
-        let body = body_lanes(light, dome, &look, self.shadow.lanes());
+        let body = body_lanes(light, dome, &look);
         let target = self
             .camera
             .iter()

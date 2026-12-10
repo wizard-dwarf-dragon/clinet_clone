@@ -799,7 +799,6 @@ fn stream_terrain(
             extension: TerrainExtension {
                 layer_array: adt.layer_array.clone(),
                 alpha_array: adt.alpha_array.clone(),
-                shadow_array: adt.shadow_array.clone(),
                 normal_array: adt.normal_array.clone(),
                 params: Vec4::new(benilla_formats::TERRAIN_LAYER_TILES, 0.0, 0.0, 0.0),
                 light_buf: shared_light.0.clone(),
@@ -1369,8 +1368,7 @@ fn handoff_straddlers(
 }
 
 /// Return to the pending count every placement and prop that was awaiting one of these
-/// just-requested ground tiles; the spawner then holds each on the tile's decode and reads its
-/// real MCSH.
+/// just-requested ground tiles.
 fn resume_awaited(placements: &mut Placements, fresh: &[(i32, i32)]) {
     let arrived = |at: Vec3| {
         let wow = bevy_to_wow(at);

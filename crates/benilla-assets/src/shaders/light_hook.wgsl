@@ -180,6 +180,18 @@ fn point_atten(d2: f32, range: f32) -> f32 {
     return POINT_GAIN * w * w / (d2 + POINT_CORE_YD * POINT_CORE_YD);
 }
 
+// Below this much unshadowed light (linear, well under one 8-bit code even in a dark room) a
+// receiver skips the light's visibility lookup: the shadow can only take away less than this.
+const POINT_SKIP_EPS: f32 = 1e-4;
+
+// How much of light `c` (linear, gains applied) lands on normal `n` from `to_light` (`d2` its
+// squared length), before shadow: what decides whether its visibility is worth asking. 0 past
+// the reach and on a surface facing away.
+fn point_lands(n: vec3<f32>, to_light: vec3<f32>, d2: f32, range: f32, c: vec3<f32>) -> f32 {
+    return point_atten(d2, range) * max(dot(n, to_light), 0.0) * inverseSqrt(max(d2, 1e-8))
+        * max(c.r, max(c.g, c.b));
+}
+
 // One local light on a surface: `to_light` from the point to the fixture, `c` its linear colour
 // (`point_color_linear` x any gain), `range` its reach, `shadow` its visibility 0..1. Diffuse and
 // GGX shine on the bumped normal, as the sun's.

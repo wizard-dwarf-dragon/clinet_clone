@@ -20,6 +20,8 @@
 }
 // MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
 #import benilla::monkey_frame
+// The sun's shadow map (the same fetch every surface reads).
+#import benilla::shadow_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission and magma fog resistance.
@@ -67,9 +69,6 @@ const PROBE_TAPS_MAX: i32 = 3;
 @group(#{MATERIAL_BIND_GROUP}) @binding(119) var sky_lut: texture_cube<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(120) var water_occl: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(121) var floor_occ: texture_2d<f32>;
-// The lighting sun's terrain shadow around the camera (`benilla_water::mcsh`): the ADT chunks' MCSH
-// bytes, 1 shadowed, in a 2048² torus over 32×32 chunks; one lit texel while it is not built.
-@group(#{MATERIAL_BIND_GROUP}) @binding(122) var water_shadow: texture_2d<f32>;
 #ifdef WATER_SCENE_DEPTH
 // The opaque world's linear depth behind each pixel (`liquid::hiz`): view Z in yards, written after
 // the opaque pass inside the water's screen rectangle, 0 where nothing was drawn. A texel outside
@@ -207,8 +206,8 @@ struct WaterBody {
     // The refraction's strength, its largest offset as a share of the view height, the probe's
     // re-fog and the floor occluder's (1 on).
     refr: vec4<f32>,
-    // The terrain shadow's window: its centre's x and z and its half extent in yards, valid (1).
-    shadow: vec4<f32>,
+    // Reserved: a free row until the water's lanes are rebuilt (W3).
+    reserved: vec4<f32>,
     // x the sun's share (debug), y the deep stop's ceiling, z the night weight (debug), w the
     // share of the authored bed floor a known bed keeps (the owner's transparency, 0 to 1).
     spare: vec4<f32>,
@@ -256,8 +255,8 @@ struct UnderLanes {
     // x the underwater clock in seconds reduced by `UW_CLOCK_PERIOD`, y the quality tier, z the
     // veil's mist and w its falls on (above the water).
     clock: vec4<f32>,
-    // The terrain shadow's window (`look.body.shadow`): centre XZ, half extent, valid.
-    shadow: vec4<f32>,
+    // Reserved: a free row until the water's lanes are rebuilt (W3).
+    reserved: vec4<f32>,
 };
 
 // The Improved Water preview's rows (`benilla_water`'s `preview`), the last member of
@@ -5076,7 +5075,7 @@ struct BodyIn {
     auth_t: f32,
     // A WMO interior pool: lit by 1, as the reference draws it.
     unlit: bool,
-    // ADT water, which the terrain's shadow covers.
+    // ADT water (a terrain tile's liquid, not a WMO's).
     adt: bool,
 };
 
@@ -5132,23 +5131,22 @@ fn body_lift(a_g: vec3<f32>, lift: f32) -> vec3<f32> {
     return lift * a_g / max(max(a_g.r, max(a_g.g, a_g.b)), max(lift, 1e-4));
 }
 
-/// The map's north-west corner from its centre, 32 ADT tiles, and the shadow torus's span, 32 MCNK
-/// chunks of 64 MCSH texels, in yards (`benilla_water::mcsh`'s `MAP_HALF_YD`, `MCSH_SPAN_YD`).
-const MAP_HALF_YD: f32 = 17066.666;
-const MCSH_SPAN_YD: f32 = 1066.6666;
-
-/// Whether the lighting sun reaches the surface point `world_pos` over a water column `column`
-/// yards deep, 1 lit and 0 shadowed: the terrain's MCSH at the ground point the sun's ray through
-/// the surface meets, read bilinearly across the torus (the terrain clamps each chunk's block half
-/// a texel in). Lit outside the shadow's window.
-fn lighting_sun_mcsh(world_pos: vec3<f32>, column: f32) -> f32 {
-    let win = water_reflect.look.body.shadow;
+/// Whether the lighting sun reaches the ground under the surface point `world_pos` over a water
+/// column `column` yards deep, 1 lit and 0 shadowed: the sun's shadow map at the point the sun's
+/// ray through the surface meets the column's floor (16 yd at most), faded at night and past the
+/// shadow range as every surface's sun shadow is.
+fn water_sun_vis(world_pos: vec3<f32>, column: f32) -> f32 {
     let l = normalize(wow_light.light_sun.xyz);
-    let g = world_pos.xz + l.xz * (min(max(column, 0.0), 16.0) / max(-l.y, 0.2));
-    let inside = win.w > 0.5 && all(abs(g - win.xy) < vec2<f32>(win.z));
-    let uv = fract((g + vec2<f32>(MAP_HALF_YD)) / MCSH_SPAN_YD);
-    let shadowed = textureSampleLevel(water_shadow, ripples_samp, uv, 0.0).r;
-    return select(1.0, 1.0 - shadowed, inside);
+    let g = world_pos + l * (min(max(column, 0.0), 16.0) / max(-l.y, 0.2));
+    let p = vec4<f32>(g, 1.0);
+    return shadow_hook::realtime_shadow(
+        p,
+        vec3<f32>(0.0, 1.0, 0.0),
+        (view.view_from_world * p).z,
+        distance(g, view.world_position),
+        wow_light.wmo_fog_params.z,
+        shadow_hook::sun_shadow_w(wow_light.fog_params.z),
+    );
 }
 
 /// The light on the body and on foam, linear: the sky's irradiance seen through the open share of
@@ -5162,12 +5160,11 @@ struct Irr {
 /// `vis` (`g` the sky's open share, `b` the sun's, [`body_visibility`]): the body takes the
 /// chroma-bounded rows, foam the rows in the terrain light's colour, both at the terrain's
 /// open-sky luminance (`benilla_water::body::body_light`), so open foam is 1.12's `FOAM_COLOR·lit`
-/// and shadowed foam darkens without changing hue. On ADT water the sun is also under the terrain's
-/// MCSH at the ground its ray meets; in shadow it keeps `e_sky.w` of itself, so shadowed water
-/// darkens as the terrain's `terrainp_s.bls` law darkens the bank beside it (0.7 in gamma).
-fn body_irradiance(world_pos: vec3<f32>, column: f32, vis: vec4<f32>, adt: bool) -> Irr {
+/// and shadowed foam darkens without changing hue. The sun is also under its shadow map at the
+/// ground its ray meets ([`water_sun_vis`]); in shadow it keeps `e_sky.w` of itself.
+fn body_irradiance(world_pos: vec3<f32>, column: f32, vis: vec4<f32>) -> Irr {
     let b = water_reflect.look.body;
-    let s = select(1.0, lighting_sun_mcsh(world_pos, column), adt) * vis.b;
+    let s = water_sun_vis(world_pos, column) * vis.b;
     let s_eff = mix(b.e_sky.w, 1.0, s);
     return Irr(
         b.e_sky.rgb * vis.g + b.e_sun.rgb * s_eff,
@@ -5176,10 +5173,8 @@ fn body_irradiance(world_pos: vec3<f32>, column: f32, vis: vec4<f32>, adt: bool)
 }
 
 /// How much of the sky (`g`) and of the lighting sun (`b`) reach the body at `world_pos`, beyond
-/// what [`body_irradiance`] takes from the world: open, 1. The body is shaded by world data alone,
-/// the terrain's MCSH for the sun as the land beside it is, never by the screen's depth: rays traced
-/// through it found the avatar and every creature standing in the water, and drew each a shadow on
-/// the water, several around the player, where 1.12 draws none on land (its only shadow is MCSH).
+/// what [`body_irradiance`] takes from the world: open, 1. The sun's share is its shadow map
+/// ([`water_sun_vis`]), never the screen's depth.
 fn body_visibility(world_pos: vec3<f32>, frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(1.0);
 }
@@ -5316,7 +5311,7 @@ fn water_body_light(
     wave_tilt: f32,
 ) -> BodyLight {
     var l: BodyLight;
-    var e = body_irradiance(world_pos, o.z, vis, bi.adt);
+    var e = body_irradiance(world_pos, o.z, vis);
     if (bi.unlit) {
         e = Irr(vec3<f32>(1.0), vec3<f32>(1.0));
     }
@@ -5449,9 +5444,8 @@ const WV_REFL_GRADED: u32 = 24u;
 // ([`view_refract_leak`]).
 const WV_REFRACTED_BED: u32 = 25u;
 const WV_REFRACT_REJECT: u32 = 26u;
-// The lighting sun's terrain shadow at the surface over the pixel's column, white lit
-// ([`lighting_sun_mcsh`]).
-const WV_MCSH: u32 = 27u;
+// The lighting sun's shadow at the floor of the pixel's column, white lit ([`water_sun_vis`]).
+const WV_SUN_SHADOW: u32 = 27u;
 // The body's light: the sky's and the lighting sun's open share as the body reads them (1 off
 // the mirror planes), and foam's illuminant left of the screen's centre against the body's right
 // of it, enc.
@@ -7582,7 +7576,7 @@ fn nwg_sun_share(lit: f32, vis: vec4<f32>) -> f32 {
 /// The gain on the bed the water passes at `world_pos`, 1 where there is none: the net at the
 /// point the lighting sun's refracted ray through the bed `sb.bed` entered the surface, `z` yards
 /// above it (`BodyOptics::z`), on the visible ripple octave's drift and carried along `flow` as
-/// that octave is. Its contrast is the sun's direct share under the MCSH shadow at the bed and the
+/// that octave is. Its contrast is the sun's direct share under its shadow at the bed and the
 /// body's sun visibility `vis.b`, faded with the path and the kind's turbidity `sig_turb`; its
 /// ripples fade by the bed's footprint `fr` (yards an internal pixel on the bed, not the
 /// surface's: the bed lies farther, and at a grazing view much farther), in output pixels.
@@ -7608,7 +7602,7 @@ fn nwg_caustic_gain(
     // Round 3: on the footprint's long axis mostly, so a grazing shelf fades instead of aliasing
     // into speckle (the geometric mean let Westfall's far shelf crawl); on the output pixel.
     let fp = mix(sqrt(fr.major * fr.minor), fr.major, 0.75) * sqrt(s2_out_scale2());
-    let lit = select(1.0, lighting_sun_mcsh(sb.bed, 0.0), bi.adt) * vis.b;
+    let lit = water_sun_vis(sb.bed, 0.0) * vis.b;
     let amp = wu_caustic_keep(path, sig_turb) * nwg_sun_share(lit, vis)
         * water_reflect.preview.gains.x;
     if (amp < 1.0 / 256.0) {
@@ -9121,8 +9115,8 @@ fn stylised_water(
         let off = length((optics.bed_uv_r - frag_coord_to_uv(frag_coord)) * view.viewport.zw);
         let leak = view_refract_leak(world_pos, optics.bed_uv_r, optics.accept);
         return vec4<f32>(optics.accept, off / REFRACT_MAX_PX, leak, 1.0);
-    } else if (view_id == WV_MCSH) {
-        return vec4<f32>(vec3<f32>(lighting_sun_mcsh(world_pos, optics.z)), 1.0);
+    } else if (view_id == WV_SUN_SHADOW) {
+        return vec4<f32>(vec3<f32>(water_sun_vis(world_pos, optics.z)), 1.0);
     } else if (view_id == WV_SKY_VIS) {
         return vec4<f32>(vec3<f32>(vis.g), 1.0);
     } else if (view_id == WV_SUN_VIS) {

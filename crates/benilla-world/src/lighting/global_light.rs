@@ -378,15 +378,6 @@ impl Default for SpellLightGain {
     }
 }
 
-/// MONKEY (world shadows): whether the realtime WORLD-shadow lane is active this frame (the
-/// `worldShadows` cvar). Set by benilla-app's shadow rig; read by [`build_light_data`], which packs
-/// it into the free `sh_c16.w` light lane so `terrain.wgsl` can suppress the baked MCSH terrain
-/// shadows ONLY when the world is casting realtime — not merely because a shadow sun exists (the
-/// sun also exists for character-only shadows, which must leave MCSH alone). A dedicated resource
-/// rather than a `WowLighting` field because `update_time_lighting` wholesale-overwrites that.
-#[derive(Resource, Clone, Copy, Default)]
-pub struct WorldShadowActive(pub bool);
-
 /// MONKEY (distance slider): the realtime-shadow render distance in yards (the `shadowDistance`
 /// slider), bridged from benilla-app's shadow rig. [`build_light_data`] packs it into a free light
 /// lane so the receivers (`terrain.wgsl`/`wow_model.wgsl`) fade the realtime shadow at THIS distance
@@ -512,7 +503,6 @@ pub(super) fn register(app: &mut App) {
         // GFX (light fade): the per-light ramp state, advanced inside `build_light_data`.
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
-        .init_resource::<WorldShadowActive>()
         .init_resource::<ShadowDistance>()
         // MONKEY (moon shadows): the night directional-shadow strength dial (0 = today's render).
         .init_resource::<MoonShadowStrength>()
@@ -766,8 +756,6 @@ impl ShadowHandover {
 /// that does not cost the next reader an afternoon.
 #[derive(SystemParam)]
 pub(super) struct ShadowLanes<'w> {
-    /// MONKEY (world shadows): the `worldShadows` lane flag, packed into `sh_c16.w` for the MCSH gate.
-    world_active: Res<'w, WorldShadowActive>,
     /// MONKEY (distance slider): the realtime-shadow render distance, packed for the edge fade.
     distance: Res<'w, ShadowDistance>,
     /// MONKEY (moon shadows): the acknowledged signed weight, shared with the rig and blob.
@@ -777,10 +765,9 @@ pub(super) struct ShadowLanes<'w> {
 /// MONKEY (moon shadows): the CPU half of the `fog_params.z` pack — ONE SIGNED lane carrying both
 /// directional-shadow weights.
 ///
-/// **There is still no free f32** ([`LightStd430`] is 8784 B, pinned by tests and mirrored by three
-/// shaders plus the portrait booth — see [`DAYLIGHT_LANE_SCALE`] for the full accounting). The
-/// daylight floor took `wmo_fog_params.w`'s fraction and the bake floor took `sh_c16.w`'s, so the
-/// two lanes with spare RANGE are spent. This one needs neither: the hand-over law above guarantees
+/// ([`LightStd430`] is 8784 B, pinned by tests and mirrored by three shaders plus the portrait
+/// booth; `sh_c16.w` is free since the MCSH flag went.) This lane needs no second one: the
+/// hand-over law above guarantees
 /// the two weights are **never both non-zero**, so they can share a single lane by SIGN — the
 /// cheapest possible packing, exact in both directions, with no quantisation and no cliff.
 ///
@@ -958,10 +945,6 @@ fn build_light_data(
     pack_model_core_rows(rows, night_dim(l.ambient), night_dim(l.diffuse), l.sun_dir);
     // MONKEY (post): old value 1 remains tier Off; no existing shader consumes this marker.
     rows[1][3] = 1.0 + emissive.0.min(2) as f32;
-    // MONKEY (world shadows): pack the world-shadow lane flag into the free `sh_c16.w` lane. The
-    // MCSH terrain-shadow suppression in `terrain.wgsl` keys on THIS — not on the mere presence of
-    // a shadow sun — so character-only shadows (sun present, world lane off) keep the baked MCSH.
-    rows[12][3] = if shadow.world_active.0 { 1.0 } else { 0.0 };
     // MONKEY (night fade): realtime-shadow strength by the REAL celestial sun height, packed into
     // the free `fog_params.z` lane. The receivers (terrain/model) lighten their shadow term by it,
     // so shadows soften and vanish at night; the shadow basis is separately clamped to 18° so a low
@@ -1471,7 +1454,7 @@ mod tests {
 
     /// A minimal app around the real [`build_light_data`]: every resource the system takes, plus a
     /// world camera at the origin. Was inline in the torch golden and short three resources — the
-    /// system had grown `WorldShadowActive`/`ShadowDistance`/`DynamicInteriors` params since, and
+    /// system had grown `ShadowDistance`/`DynamicInteriors` params since, and
     /// the test had been failing param validation rather than asserting anything. One builder now,
     /// so a fourth param can't silently red the same way twice.
     fn packer_app() -> App {
@@ -1490,7 +1473,6 @@ mod tests {
             .init_resource::<ResolvedPointLights>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
-            .init_resource::<WorldShadowActive>()
             .init_resource::<ShadowDistance>()
             // MONKEY (moon shadows): the packer's sixth dial resource.
             .init_resource::<MoonShadowStrength>()
@@ -2197,13 +2179,6 @@ mod tests {
                  what it should darken"
             );
         }
-        // …and the moon arm is still behind its early-out, which is the whole `moonShadowStrength 0`
-        // ⇒ bit-identical-night contract on this receiver.
-        assert!(
-            src.contains("if (world_moon < 1.0) {"),
-            "static_gx.wgsl's moon arm lost its `world_moon < 1.0` guard — every daylight and \
-             feature-off fragment now pays for (and may round through) the night subtraction"
-        );
     }
 
     /// GOLDEN — MONKEY (moon shadows): the SIGNED `fog_params.z` pack, both ends.

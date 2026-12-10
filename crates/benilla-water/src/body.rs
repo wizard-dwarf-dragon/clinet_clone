@@ -207,7 +207,7 @@ pub struct BodyLight {
     /// terrain's open-sky light, tint included, as `FOAM_COLOR·lit` lit foam in 1.12.
     pub e_sky_foam: [f32; 3],
     pub e_sun_foam: [f32; 3],
-    /// The sun's share kept in MCSH shadow, so shadowed water darkens as the terrain beside it.
+    /// The sun's share kept in shadow (calibrated to 1.12's terrain shadow, 0.7 in gamma).
     pub s0: f32,
     /// The scale from the dome-and-sun irradiance to the terrain's luminance.
     pub k_e: f32,
@@ -493,14 +493,8 @@ pub fn body_lift(a_g: [f32; 3], lift: f32) -> [f32; 3] {
 }
 
 /// The body rows (`WaterBody`): each kind's optics from the clear-noon swatch (the ramp turbidity
-/// in the foam rows' spare lanes), the illuminant, the look's knobs and the terrain shadow's window
-/// `shadow` (centre x, z, half extent, valid).
-pub fn body_lanes(
-    light: &WowLighting,
-    dome: &[Vec4; 7],
-    look: &BodyLook,
-    shadow: [f32; 4],
-) -> [f32; BODY_FLOATS] {
+/// in the foam rows' spare lanes), the illuminant and the look's knobs.
+pub fn body_lanes(light: &WowLighting, dome: &[Vec4; 7], look: &BodyLook) -> [f32; BODY_FLOATS] {
     let optics = |kind: LiquidKind| {
         let (shallow, deep, alpha, _) = light.water_colors_noon(kind);
         kind_optics(shallow, deep, alpha, kind == LiquidKind::Ocean, look)
@@ -545,7 +539,8 @@ pub fn body_lanes(
             f32::from(u8::from(look.probe_refog)),
             f32::from(u8::from(look.floor_refog)),
         ],
-        shadow,
+        // Reserved: a free row until the water's lanes are rebuilt (W3).
+        [0.0; 4],
         [e.sun_share, look.deep_ceiling, e.night, look.auth_floor],
         // The foam rows' spare lanes carry each kind's ramp turbidity, river then ocean.
         rgb(e.e_sky_foam, still.sigma_ramp),
@@ -954,7 +949,7 @@ mod tests {
         }
         let wgsl = include_str!("../../benilla-assets/src/shaders/liquid.wgsl");
         for line in [
-            "let s = select(1.0, lighting_sun_mcsh(world_pos, column), adt) * vis.b;",
+            "let s = water_sun_vis(world_pos, column) * vis.b;",
             "let s_eff = mix(b.e_sky.w, 1.0, s);",
             "b.e_sky.rgb * vis.g + b.e_sun.rgb * s_eff,",
             "b.e_sky_foam.rgb * vis.g + b.e_sun_foam.rgb * s_eff,",
@@ -1007,7 +1002,7 @@ mod tests {
         assert_eq!(cases[2].sun_share, 0.0);
         let mut light = WowLighting::default();
         light.sun_dir = Vec3::ZERO;
-        let lanes = body_lanes(&light, &[Vec4::ZERO; 7], &look, [0.0; 4]);
+        let lanes = body_lanes(&light, &[Vec4::ZERO; 7], &look);
         assert!(lanes.iter().all(|x| x.is_finite()), "{lanes:?}");
     }
 
@@ -1259,7 +1254,7 @@ mod tests {
                 "e_sun",
                 "look",
                 "refr",
-                "shadow",
+                "reserved",
                 "spare",
                 "e_sky_foam",
                 "e_sun_foam"
@@ -1272,7 +1267,7 @@ mod tests {
         light.diffuse = diffuse;
         light.sun_dir = sun;
         light.celestial_dir = Vec3::new(0.0, 1.0, 0.1);
-        let lanes = body_lanes(&light, &dome, &BodyLook::default(), [1.0, 2.0, 500.0, 1.0]);
+        let lanes = body_lanes(&light, &dome, &BodyLook::default());
         let row = |i: usize| -> [f32; 4] { lanes[4 * i..4 * i + 4].try_into().unwrap() };
         assert_eq!(row(4), [0.615, 0.5, 0.22, 0.25]);
         assert_eq!(row(5), [1.0, 0.01, 1.0, 1.0]);
@@ -1287,14 +1282,14 @@ mod tests {
                 floor_refog,
                 ..BodyLook::default()
             };
-            let toggled = body_lanes(&light, &dome, &look, [1.0, 2.0, 500.0, 1.0]);
+            let toggled = body_lanes(&light, &dome, &look);
             assert_eq!(
                 toggled[22..24],
                 want,
                 "probe {probe_refog}, floor {floor_refog}: the re-fogs' lanes are refr.z and refr.w"
             );
         }
-        assert_eq!(row(6), [1.0, 2.0, 500.0, 1.0]);
+        assert_eq!(row(6), [0.0; 4], "the reserved row");
         assert_eq!(row(7)[1], 0.72);
         let e = noon_light();
         assert_eq!(row(2), [e.e_sky[0], e.e_sky[1], e.e_sky[2], e.s0]);

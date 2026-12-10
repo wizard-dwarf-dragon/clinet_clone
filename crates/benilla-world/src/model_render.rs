@@ -85,34 +85,28 @@ pub struct MatKey {
     instance: Option<Entity>,
 }
 
-/// The static terrain-shade selector in `sun_scale.x`, which the shader thresholds into the
-/// reference's intensities (2.5 lit, 1.0 day/night, 0.5 shadowed; `[node+0xa4]`, `0x69e280`).
+/// The light family in `sun_scale.x`, which `wow_model.wgsl` thresholds (rig, entity, doodad).
 /// Entities are always [`ShadeSel::Lit`] and shade per instance by the `MeshTag` byte.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShadeSel {
-    /// Entity M2s only: the 2.5 and its 3.3333/s chase live on the WENTITY light node (vtable
-    /// `0x810810`, `[obj+0xe0]`), which [`crate::entity_shade`] ramps per instance into the
-    /// `MeshTag` byte for units, players and GameObjects alike.
+    /// Entity M2s: [`crate::entity_shade`] ramps a per-instance shade into the `MeshTag` byte for
+    /// units, players and GameObjects alike.
     Lit,
-    /// Lit ground at 1.0: exterior WMO MODD props and ADT map doodads, never the 2.5 site; a map
-    /// doodad's `CMapDoodadDef` `[+0xa4]` is only ever 0.0, 0.5 or 1.0.
+    /// Map doodads and WMO MODD props: the sun at full strength, its visibility the shadow map.
     Matte,
-    /// The base sits on MCSH-shadowed terrain: the reference's dim 0.5.
-    Shaded,
     /// An authored M2 light rig (the glue create booth): the SH probe in slot 0 of the material's
     /// own light buffer, on the reference's `Model2.bls` curve, plus up to three nearest point
-    /// lights; no sun or MCSH.
+    /// lights; no sun.
     Rig,
 }
 
 impl ShadeSel {
     /// The `sun_scale.x` value, matching `wow_model.wgsl`'s thresholds (1.5 rig, 0.85 lit,
-    /// 0.5 matte, else shaded).
+    /// 0.5 matte).
     pub fn selector(self) -> f32 {
         match self {
             ShadeSel::Lit => 1.0,
             ShadeSel::Matte => 0.6,
-            ShadeSel::Shaded => 0.2,
             ShadeSel::Rig => 2.0,
         }
     }

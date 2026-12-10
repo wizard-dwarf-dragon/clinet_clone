@@ -276,11 +276,9 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("terrain_stream::CurrentArea", "CLOSE/absorb"),
     ("terrain_stream::PendingCollider", "CLOSE/move-engine"),
     ("terrain_stream::PropLobeLight", "CLOSE/move-engine"),
-    ("terrain_stream::ShadeResolve", "CLOSE/move-engine"),
     ("terrain_stream::SpawnedModel", "CLOSE/move-engine"),
     ("terrain_stream::TerrainStreamer", "CLOSE/absorb"),
     ("terrain_stream::build_collider_task", "CLOSE/move-engine"),
-    ("terrain_stream::doodad_ground_shade", "CLOSE/move-engine"),
     ("terrain_stream::fold_interior_probe", "CLOSE/move-engine"),
     ("terrain_stream::hex_word", "CLOSE/move-engine"),
     ("terrain_stream::m2_anim_bound", "CLOSE/move-engine"),
@@ -321,7 +319,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
 /// into `video` and `char_select`, so a cluster closes only once its gameplay edge is cut. What
 /// would make this test lie is the other move — publishing engine internals as API to turn the
 /// number green.
-const LEAK_CEILING: usize = 174;
+const LEAK_CEILING: usize = 163;
 
 /// How far under [`LEAK_CEILING`] the count may sit before the test asks for the ceiling to be
 /// lowered: one closure does not fail the gate, a whole stage of work cannot go unrecorded.

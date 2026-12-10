@@ -37,7 +37,7 @@ pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, Flicker
 pub use global_light::{
     interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors, FireLightGain,
     LightReach, ResolvedPointLight, ResolvedPointLights, ShadowDistance, ShadowFilterGaussian,
-    SharedLightBuffer, SyntheticFireLight, WorldShadowActive,
+    SharedLightBuffer, SyntheticFireLight,
 };
 // MONKEY (moon shadows): the night directional-shadow strength dial (`moonShadowStrength`), the
 // one resource the settings registry writes for this feature (`0` = the pre-feature night render),

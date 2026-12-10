@@ -220,7 +220,7 @@ fn water_transparency_from_env() -> f32 {
 /// `fresnel` its reflectance; the grading's `grade`, `refl_ungraded` and `refl_graded` its
 /// reflection; `refracted_bed` the bed the composite passes and `refract_reject` the refracted
 /// lookup's weight, offset and leak (Medium and High refract; Low shows the unrefracted bed);
-/// `mcsh` the lighting sun's terrain shadow at the surface, white lit; `sky_vis` and `sun_vis` the
+/// `sun_shadow` the lighting sun's shadow at the column's floor, white lit; `sky_vis` and `sun_vis` the
 /// open share of the sky and of the lighting sun the body is lit through (1 off the mirror planes
 /// and on Low); `foam_light` foam's illuminant left of the screen's centre against the body's right
 /// of it; `fog` the surface's fog, the share that stays in red and the fog colour's green and blue;
@@ -255,7 +255,7 @@ pub const WATER_VIEWS: [&str; 33] = [
     "refl_graded",
     "refracted_bed",
     "refract_reject",
-    "mcsh",
+    "sun_shadow",
     "sky_vis",
     "sun_vis",
     "foam_light",

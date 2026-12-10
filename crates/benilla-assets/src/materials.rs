@@ -769,11 +769,6 @@ pub struct LiquidExt {
     /// size of [`Self::water_occl`].
     #[texture(121, visibility(fragment))]
     pub floor_occ: Handle<Image>,
-    /// The lighting sun's terrain shadow around the camera (`benilla_water`'s `mcsh`): the ADT
-    /// chunks' MCSH bytes in a 2048² `R8Unorm` torus, 1 shadowed. Read through
-    /// [`Self::ripples`]' repeating sampler.
-    #[texture(122, visibility(fragment))]
-    pub shadow: Handle<Image>,
     /// The first planar mirror's roughness chain (`benilla_water`'s mirror chain): the capture at
     /// half its size through five levels, premultiplied by coverage, for the preview's rough
     /// reflections. Read through [`Self::reflection`]'s sampler; a 1x1 placeholder reads as none.
@@ -984,9 +979,6 @@ pub struct TerrainExtension {
     pub layer_array: Handle<Image>,
     #[texture(104, dimension = "2d_array", visibility(fragment))]
     pub alpha_array: Handle<Image>,
-    /// Per-chunk MCSH shadow maps (`R` = shadowed); `UV1.y` is the layer, `-1` for none.
-    #[texture(110, dimension = "2d_array", visibility(fragment))]
-    pub shadow_array: Handle<Image>,
     /// GFX (normal maps): the layers' normal maps, index for index with `layer_array`, sampled with
     /// the layers' own sampler (binding 105; no new sampler).
     #[texture(111, dimension = "2d_array", visibility(fragment))]
@@ -1037,57 +1029,44 @@ impl MaterialExtension for TerrainExtension {
 
 #[cfg(test)]
 mod tests {
-    /// Light shadows on the ground: the GROUND receiver's two contracts with the model lane, both
-    /// of which fail SILENTLY at runtime rather than at compile time.
+    /// Light shadows on the ground and on models: the receivers' contracts with the shared
+    /// light-shadow table, which fail SILENTLY at runtime rather than at compile time.
     ///
     /// 1. **The bindings.** `TerrainExtension` and [`WowModelExt`] must claim the SAME numbers
     ///    (91 depth / 92 comparison sampler / 93 table). The Rust attributes and the WGSL `@binding`
     ///    lines are two independent declarations of one layout, and a mismatch is not a build error
     ///    — it is a bind-group validation failure at first tile spawn, i.e. no ground.
-    /// 2. **The table layout.** All three receivers (`terrain.wgsl`, `wow_model.wgsl`, and
-    ///    `static_gx.wgsl`'s twin) mirror ONE 6160-byte buffer. Comments differ per lane on
-    ///    purpose; the member lines must not, or terrain reads the cube records at the wrong offsets
-    ///    and projects shadows to the wrong place with nothing in any log.
+    /// 2. **One table type.** Every receiver binds `shadow_hook::TorchTable` (mirrored by
+    ///    `TorchTableUniform`) and declares no copy of its own, so no copy can drift.
     #[test]
-    fn the_terrain_lane_receives_the_torch_maps() {
+    fn the_receivers_share_one_light_shadow_table() {
         let terrain = include_str!("shaders/terrain.wgsl");
         let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
 
         for binding in [
             "@binding(91) var torch_depth: texture_depth_2d_array;",
             "@binding(92) var torch_samp: sampler_comparison;",
-            "@binding(93) var<storage, read> torch_table: TorchTable;",
+            "@binding(93) var<storage, read> torch_table: shadow_hook::TorchTable;",
         ] {
             assert!(
                 terrain.contains(binding) && model.contains(binding),
-                "the terrain and model torch receivers disagree on `{binding}` — the WGSL and the \
-                 AsBindGroup attributes are two declarations of one layout, and this one blanks \
-                 the ground at the first tile spawn"
+                "the terrain and model light-shadow receivers disagree on `{binding}` — the WGSL \
+                 and the AsBindGroup attributes are two declarations of one layout, and this one \
+                 blanks the ground at the first tile spawn"
             );
         }
-
-        // The struct's MEMBER lines only: each copy carries its own prose about its own lane.
-        let layout = |src: &str| -> Vec<String> {
-            let body = src
-                .split_once("struct TorchTable {")
-                .expect("every torch receiver declares the table")
-                .1;
-            body.split_once("\n}")
-                .expect("the struct is closed")
-                .0
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with("//"))
-                .map(str::to_owned)
-                .collect()
-        };
-        assert_eq!(
-            layout(terrain),
-            layout(model),
-            "the terrain and model `TorchTable` copies have drifted — they mirror ONE 6160-byte \
-             buffer (count / cubes[128]); a member added, reordered or resized on one side moves \
-             every record offset on that side only"
-        );
+        assert!(gx.contains("var<uniform> torch_table: shadow_hook::TorchTable;"));
+        for (name, src) in [
+            ("terrain", terrain),
+            ("wow_model", model),
+            ("static_gx", gx),
+        ] {
+            assert!(
+                !src.contains("struct TorchTable") && !src.contains("struct TorchLight"),
+                "{name}.wgsl declares its own light-shadow table: use shadow_hook::TorchTable"
+            );
+        }
     }
 
     /// The sky depth law, for the one sky element that draws on the MODEL lane: the WMO skybox
@@ -1500,7 +1479,7 @@ mod tests {
     }
 
     /// **The stylised lane is lit by its own light, never the terrain's.** The body and foam take
-    /// the sky's irradiance and the lighting sun's under its MCSH shadow (`body_irradiance`, from
+    /// the sky's irradiance and the lighting sun's under its shadow map (`body_irradiance`, from
     /// `benilla_water::body`'s rows); the terrain's `clamp(ambient + diffuse·N·L)` would light
     /// water under a canopy or a deck as if it stood in the open. Neither the stylised branch of
     /// `fragment` nor the functions it lights with name a `lit` or read the terrain's ambient or

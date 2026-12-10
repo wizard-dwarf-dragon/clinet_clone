@@ -34,13 +34,10 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var splat_samp: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(110) var shadow_array: texture_2d_array<f32>;
 // GFX (normal maps): the layers' green-down tangent-space normal maps, index for index with
 // `layer_array` (flat where a layer has none), sampled with `splat_samp`.
 @group(#{MATERIAL_BIND_GROUP}) @binding(111) var normal_array: texture_2d_array<f32>;
 
-// A fully covered character shadow retains 45% of the authored terrain colour.
-const SHADOW_SUN_FLOOR: f32 = 0.45;
 
 // Per-tile Vec4 uniforms packed into ONE buffer (binding 106) — the field order here MUST match the
 // Rust `TerrainExtension` struct. Light + fog live in the shared global-light storage buffer (below);
@@ -80,98 +77,37 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
 
-// MONKEY (outdoor torch shadows: terrain): the GROUND receiver's torch bindings - the SAME depth
-// array static_gx's group 3 samples and the SAME 6416-byte table, riding this material's own group
-// (`TerrainExtension` bindings 91/92/93) because a Bevy material draw sets groups 0/1/2 only.
-// ALWAYS bound (the image and buffer exist from startup), so no shader-def guards this block; only
-// the fragment stage reads it. The struct text is COPIED VERBATIM from wow_model.wgsl - std430 here,
-// std140 in static_gx, identical bytes because every member is 16-aligned - and a drift between the
-// three copies would not be a compile error, it would be terrain sampling the wrong matrices.
-struct TorchLight {
-    pos: vec4<f32>,
-    a: vec4<u32>,
-    b: vec4<u32>,
-}
-struct TorchTable {
-    // MODERN (lighting, step B2): byte-identical in all three receivers and `TorchTableUniform`.
-    // count (16 B): x high-water slot count, y soft*100, z the live atlas page, w reserved.
-    // cubes[128] (48 B each): position + cross-fade weight, then the light's atlas record
-    // (`shadow_hook::torch_face_rect`). Total 6160 bytes. A mismatch hides buildings.
-    count: vec4<u32>,
-    cubes: array<TorchLight, 128>,
-}
+// The light-shadow atlas and its table (`shadow_hook::TorchTable`) on this material's own group
+// (`TerrainExtension` bindings 91/92/93): the same atlas static_gx's group 3 samples. Always bound.
 @group(#{MATERIAL_BIND_GROUP}) @binding(91) var torch_depth: texture_depth_2d_array;
 @group(#{MATERIAL_BIND_GROUP}) @binding(92) var torch_samp: sampler_comparison;
-@group(#{MATERIAL_BIND_GROUP}) @binding(93) var<storage, read> torch_table: TorchTable;
-// Reverse-Z receiver bias - KEEP IN SYNC with static_gx.wgsl / wow_model.wgsl's TORCH_BIAS (0.001,
-// the known-good value; larger detaches every shadow far from the torch).
-const TORCH_BIAS: f32 = 0.001;
-// NORMAL-OFFSET for the GROUND (yd): sample the map a hand's width above the surface along its own
-// normal. Terrain is the one receiver whose casters REST on it - a crate, a fence post, a standing
-// NPC - so the contact point is where receiver and caster depths agree to within a texel, i.e.
-// exactly where a plain compare produces acne. Offsetting along the terrain normal (not straight
-// up) is what keeps a SLOPE clean: on a 30 deg bank a vertical offset buys only `0.15*cos(30)` of
-// separation while the depth gradient across a texel has grown by `1/cos(30)`, so the margin
-// collapses on precisely the surfaces that need it most. The same 0.15 the entity lane uses, so a
-// character and the ground under it are offset alike and their shadows meet without a gap.
-const TORCH_NORMAL_OFFSET: f32 = 0.15;
-// MONKEY (torch caster selection, MIRRORED from static_gx.wgsl): the live PCF tap-radius scale,
-// unpacked from the table's `count.y` (stored x100 - the row is `vec4<u32>`).
-fn torch_soft() -> f32 {
-    return max(f32(torch_table.count.y & 0xffffu) * 0.01, 0.05);
-}
-// MONKEY (torch lane perf, MIRRORED from static_gx.wgsl): below THIS much unshadowed direct
-// contribution a fragment skips the torch table scan and its four comparison taps entirely, because
-// the shadow factor multiplies that contribution and can therefore only ever subtract less than this
-// from the frame. Terrain's combine is a plain modulate rather than the interior exposure rolloff,
-// so the worst possible step across the guard's boundary is 1e-4 of a fully-lit texel - two orders
-// under one 8-bit code. Most of the skips are exact zeros anyway (`nl` IS 0 on ground facing away
-// from the fire), so the threshold only has to be small enough to be invisible.
-const TORCH_SKIP_EPS: f32 = 1e-4;
+@group(#{MATERIAL_BIND_GROUP}) @binding(93) var<storage, read> torch_table: shadow_hook::TorchTable;
 
-// MONKEY (Phase 5, COPIED VERBATIM from wow_model.wgsl - keep in sync): the cube face that contains
-// direction `d` (fixture -> fragment) - the major axis, signed. Face order is the contract with
-// `benilla_app::torch_shadow::cube_view_projs`: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
-// (torch_face lives in shadow_hook since step B2.)
-
-// MODERN (lighting, step B): THE visibility question on the ground — how much of light `i` (its
-// index in `wow_light.points`) reaches `P`: the light's own shadow cube, found through the slot the
-// packer wrote into its colour row's `.w` (slot + 1, 0 = none); 1 where it has none; a shadow ray
-// later. MIRRORS static_gx.wgsl's `point_visibility` (keep in sync).
+// MODERN (lighting, step B): how much of light `i` (its index in `wow_light.points`) reaches `P`:
+// its own shadow cube, found through the slot + 1 the packer wrote into its colour row's `.w`
+// (0 = none, visibility 1); a shadow ray later.
 fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
     let slot_plus = u32(wow_light.points[2u * i + 1u].w + 0.5);
     if (slot_plus == 0u || slot_plus > torch_table.count.x) {
         return 1.0;
     }
-    // MODERN (lighting, step B2): the light's own cube, wherever the atlas holds it.
-    let l = torch_table.cubes[slot_plus - 1u];
-    let Ps = P + N * TORCH_NORMAL_OFFSET;
-    return shadow_hook::torch_cube_shadow(
-        l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
-        TORCH_BIAS, torch_soft());
+    return shadow_hook::light_shadow(torch_table.cubes[slot_plus - 1u], torch_table.count, P, N,
+        torch_depth, torch_samp);
 }
 
-// MONKEY (torch debug, interiorDebug 2 on TERRAIN): the MIN raw cube-map shadow factor over every
-// promoted fixture (ignoring the fixture match) - mirrors static_gx's `torch_debug_factor` and
-// wow_model's `torch_entity_debug_factor`, so the GROUND's sampling can be SEEN as greyscale:
-// all-white = the table is empty / the projection misses the ground; shaped dark = the depth map
-// reaches the terrain and any remaining fault is downstream of sampling (correlation, weighting).
+// Debug view (interiorDebug 2 on the ground): the darkest light-shadow factor over every cube, as
+// greyscale: all white = the table is empty or no cube reaches the ground.
 fn torch_terrain_debug_factor(P: vec3<f32>, N: vec3<f32>) -> f32 {
-    let Ps = P + N * TORCH_NORMAL_OFFSET;
     var s = 1.0;
     for (var i = 0u; i < torch_table.count.x; i = i + 1u) {
-        let l = torch_table.cubes[i];
-        // The WEIGHTED factor, matching the real render.
-        s = min(s, shadow_hook::torch_cube_shadow(
-            l.pos, l.a, l.b, torch_table.count.z, Ps, N, torch_depth, torch_samp,
-            TORCH_BIAS, torch_soft()));
+        s = min(s, shadow_hook::light_shadow(torch_table.cubes[i], torch_table.count, P, N,
+            torch_depth, torch_samp));
     }
     return s;
 }
 
-// Custom vertex→fragment payload: the standard fields the splat fragment needs, PLUS `specular` — the
-// per-vertex-clamped sun glint that must be Gouraud-interpolated (Q14). Same struct on both stages, so
-// `@builtin(position)` is clip-position out / frag-coord in (`world_position` is unused until Step 5 fog).
+// The vertex→fragment payload: what the splat fragment needs. Same struct on both stages, so
+// `@builtin(position)` is clip-position out / frag-coord in.
 struct TerrainVsOut {
     // `@invariant`, because this lane is in the DEPTH PREPASS. Bevy's prepass computes the same
     // position in its own shader and the main pass then tests `GreaterEqual` against what it wrote;
@@ -183,297 +119,38 @@ struct TerrainVsOut {
     @location(2) uv: vec2<f32>,
     @location(3) uv_b: vec2<f32>,
     @location(4) color: vec4<f32>,
-    @location(5) specular: vec3<f32>,
-    // The Gouraud diffuse, summed and clamped per vertex as GL T&L does: an over-gamut light (a
-    // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
-    // where clamping per pixel would pin a wide plateau at white.
-    @location(6) primary: vec3<f32>,
-    // The receiver normal is carried so the real cascaded shadow lookup can apply a slope-aware
-    // bias. This is forward-pass data only; the terrain shadow caster is a stock Bevy proxy.
+    // The receiver normal, for the shadow lookups' slope-aware bias and the per-fragment light.
     @location(7) world_normal: vec3<f32>,
-    // MONKEY (outdoor torch shadows: terrain; ext light k8): WHICH <=`EXT_SEL_K` exterior table
-    // entries `primary`'s point term was summed from, packed 8 bits each across FOUR u32s (see
-    // `EXT_SEL_EMPTY` / `ext_sel_get`). FLAT, because it is a CHOICE and not a quantity -
-    // interpolating packed indices across a triangle would produce a different, meaningless one. It
-    // lets the fragment stage re-shadow the VERTEX's own selection instead of re-ranking, which is
-    // what keeps the selection popping at chunk granularity (the authored behaviour) rather than
-    // drawing a hard line mid-cell. Widened from ONE u32 of three 10-bit ranks to TWO u32s of eight
-    // 8-bit ranks and then to FOUR u32s of twelve - three extra interstage components in all (28
-    // for this struct, against a 60-component limit) - see `EXT_SEL_K` for why three, and then
-    // eight, stopped being enough.
-    @location(8) @interpolate(flat) ext_sel: vec4<u32>,
-    // MONKEY (outdoor torch shadows: terrain): `primary` WITHOUT the point term and WITHOUT the
-    // clamp - just `ambient + sun*max(N.L,0)`. `primary` is clamped per VERTEX (the GL T&L locus,
-    // see its note above) and that clamp is lossy: once a hot torch has saturated a vertex there is
-    // no way to subtract the point term back out in the fragment stage. So the sun/ambient half
-    // rides its own slot and the night lane rebuilds `clamp(base + shadowed_points)` from it. This
-    // costs 3 interstage components and is read ONLY inside the night branch; the day path still
-    // reads `primary` and is therefore bit-identical. Unclamped is safe to interpolate: it is
-    // linear in `N.L` and the clamp that used to bound it is re-applied per fragment.
-    @location(9) base_lit: vec3<f32>,
-    // MONKEY (moon shadows): preserve the point sum BEFORE saturation; primary cannot recover it.
-    @location(10) point_lit: vec3<f32>,
 }
 
-// Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
-// radius `sqrt(2·16.666666² + (zExtent/2)²)`, 23.570166 on flat ground (constant at `0x68dfac`).
-// This takes the flat `w` everywhere, so steep chunks gather slightly narrower than the reference;
-// the lights that differ are 33 yd out or more, where att ≈ 0.02.
-const TERRAIN_REACH: f32 = 33.570166;
-
-// The dynamic point-light term at a world-space point (decisions 0016/0273/0278, selection 0285) —
-// the reference commits AT MOST THREE point lights per draw, the nearest to the receiving unit's own
-// position (the gather sorts by squared distance from the unit, the commit seats GL slots 1-3 —
-// wow-re `wmo-surface-dynamic-light` §4/§6). Terrain's unit is the 33.33-yd MCNK chunk, so the anchor
-// is the chunk cell center under the vertex (our tiles merge chunks into one world-space mesh —
-// `mcnk_cell_anchor` recovers the chunk analytically). Pass 1 selects; pass 2 evaluates only the
-// selected lights at the vertex — the byte-verified falloff `1/(0.7·d + 0.03·d²)`, diffuse-only
-// (committed ambient/specular are zero — VERIFIED: the staging struct's ambient/specular slots are
-// explicitly zeroed at `71c7e3`-`71c7ec` right before the point loop), on the submitted vertex
-// normal, no distance cutoff on the EVALUATION (a committed GL light has none; candidacy alone
-// bounds the set).
-//
-// **Candidacy is the reference's spatial-hash sweep, not a radius** (VERIFIED, wow-re
-// `terrain/scratch/terrain-dynamic-light-gather.md`): the gather walks a 20-yd-cell hash over a cell
-// span `[floor((c − w − 10)/20), floor((c + w + 10)/20)]` — a **Chebyshev box**, no circular reject —
-// where terrain's own `w` is the chunk's bounding-SPHERE radius `chunk+0x68`
-// (`sqrt(2·16.666666² + (zExtent/2)²)` = 23.570166 on flat ground, `0x71bc30` copies it at
-// `71bc47`-`71bc5f`). That gives a guaranteed covered half-width of `w + 10` = [`TERRAIN_REACH`].
-// We used a 48-yd SPHERE here — an INFERRED stand-in from decision 0285, before anyone had read the
-// terrain side. It over-gathered: with 29 live point lights measured around Darkshire against three
-// committed slots, every extra candidate is another chance for a chunk's ≤3 set to flip as an
-// emitter moves, which is chunk-shaped popping the reference never has.
-//
-// The M2 lane in wow_model.wgsl still uses the packed per-light range — its own `w` is 0 (a ±10 yd
-// box, a *different* byte-pinned number), a change that would move the approved interior look, so it
-// is the director's to weigh. The two lanes diverge on purpose; do not "fix" them back into one.
-// MONKEY (outdoor torch shadows: terrain, MIRRORED from wow_model.wgsl / static_gx.wgsl - keep in
-// sync): the <=`EXT_SEL_K`-nearest selection packed into FOUR u32s, twelve 8-bit indices (rank 0 in
-// the low byte of `.x`) with `EXT_SEL_EMPTY` for an unfilled rank. It exists so the per-FRAGMENT
-// shadowed term below can re-evaluate the VERTEX stage's choice rather than making its own -
-// re-ranking per fragment would draw a hard line wherever the ranking flips, and on terrain that
-// line would run straight through the middle of an MCNK cell, which is exactly the chunk-shaped
-// popping the 0285 anchor removed.
-//
-// MONKEY (ext light k12) - **WHY K WENT 3 -> 8.** Three is the reference FFP's own commit limit (GL
-// slots 1-3; wow-re `wmo-surface-dynamic-light` sections 4/6) and it was the right number for the
-// reference's SPARSE, hand-authored light set: with two or three authored lights in a village the
-// nearest three IS all of them, and no two draw units can disagree. benilla does not have that set
-// - `fire_light.rs` SYNTHESISES a point light for every torch, lantern, brazier and campfire
-// GameObject/doodad in range, so a lamp-lit set piece now puts 15+ exterior fixtures inside ONE
-// chunk's candidacy box (measured at the Darkmoon Faire: 12 `Free Standing Torch 01` + 3
-// `General Lantern 01` within reach of the player's chunk, plus a stall lamp and the fireworks'
-// spell lights). Once the candidates outnumber the slots, adjacent draw units keep DIFFERENT
-// threes; and because the boundary between draw units is a straight line - an MCNK cell edge, or
-// the jump from a cell-anchored chunk to the origin-anchored bench standing on it - the
-// disagreement reads as a HARD STRAIGHT EDGE across a torch's pool of light (the director's
-// "scars"), and as a bench lit by a firework over ground that is not. More slots make neighbouring
-// units AGREE, so a pool ends where the FALLOFF ends instead of where the cell does; the only open
-// question is how many is enough, and the next paragraph answers it with the measurement.
-//
-// 8 bits per rank caps the LIVE table at 255 real entries, `EXT_SEL_EMPTY` = 255 being the
-// sentinel; `global_light::MAX_LIVE_POINT_LIGHTS` enforces that CPU-side. The buffer still carries
-// 256 slots, so `LightStd430` keeps its 8528 B and no mirror struct moves.
-//
-// MONKEY (ext light k12) - **AND WHY 8 -> 12, one round later.** Eight was MARGINAL the day it
-// landed and the note here said so. The Darkmoon Faire's densest chunk holds THIRTEEN candidates
-// and EIGHT of them stand strictly inside its own 33.33 yd cell, so a torch 2.5 yd outside the edge
-// - lighting the grass right at the seam - cannot win a slot under any ranking, and that chunk goes
-// on disagreeing with its neighbour about it. On that particular seam K=8 did not help, it made
-// things WORSE (0.198 -> 0.356 of a falloff unit): raising K let the SPARSE neighbour take in
-// lights the dense chunk still had no room for, so the two sets grew further apart, not closer.
-// Twelve is the first K at which every chunk around the player keeps everything it can see bar one:
-//
-//   worst ABSOLUTE seam jump, the four chunks meeting at the corner nearest WoW (-9557, 99)
-//   (`k12_table.py` in the scratchpad; falloff units, colour and N.L factored out, the byte-verified
-//   `1/(0.7d + 0.03d^2)`, 200 samples along each shared edge)
-//     seam                     cands      K=3      K=8     K=12     K=16
-//     (-288,2)|(-288,3)         6 | 2   0.0418   0.1117   0.1117   0.1117
-//     (-288,2)|(-287,2)        6 | 13   0.6425   0.0882   0.0669   0.1281
-//     (-288,3)|(-287,3)         2 | 7   0.2888   0.0862   0.0862   0.0862
-//     (-287,2)|(-287,3)        13 | 7   0.1980   0.3556   0.1144   0.1406
-//     WORST                            0.6425   0.3556   0.1144   0.1406
-//
-// Read the last two columns together. At K>=13 every chunk keeps ALL its candidates, so 0.1406 is
-// the CANDIDACY BOX's own floor - the residual disagreement two chunks have because their gather
-// boxes are centred 33 yd apart - and no K can touch it (widening the box is a separate change, and
-// it is the byte-verified one). K=12 measures 0.1144, slightly UNDER that floor, because the dense
-// chunk drops exactly one far candidate its neighbour also barely weights. So twelve ENDS this line
-// of attack: 16 is not better, only wider.
-//
-// The own-origin case in the same table - a bench standing on the ground, ranking from its own
-// position, against the chunk under it - goes 79 % / 71 % / 52 % apart at K=3, to 31 % / 27 % / 5 %
-// at K=8, to 3 % / 1 % / 5 % at K=12. That is the "bench lit by a firework over dark grass" closing.
-//
-// RAISING K FURTHER: `ext_sel_get` and the pack tail index the selection vector dynamically
-// (`sel[s >> 2u]`) and the rank arrays are zero-constructed and filled, so K is not spelled out
-// anywhere but here. The vector is `vec4<u32>` now and holds SIXTEEN rank slots, so K = 13..16 is
-// this constant ALONE - no type site, no interstage field, no `EXT_SEL_NONE` edit. Past 16 the next
-// step is a second `vec4<u32>` (four more interstage components) and `ext_sel_get` learning which
-// vector to read, which is a real change rather than a constant.
-const EXT_SEL_K: u32 = 12u;
-const EXT_SEL_EMPTY: u32 = 255u;
-
-// MONKEY (ext light k12): how many of the `EXT_SEL_K` ranks pay for a CUBE-MAP OCCLUSION lookup in
-// the night lane. The ranking is by distance, so ranks 0..2 are the three fixtures whose term
-// dominates this fragment; ranks 3..11 are the long tail that fixes the SELECTION (the scars) and
-// contribute a soft, low-amplitude wash where a hard-edged shadow would not be legible anyway.
-// Holding the shadowed count at the OLD K keeps the per-fragment cost of the night lane exactly
-// what it was - three table scans and their taps - while the selection itself gets twelve deep.
-
-// Unpack rank `s` (0..`EXT_SEL_K`-1) from the four-word selection. MIRRORED - keep in sync.
-fn ext_sel_get(sel: vec4<u32>, s: u32) -> u32 {
-    return (sel[s >> 2u] >> (8u * (s & 3u))) & 255u;
-}
-
-// The RANKING half of the old `point_light_sum`: the same interior-lane skip, the same Chebyshev
-// candidacy box, the same tie order (strictly-less inserts, so an equal distance leaves the earlier
-// table index at the better rank).
-//
-// MONKEY (ext light k12): `box` is the draw unit's HORIZONTAL half-extent in yards, and it changes
-// what "nearest" MEANS - ranking is now by the distance from the light to the unit's AABB, not to
-// the unit's anchor POINT. Terrain's unit is the 33.33 yd MCNK cell, so a torch standing 2 yd
-// outside a cell's edge is 2 yd from the nearest ground that cell draws, yet ~18 yd from its
-// CENTRE, which is how it used to lose its slot to three torches clustered near the middle while
-// lighting nothing of the grass right under it. Clamping the light into the cell box
-// (`max(|d| - box, 0)` per horizontal axis) ranks it the way the ground actually sees it, and - the
-// point of the exercise - makes two ADJACENT cells rank a light on their shared edge almost
-// identically, so their sets agree there. The VERTICAL stays unbounded, exactly as the reference's
-// hash sweep is and as `mcnk_cell_anchor` (which keeps the vertex's own y) already implies.
-// `box = 0` reproduces the old point-anchored ranking BIT-FOR-BIT - that is what the own-origin
-// units (props, entities) pass.
-//
-// CANDIDACY deliberately stays on the anchor POINT: it is the byte-verified gather box, and
-// widening it is a different question from how the survivors are ordered.
-fn point_light_pick(anchor: vec3<f32>, box: f32) -> vec4<u32> {
-    let count = u32(wow_light.point_count.x);
-    var sel = array<u32, EXT_SEL_K>();
-    var sd = array<f32, EXT_SEL_K>();
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        sd[s] = 1e30;
-    }
-    for (var i = 0u; i < count; i = i + 1u) {
-        let pos_range = wow_light.points[2u * i];
-        let dv = pos_range.xyz - anchor;
-        // The hash sweep is horizontal (the grid keys on WoW x/y = Bevy z/x) and has no vertical
-        // bound; the ranking below is the full 3-D distance, as `0x71bf90` does.
-        if (max(abs(dv.x), abs(dv.z)) > TERRAIN_REACH) {
-            continue;
-        }
-        // MONKEY (ext light k12): distance to the draw unit's BOX (see the header note). With
-        // `box = 0` both `max`es are identities and this is exactly the old `dot(dv, dv)`.
-        let e = max(abs(dv.xz) - vec2<f32>(box), vec2<f32>(0.0));
-        let d2 = dot(e, e) + dv.y * dv.y;
-        // MONKEY (ext light k12): an `EXT_SEL_K`-deep insertion in place of the hand-unrolled 3-deep
-        // cascade. Both loops are bounded by a module const, so the compiler unrolls them; the
-        // comparison is strictly-less, which keeps the old tie order (first-found wins).
-        //
-        // The guard on the WORST kept rank first: `sd` is sorted, so a candidate that cannot beat
-        // `sd[K-1]` cannot beat anything, and the scan below would walk all eight slots only to
-        // decide that. It makes the REJECT path - which is what nearly every table entry takes once
-        // the set is full - ONE comparison, i.e. cheaper than the three the old cascade spent, so
-        // widening K did not make the common case more expensive. Exactly equivalent to letting the
-        // scan run: `d2 >= sd[K-1]` is precisely the condition under which it returns `r = K`.
-        if (d2 >= sd[EXT_SEL_K - 1u]) {
-            continue;
-        }
-        var r = EXT_SEL_K;
-        for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-            if (d2 < sd[s]) {
-                r = s;
-                break;
-            }
-        }
-        if (r < EXT_SEL_K) {
-            for (var s = EXT_SEL_K - 1u; s > r; s = s - 1u) {
-                sd[s] = sd[s - 1u];
-                sel[s] = sel[s - 1u];
-            }
-            sd[r] = d2;
-            sel[r] = i;
-        }
-    }
-    // Pack low-byte-first, `EXT_SEL_EMPTY` for a rank nothing reached. No real index can collide
-    // with the sentinel: the live table caps at 255 (`MAX_LIVE_POINT_LIGHTS`).
-    var packed = vec4<u32>(0u, 0u, 0u, 0u);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = select(EXT_SEL_EMPTY, sel[s], sd[s] <= 9.9e29);
-        packed[s >> 2u] |= idx << (8u * (s & 3u));
-    }
-    return packed;
-}
-
-// The EVALUATION half - the byte-verified falloff `1/(0.7d + 0.03d^2)` x `max(N.L, 0)` x the
-// committed colour, in rank order, stopping at the first empty rank exactly as the old
-// `sd[s] > 9.9e29` break did (an unfilled rank packs as `EXT_SEL_EMPTY`, and no real index can
-// collide with it: the live table caps at 255). MONKEY (ext light k12): up to `EXT_SEL_K` terms now,
-// still Gouraud (per vertex) and still linear in the falloff, so nothing about the day lane's FORM
-// changed - a chunk simply stops dropping the fixtures its neighbour kept.
-fn point_light_eval(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = ext_sel_get(sel, s);
-        if (idx == EXT_SEL_EMPTY) {
-            break;
-        }
-        let to_light = wow_light.points[2u * idx].xyz - P;
-        let d = length(to_light);
-        let atten = 1.0 / (0.7 * d + 0.03 * d * d);
-        let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
-        sum += wow_light.points[2u * idx + 1u].rgb * (atten * nl);
-    }
-    return sum;
-}
-
-// MODERN (lighting, Phase 1 step 4; step B): the fixtures this vertex picked (`sel`), as REAL
-// lights, per fragment, on the bumped normal, with shine (`light_hook::point_light`), each with
-// its visibility (`point_visibility`), day and night. MIRRORS static_gx.wgsl (keep in sync).
-fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>) -> vec3<f32> {
+// MODERN (lighting): every light in the table on the ground, per FRAGMENT (static_gx.wgsl's and
+// wow_model.wgsl's `scene_points`, keep in sync): one light list, nothing picked per vertex. Each
+// light is a real one (`light_hook::point_light`: inverse square, Lambert + GGX on the bumped
+// normal, cut smoothly at its reach), times the `modernPoint` gain and its shadow
+// (`point_visibility`).
+fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let gain = wow_light.monkey.modern.w;
     if (gain <= 0.0) {
         return sum;
     }
-    for (var r = 0u; r < EXT_SEL_K; r = r + 1u) {
-        let idx = ext_sel_get(sel, r);
-        if (idx == EXT_SEL_EMPTY) {
-            break;
-        }
-        let pos_range = wow_light.points[2u * idx];
+    let count = u32(wow_light.point_count.x);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let pos_range = wow_light.points[2u * i];
         let to_light = pos_range.xyz - P;
         let d2 = dot(to_light, to_light);
-        let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
-        // Only where the light lands at all: the shadow taps are the expensive half.
-        let lands = light_hook::point_atten(d2, pos_range.w) * max(dot(s.n, to_light), 0.0)
-            * inverseSqrt(max(d2, 1e-8)) * max(c.r, max(c.g, c.b));
+        if (d2 >= pos_range.w * pos_range.w) {
+            continue;
+        }
+        let c = light_hook::point_color_linear(wow_light.points[2u * i + 1u].rgb) * gain;
         var vis = 1.0;
-        if (lands > TORCH_SKIP_EPS) {
-            vis = point_visibility(idx, P, s.n);
+        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
+            vis = point_visibility(i, P, s.n);
         }
         sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
     }
     return sum;
 }
-
-// The MCNK chunk cell centre under a world point: the reference's light anchor, the chunk's world
-// AABB centre `CMapChunk+0x5c..0x64` (written by `0x6b0e50`). The grid is fixed world-wide (chunk
-// 533.33333/16 yd, half-extent 32 tiles) and symmetric, and WoW x/y are Bevy −z/−x, so snapping
-// Bevy x/z lands on the same cells; wow_model.wgsl mirrors it for clutter.
-// The anchor height is the vertex's own y, not the chunk's mid-height `(minH + maxH)/2`, so on
-// relief one chunk's vertices can select different lights: the per-chunk constant is not plumbed
-// to the vertex stage. On flat ground the two agree.
-fn mcnk_cell_anchor(P: vec3<f32>) -> vec3<f32> {
-    let cell = 533.33333 / 16.0;
-    let half = 32.0 * 533.33333;
-    let ix = floor((half + P.x) / cell);
-    let iz = floor((half + P.z) / cell);
-    return vec3<f32>((ix + 0.5) * cell - half, P.y, (iz + 0.5) * cell - half);
-}
-
-// MONKEY (ext light k12): the MCNK cell's HORIZONTAL half-extent (yd) - the `box` a cell-anchored
-// draw unit ranks by. The same grid constant as above, halved: 533.33333/16/2 = 16.666666. An
-// own-origin unit passes 0 instead. MIRRORED in wow_model.wgsl / static_gx.wgsl - keep in sync.
-const MCNK_CELL_HALF: f32 = 533.33333 / 32.0;
 
 @vertex
 fn vertex(in: Vertex) -> TerrainVsOut {
@@ -488,37 +165,6 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     out.uv_b = in.uv_b;
     out.color = in.color;
 
-    // Sun specular per vertex: white material, row-9 colour, shininess `light_spec.w` (20), local
-    // viewer; clamped here, then Gouraud-interpolated.
-    let n = normalize(world_normal);
-    let l = -normalize(wow_light.light_sun.xyz); // to-light (the sun travels along +light_sun)
-    let v = normalize(view.world_position.xyz - out.world_position.xyz); // to-eye (local viewer)
-    let h = normalize(l + v);
-    let ndoth = max(dot(n, h), 0.0);
-    out.specular = clamp(wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w), vec3<f32>(0.0), vec3<f32>(1.0));
-
-    // STEP 3 at the faithful locus — the WHOLE diffuse sum, clamped HERE per vertex (see the
-    // struct note). Sun: `ambient + diffuse·max(N·L,0)` on the MCNR normal; points: the
-    // ≤`EXT_SEL_K`-nearest committed lights of this vertex's MCNK chunk cell — the terrain draw
-    // unit (0285), ranked from the CELL BOX (`MCNK_CELL_HALF`, see `point_light_pick`) — at the
-    // byte-verified `1/(0.7d + 0.03d²)`, raw over-gamut colours in.
-    let ndotl = max(dot(n, l), 0.0);
-    // MONKEY (outdoor torch shadows: terrain): the selection is PUBLISHED so the fragment stage can
-    // shadow this same selection at night without re-ranking. One table walk still, not two -
-    // the sum was always `eval(pick(..))`, it is just no longer inlined.
-    let sel = point_light_pick(mcnk_cell_anchor(out.world_position.xyz), MCNK_CELL_HALF);
-    out.ext_sel = sel;
-    let points = point_light_eval(sel, out.world_position.xyz, n);
-    out.point_lit = points;
-    let sun_lighting = wow_light.light_diffuse.rgb * ndotl;
-    // The sun/ambient half on its own slot, UNCLAMPED (see `base_lit`) - the night lane's only way
-    // back to a `primary` that does not already have the unshadowed point term baked into it.
-    out.base_lit = wow_light.light_ambient.rgb + sun_lighting;
-    out.primary = clamp(
-        wow_light.light_ambient.rgb + sun_lighting + points,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
     return out;
 }
 
@@ -748,40 +394,17 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         color = s0.rgb * hw.x + s1.rgb * hw.y + s2.rgb * hw.z + s3.rgb * hw.w;
         specmask = s0.a * hw.x + s1.a * hw.y + s2.a * hw.z + s3.a * hw.w;
     }
-    // MODERN (lighting): the world view lights the ground per fragment through the shared linear
-    // recipe (`light_hook::exterior_light`), not the per-vertex clamped sum below.
-    let modern_lane = wow_light.monkey.modern.z > 0.5;
-    // GFX (depth occlusion): grooves darken by their depth (×1 exactly when off). The linear
-    // recipe takes it as the crevice term on the sky light instead.
-    color = color * select(par_occ, 1.0, modern_lane);
-
-    // STEP 3 (diffuse) arrives from the vertex stage, ALREADY summed (ambient + sun N·L + the
-    // chunk's committed point lights) and ALREADY clamped — Gouraud of the clamped vertex
-    // colour, byte-faithful to GL T&L (see the `primary` struct note; the MCNR normal and the
-    // DayNight sun share a space per the Phase-0 validation). The MCSH ×(0.3·s + 0.7) factor below
-    // still scales the whole modulate, as the traced combine does.
-    // Fetch the character coverage here, but apply it as a NEUTRAL scalar after the terrain's
-    // authored lighting below. Subtracting the warm sun RGB left only Elwynn's green ambient and
-    // produced a green silhouette on yellow morning ground. The era-style projected shadow is a
-    // greyscale attenuation: it darkens the existing hue instead of changing it.
-    // Keep the raw fetch for the specular gate below. The realtime map now contains CHARACTERS
-    // only; MCSH contains the static world's baked blockers. They are independent occluders, so
-    // the character map must never replace (and thereby brighten) the authored terrain bake.
-    // MONKEY (shadow hook): the realtime shadow — fetch + edge fade (toward the `shadowDistance`
-    // range in `_wmo_fog[1].z`) + night fade (`fog_params.z`) — is computed by `benilla::shadow_hook`.
-    // Terrain keeps only its own MCSH suppression + spec gate below; `sun_shadow_strength` feeds the
-    // MCSH fade-back.
+    // MODERN (lighting): the ground is lit per fragment through the shared linear recipe
+    // (`light_hook::exterior_light`): the sun through its shadow map and the relief's own
+    // self-shadow, the sky with the depth occlusion as its crevice term, and every light in the
+    // table with its own shadow. Nothing baked.
     let view_z = (view.view_from_world * in.world_position).z;
     let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-    // MONKEY (moon shadows): the lane is SIGNED now — `+` the sun's weight, `-` the moon's (see
-    // `shadow_hook::sun_shadow_w`). `max(z, 0)` is the identity on every value this lane ever held
-    // before the feature, so the name, the MCSH gate and the torch-lane decode below are unchanged.
+    // The sun's weight (`+`) and the moon's (`-`) share one signed lane (`shadow_hook`).
     let sun_shadow_strength = shadow_hook::sun_shadow_w(wow_light.fog_params.z);
     let moon_shadow_strength = shadow_hook::moon_shadow_w(wow_light.fog_params.z);
-    // Hoisted out of the `realtime_shadow` call (same expression, same bits) because the torch lane
-    // below needs the same normal for its normal-offset sample.
     let n_lit = normalize(in.world_normal);
-    // GFX (moonlight): the same fetch, plus `.z` = the moonlight's own visibility.
+    // `.x` the sun's visibility, `.y` the night sky's, `.z` the moonlight's.
     let shadow_terms = shadow_hook::realtime_shadow_moonlit(
         in.world_position,
         n_lit,
@@ -793,32 +416,10 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         wow_light.monkey.misc.w,
     );
     let world_shadow = shadow_terms.x;
-    var primary = in.primary;
 
-    // MONKEY (moon shadows): attenuate the SKY (ambient AND directional) BEFORE adding points
-    // and saturating. Subtracting from primary loses over-gamut torch energy: sky .2 + point 1
-    // must remain 1 under a .35 moon shadow, not .93. Keep the entire off arm above untouched;
-    // neither a zero weight nor a fully lit fragment earns a different Gouraud/clamp path.
-    if (shadow_terms.y < 1.0) {
-        primary = clamp(in.base_lit * shadow_terms.y + in.point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    // GFX (moonlight): ADD the moon (cool, N·L, shadowed by the moon's own map) onto the stock
-    // night. `moon.w` is exactly 0 by day and with `moonLight 0`, so the branch is not entered.
-    if (wow_light.monkey.moon.w > 0.0) {
-        primary = clamp(
-            primary + moonlight_hook::moon_light(n_lit, wow_light.monkey.moon) * shadow_terms.z,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-    }
-
-    // GFX (normal maps): the sun term again on the normal-mapped normal, added as the DIFFERENCE
-    // from the flat one, so the Gouraud lighting above stays the base and only the relief is new.
-    // `surf.x` is exactly 0 with `normalMaps 0`, and the branch is not entered: the same bits as
-    // before the feature. The four layers' maps blend with the colour's own splat weights; the
-    // samples and derivatives run before any per-fragment condition (uniform control flow).
-    // MODERN (lighting): the shading normal (bumped below) and the GGX alpha. The ground's own `_s`
-    // sheen mask marks its glossier layers: those start smoother; the normal maps widen the lobe.
+    // GFX (normal maps): the shading normal and the GGX alpha. The ground's own `_s` sheen mask
+    // marks its glossier layers: those start smoother; the normal maps widen the lobe. The four
+    // layers' maps blend with the colour's own splat weights.
     var n_shade = n_lit;
     let rough_base = mix(light_hook::ROUGHNESS_BASE, 0.3, clamp(specmask, 0.0, 1.0));
     var rough_alpha = rough_base * rough_base;
@@ -843,88 +444,29 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
             let B = dp2perp * duv1.y + dp1perp * duv2.y;
             let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
             nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
-            let n_bump = normalize(T * inv * nt.x + B * inv * nt.y + n_lit * nt.z);
-            n_shade = n_bump;
-            if (modern_lane) {
-                // The roughness estimate: the same blend of the layers' maps two mips coarser.
-                let gc = gb * 4.0;
-                let c0 = textureSampleGrad(normal_array, splat_samp, uv_l, li.x, duv1 * gc, duv2 * gc);
-                let c1 = textureSampleGrad(normal_array, splat_samp, uv_l, li.y, duv1 * gc, duv2 * gc);
-                let c2 = textureSampleGrad(normal_array, splat_samp, uv_l, li.z, duv1 * gc, duv2 * gc);
-                let c3 = textureSampleGrad(normal_array, splat_samp, uv_l, li.w, duv1 * gc, duv2 * gc);
-                var nc = nm_unpack(c0);
-                nc = mix(nc, nm_unpack(c1), a.r);
-                nc = mix(nc, nm_unpack(c2), a.g);
-                nc = mix(nc, nm_unpack(c3), a.b);
-                if (relief.x > 0.0) {
-                    nc = nm_unpack(c0) * hw.x + nm_unpack(c1) * hw.y + nm_unpack(c2) * hw.z
-                        + nm_unpack(c3) * hw.w;
-                }
-                if (surf.w > 0.5) {
-                    nc.y = -nc.y;
-                }
-                nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
-                rough_alpha = light_hook::surface_alpha(rough_base, nt, nc);
+            n_shade = normalize(T * inv * nt.x + B * inv * nt.y + n_lit * nt.z);
+            // The roughness estimate: the same blend of the layers' maps two mips coarser.
+            let gc = gb * 4.0;
+            let c0 = textureSampleGrad(normal_array, splat_samp, uv_l, li.x, duv1 * gc, duv2 * gc);
+            let c1 = textureSampleGrad(normal_array, splat_samp, uv_l, li.y, duv1 * gc, duv2 * gc);
+            let c2 = textureSampleGrad(normal_array, splat_samp, uv_l, li.z, duv1 * gc, duv2 * gc);
+            let c3 = textureSampleGrad(normal_array, splat_samp, uv_l, li.w, duv1 * gc, duv2 * gc);
+            var nc = nm_unpack(c0);
+            nc = mix(nc, nm_unpack(c1), a.r);
+            nc = mix(nc, nm_unpack(c2), a.g);
+            nc = mix(nc, nm_unpack(c3), a.b);
+            if (relief.x > 0.0) {
+                nc = nm_unpack(c0) * hw.x + nm_unpack(c1) * hw.y + nm_unpack(c2) * hw.z
+                    + nm_unpack(c3) * hw.w;
             }
-            let L = -normalize(wow_light.light_sun.xyz);
-            let delta = wow_light.light_diffuse.rgb
-                * (max(dot(n_bump, L), 0.0) - max(dot(n_lit, L), 0.0))
-                * min(shadow_terms.y, 1.0);
-            primary = clamp(primary + delta, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (surf.w > 0.5) {
+                nc.y = -nc.y;
+            }
+            nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
+            rough_alpha = light_hook::surface_alpha(rough_base, nt, nc);
         }
     }
 
-    // GFX (parallax self-shadow): take back the sun's share the relief itself blocks. Only the
-    // sun that still arrives counts (the realtime shadow's own share and the night fade-out are
-    // left alone), so a groove already in a tree's shadow is not darkened twice. The branch is not
-    // entered with the feature off.
-    if (par_sun < 1.0) {
-        let L = -normalize(wow_light.light_sun.xyz);
-        let sun_here = wow_light.light_diffuse.rgb * max(dot(n_lit, L), 0.0)
-            * sun_shadow_strength * world_shadow * min(shadow_terms.y, 1.0);
-        primary = clamp(primary - sun_here * (1.0 - par_sun), vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-
-    // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through
-    // `terrainp_s.bls`, which reads the MCSH bit from the blend texture's alpha (1 lit, 0 shadowed)
-    // and uses it twice, below; with them off the reference draws a separate ambient-tint overlay.
-    // Our `shadow_array` is 255 shadowed, 0 lit; a chunk with no MCSH map (`uv_b.y < 0`) is lit.
-    var shadow_lit = 1.0;
-    let si = in.uv_b.y;
-    if (si >= 0.0) {
-        let mcsh = textureSample(shadow_array, splat_samp, auv, i32(round(si))).r;
-        shadow_lit = 1.0 - mcsh;
-    }
-    // MONKEY (world shadows): when the realtime WORLD-shadow lane is active (`worldShadows` on), the
-    // BAKED MCSH terrain shadows are redundant — the realtime map now shadows the static world
-    // (trees + buildings) too — and keeping both double-shadows. So drop MCSH then. This keys on the
-    // world lane flag (`sh_c16.w`, packed by `global_light::build_light_data`), NOT on the mere
-    // presence of a directional light: the shared shadow sun ALSO exists for CHARACTER-only shadows,
-    // and those must leave the world's baked MCSH intact. With the world lane off, `shadow_lit_eff`
-    // keeps MCSH and only the realtime `character_shadow_term` adds the dynamic character shadow.
-    // The world lane suppresses baked MCSH — but only by `sun_shadow_strength`, so as the realtime
-    // world shadow fades at night the baked MCSH fades back IN. By day (strength 1) MCSH is fully
-    // replaced; at night (strength 0) the authored bake returns; dusk crossfades. Character-only
-    // (lane flag off) never suppresses MCSH.
-    // MONKEY (moon shadows): this stays on the SUN weight alone — deliberately. The symmetric
-    // reading ("a moon shadow replaces 35 % of the bake too") lightens MCSH everywhere, including
-    // the ground BEYOND the cascade where the realtime lane resolves nothing and there would be no
-    // replacement for what was removed. The two also compose rather than double-count: the moon
-    // arm scales the light SUM (`primary`, above) and MCSH multiplies the result, and the moon arm
-    // is ≤ 0.35 of a term the bake is already a flat −30 % of. The visible consequence is that a
-    // tree at night wears its baked noon-sun shadow AND a faint moon-direction one — which is worth
-    // eyes on a capture before it is called wrong.
-    let world_shadow_lane = wow_light.sh_c16.w > 0.5;
-    let mcsh_suppress = select(0.0, sun_shadow_strength, world_shadow_lane);
-    let shadow_lit_eff = mix(shadow_lit, 1.0, mcsh_suppress);
-    let spec_gate = min(shadow_lit, world_shadow);
-    let character_shadow_term = mix(SHADOW_SUN_FLOOR, 1.0, world_shadow);
-
-    // The faithful `terrainp_s` combine (Q15):
-    //   diffuse  = tex · primary · (0.3·shadow + 0.7)   → a flat −30% in shadow, NO colour tint
-    //   specular = per-vertex sheen · gloss_mask · shadow → gated to ZERO in shadow (no sheen in shade)
-    // (`tex·primary` is the MODULATE-1× diffuse; the sheen is added after, separate-specular.) Then
-    // LDR-clamp; gamma/byte throughout; raw gamma out (GAMMA LANE, 0161).
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
     var wet_open = 1.0;
     if (wow_light.monkey.wet_a.y > 0.0) {
@@ -940,48 +482,33 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let wet = wet_hook::wet_puddles(wet_hook::wet_surface(color, n_lit, in.world_position.xyz,
         wet_open, wow_light.monkey), n_lit, in.world_position.xyz, wet_open, wow_light.monkey);
     color = wet.albedo;
-    let diffuse_term = color * primary * (0.3 * shadow_lit_eff + 0.7) * character_shadow_term;
-    let spec_term = in.specular * specmask * spec_gate;
-    var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
-    // MONKEY (wet): the wet sheen, and the authored `_s` sheen brightens with it.
+
+    var e: light_hook::Exterior;
+    e.albedo_g = color;
+    e.filter_g = vec3<f32>(1.0);
+    e.n = n_shade;
+    e.v = normalize(view.world_position.xyz - in.world_position.xyz);
+    e.alpha = rough_alpha;
+    e.cavity = par_occ;
+    e.sun_vis = world_shadow * par_sun;
+    e.sky_vis = 1.0;
+    e.night_vis = shadow_terms.y;
+    e.moon_vis = shadow_terms.z;
+    e.extra_g = vec3<f32>(0.0);
+    e.points_l = scene_points(light_hook::exterior_surface(e), in.world_position.xyz);
+    let moon = wow_light.monkey.moon;
+    let lin = light_hook::exterior_light(
+        e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
+        wow_light.light_diffuse.rgb, wow_light.monkey.modern, moon.xyz,
+        moonlight_hook::MOON_TINT * max(moon.w, 0.0),
+    );
+    var tuned = light_hook::linear_to_srgb_ext(lin);
+    // MONKEY (wet): the wet sheen, where the sun reaches.
     if (wet.boost > 0.0) {
-        tuned = clamp(tuned + spec_term * wet.boost + wet_hook::wet_sheen(wet.boost, n_lit,
-            normalize(view.world_position - in.world_position.xyz), -normalize(wow_light.light_sun.xyz),
-            wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, spec_gate), vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    // MODERN (lighting): the ground through the shared recipe, per fragment, on the bumped normal.
-    // The sun is blocked by the realtime shadow, the baked MCSH (now a sun shadow, not a flat −30 %
-    // on all light) and the relief's own self-shadow; the depth occlusion is the crevice term. The
-    // authored Blinn sheen is replaced by the GGX highlight (the `_s` mask sets its roughness).
-    if (modern_lane) {
-        var e: light_hook::Exterior;
-        e.albedo_g = color;
-        e.filter_g = vec3<f32>(1.0);
-        e.n = n_shade;
-        e.v = normalize(view.world_position.xyz - in.world_position.xyz);
-        e.alpha = rough_alpha;
-        e.cavity = par_occ;
-        e.sun_vis = world_shadow * shadow_lit_eff * par_sun;
-        e.sky_vis = 1.0;
-        e.night_vis = shadow_terms.y;
-        e.moon_vis = shadow_terms.z;
-        e.extra_g = vec3<f32>(0.0);
-        // The torches and fires as real lights on the bumped ground (Phase 1 step 4).
-        e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel,
-            in.world_position.xyz);
-        let moon = wow_light.monkey.moon;
-        let lin = light_hook::exterior_light(
-            e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
-            wow_light.light_diffuse.rgb, wow_light.monkey.modern, moon.xyz,
-            moonlight_hook::MOON_TINT * max(moon.w, 0.0),
-        );
-        tuned = light_hook::linear_to_srgb_ext(lin);
-        if (wet.boost > 0.0) {
-            tuned = tuned + wet_hook::wet_sheen(wet.boost, n_lit,
-                normalize(view.world_position - in.world_position.xyz),
-                -normalize(wow_light.light_sun.xyz), wow_light.light_diffuse.rgb,
-                wow_light.fog_color.rgb, spec_gate);
-        }
+        tuned = tuned + wet_hook::wet_sheen(wet.boost, n_lit,
+            normalize(view.world_position - in.world_position.xyz),
+            -normalize(wow_light.light_sun.xyz), wow_light.light_diffuse.rgb,
+            wow_light.fog_color.rgb, world_shadow);
     }
 
     // MONKEY (torch debug, interiorDebug 2 on TERRAIN): the ground's OWN cube-map sampling as

@@ -11,7 +11,7 @@
 //! here once per quarter-resolution texel (an eighth on Low) over the water's rectangle, and the
 //! fragment reads the result bilinearly ([`FloorOcc`]). The march's text is the floor march law,
 //! byte-identical in both shaders (a test compares it). The body's light reads nothing of it: it
-//! is shaded by world data alone (the terrain's MCSH), never by the screen's depth, in which the
+//! is shaded by the sun's shadow map, never by the screen's depth, in which the
 //! avatar and every creature in the water would cast it a shadow.
 //!
 //! **Built once, bound every frame.** The pass's bind group lives in [`ComputeBindings`], keyed on
@@ -585,7 +585,7 @@ mod tests {
     /// **No character shades the water.** The plane pass traces nothing for the body's light: the
     /// screen's depth holds the avatar and every creature standing in the water, and rays through
     /// it drew each a shadow on the water (several around the player) where 1.12 draws none on
-    /// land. The body is shaded by the terrain's MCSH alone; each tier compiles one tier def.
+    /// land. The body's sun share is the sun's shadow map alone; each tier compiles one tier def.
     #[test]
     fn the_plane_pass_traces_no_body_light() {
         let wgsl = include_str!("shaders/water_compute.wgsl");

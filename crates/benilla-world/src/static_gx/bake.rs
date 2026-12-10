@@ -15,8 +15,7 @@ use super::{
 };
 use super::{
     WORD_CLASS_INT, WORD_CLASS_TRANS, WORD_FOG_OFF, WORD_FOLIAGE_WIND, WORD_HAS_VC, WORD_INTERIOR,
-    WORD_MATTE, WORD_SHADE_LIT, WORD_TEXTURED, WORD_UNLIT, WORD_WINDOW, WORD_WMO, WORD_WRAP_X,
-    WORD_WRAP_Y,
+    WORD_TEXTURED, WORD_UNLIT, WORD_WINDOW, WORD_WMO, WORD_WRAP_X, WORD_WRAP_Y,
 };
 
 /// Print the declined-batch census, beside the accepted count, once the counts have sat still for
@@ -299,8 +298,6 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             | (u32::from(item.wrap_y) * WORD_WRAP_Y)
             | (u32::from(item.unlit) * WORD_UNLIT)
             | (u32::from(item.fog_off) * WORD_FOG_OFF)
-            | (u32::from(item.shade_lit) * WORD_SHADE_LIT)
-            | (u32::from(item.matte) * WORD_MATTE)
             | (u32::from(item.texture.is_some()) * WORD_TEXTURED)
             | (u32::from(has_vc) * WORD_HAS_VC)
             // MONKEY (wind): only classified alpha-tested tree/bush leaf cards carry this bit.
@@ -781,7 +778,7 @@ mod tests {
         let mut sets: Vec<u16> = baked.groups.iter().map(|(s, _)| *s).collect();
         sets.sort_unstable();
         assert_eq!(sets, vec![0, 1]);
-        // Slotted: INTERIOR without WMO. Slot-less: the exterior law with MATTE.
+        // Slotted: INTERIOR without WMO. Slot-less: no INTERIOR bit.
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
             mesh.attribute(ATTRIBUTE_GX_WORD)
@@ -793,7 +790,6 @@ mod tests {
         assert_ne!(w_int & WORD_INTERIOR, 0);
         assert_eq!(w_int & WORD_WMO, 0, "a prop item never takes the WMO lane");
         assert_eq!(w_ext & WORD_INTERIOR, 0);
-        assert_ne!(w_ext & WORD_MATTE, 0);
     }
 
     /// Raw, as `model.rs` inserts `vertex_colors` on the entity mesh.

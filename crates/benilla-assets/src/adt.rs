@@ -1,5 +1,5 @@
-//! ADT terrain tile loader: the decoded MCNK chunks with a [`ChunkShading`] each, the tile's three
-//! `texture_2d_array`s (ground layers, per-chunk alpha, per-chunk MCSH shadow) and the raw doodad
+//! ADT terrain tile loader: the decoded MCNK chunks with a [`ChunkShading`] each, the tile's
+//! `texture_2d_array`s (ground layers, their normal maps, per-chunk alpha) and the raw doodad
 //! and WMO placements. It builds no meshes: a tile's chunk meshes built here would all land in one
 //! frame, so the app builds them a few per frame. Every vertex carries its chunk's array indices,
 //! `COLOR` the 4 layers and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole tile
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use benilla_formats::{
     adt_to_tile_mesh, blp_bytes_to_native_chain, ChunkMesh, Doodad, WaterClasses, WmoInstance,
-    ALPHA_MAP_SIZE, SHADOW_MAP_SIZE,
+    ALPHA_MAP_SIZE,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
@@ -21,7 +21,7 @@ use bevy::reflect::TypePath;
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
     alpha_array_image, layer_array_image, normal_array_image, pack_layers, read_normal_layer,
-    shadow_array_image, RawLayer, LAYER_TEX_SIZE,
+    RawLayer, LAYER_TEX_SIZE,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -33,8 +33,6 @@ pub struct AdtTile {
     pub layer_array: Handle<Image>,
     /// `texture_2d_array` of per-chunk alpha (blend-weight) maps.
     pub alpha_array: Handle<Image>,
-    /// `texture_2d_array` of per-chunk MCSH baked shadow maps.
-    pub shadow_array: Handle<Image>,
     /// GFX (normal maps): `texture_2d_array` of the ground layers' normal maps, index for index
     /// with `layer_array` (flat where a layer has none).
     pub normal_array: Handle<Image>,
@@ -52,25 +50,13 @@ pub struct AdtTile {
 }
 
 /// One drawn chunk's array indices, uniform over its vertices.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct ChunkShading {
     /// Up to 4 layer-array indices (vertex `COLOR`); an unused slot repeats slot 0 and never shows,
     /// as its alpha weight is 0.
     pub layers: [u32; 4],
     /// The alpha-array index (vertex `UV1.x`); 0 when the chunk has no map.
     pub alpha: u32,
-    /// The shadow-array index (vertex `UV1.y`); `-1.0` when there is no MCSH map.
-    pub shadow: f32,
-}
-
-impl Default for ChunkShading {
-    fn default() -> Self {
-        Self {
-            layers: [0; 4],
-            alpha: 0,
-            shadow: -1.0,
-        }
-    }
 }
 
 /// One drawn MCNK chunk's mesh in Bevy space and absolute world coords; `None` for a chunk the
@@ -112,10 +98,7 @@ pub fn chunks_to_mesh(parts: &[(&ChunkMesh, &ChunkShading)]) -> Option<Mesh> {
         let li = shading.layers;
         let col = [li[0] as f32, li[1] as f32, li[2] as f32, li[3] as f32];
         let n = chunk_positions.len();
-        uv1.extend(std::iter::repeat_n(
-            [shading.alpha as f32, shading.shadow],
-            n,
-        ));
+        uv1.extend(std::iter::repeat_n([shading.alpha as f32, 0.0], n));
         colors.extend(std::iter::repeat_n(col, n));
         uvs.extend_from_slice(&chunk.uvs);
         indices.extend(chunk.indices.iter().map(|i| i + base));
@@ -163,8 +146,6 @@ impl AssetLoader for AdtLoader {
 
         let mut alpha_buf: Vec<u8> = Vec::new();
         let mut alpha_count = 0u32;
-        let mut shadow_buf: Vec<u8> = Vec::new();
-        let mut shadow_count = 0u32;
 
         let mut shading: Vec<ChunkShading> = Vec::with_capacity(tile.chunks.len());
 
@@ -205,18 +186,9 @@ impl AssetLoader for AdtLoader {
                 }
                 None => 0,
             };
-            let si: f32 = match &chunk.shadow {
-                Some(map) => {
-                    shadow_buf.extend_from_slice(map);
-                    shadow_count += 1;
-                    (shadow_count - 1) as f32
-                }
-                None => -1.0,
-            };
             shading.push(ChunkShading {
                 layers: li,
                 alpha: ai,
-                shadow: si,
             });
         }
 
@@ -224,10 +196,6 @@ impl AssetLoader for AdtLoader {
         if alpha_count == 0 {
             alpha_buf = vec![0u8; (ALPHA_MAP_SIZE * ALPHA_MAP_SIZE * 4) as usize];
             alpha_count = 1;
-        }
-        if shadow_count == 0 {
-            shadow_buf = vec![0u8; (SHADOW_MAP_SIZE * SHADOW_MAP_SIZE) as usize];
-            shadow_count = 1;
         }
 
         let planar = tile_water_map(ctx, &tile.chunks);
@@ -243,14 +211,12 @@ impl AssetLoader for AdtLoader {
         );
         let layer_array = layer_array_image(LAYER_TEX_SIZE, layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
-        let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
         let normal_array = normal_array_image(normal_layers);
 
         Ok(AdtTile {
             shading,
             layer_array: ctx.add_labeled_asset("layer_array".to_string(), layer_array),
             alpha_array: ctx.add_labeled_asset("alpha_array".to_string(), alpha_array),
-            shadow_array: ctx.add_labeled_asset("shadow_array".to_string(), shadow_array),
             normal_array: ctx.add_labeled_asset("normal_array".to_string(), normal_array),
             doodads: tile.doodads,
             wmos: tile.wmos,

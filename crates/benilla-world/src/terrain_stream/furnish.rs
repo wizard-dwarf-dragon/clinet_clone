@@ -164,7 +164,6 @@ mod tests {
                 shading: Vec::new(),
                 layer_array: Handle::default(),
                 alpha_array: Handle::default(),
-                shadow_array: Handle::default(),
                 normal_array: Handle::default(),
                 doodads: Vec::new(),
                 wmos: Vec::new(),

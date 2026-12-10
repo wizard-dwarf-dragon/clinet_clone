@@ -561,19 +561,6 @@ enum Command {
         /// Case-insensitive substring of the model path (e.g. `instanceportal`).
         filter: String,
     },
-    /// Print the terrain MCSH baked-shadow bit at a position, which an exterior M2 doodad samples
-    /// once at its base (sun scale 1.0 lit, 0.5 shadowed, `0x698cb4`), and the texel
-    /// neighbourhood: one ~0.52 yd texel can split adjacent pieces across a shadow edge.
-    Shadeat {
-        /// Map directory name (e.g. `Azeroth`).
-        map: String,
-        /// World-space X (raw WoW yards; may be negative).
-        #[arg(allow_hyphen_values = true)]
-        x: f32,
-        /// World-space Y.
-        #[arg(allow_hyphen_values = true)]
-        y: f32,
-    },
 }
 
 /// MPQ internal paths are backslash-separated; accept `/` for convenience.
@@ -884,7 +871,6 @@ fn main() -> Result<()> {
             center_y,
             tile_radius,
         } => scan::doodadscan(&mut chain, &map, center_x, center_y, tile_radius)?,
-        Command::Shadeat { map, x, y } => scan::shadeat(&mut chain, &map, x, y)?,
         Command::Spellvis { spell_id } => spellvis::run(&mut chain, spell_id)?,
         Command::Chaincensus => chaincensus::run(&mut chain)?,
         Command::Shakecensus => shakecensus::shakecensus(&mut chain)?,

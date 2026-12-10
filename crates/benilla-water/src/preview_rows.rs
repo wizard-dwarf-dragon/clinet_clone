@@ -19,7 +19,6 @@ use benilla_world::liquid::{
 };
 
 use super::clock::{cycle, WaterClock};
-use super::mcsh::{WaterShadow, WaterShadowWindow};
 use super::preview::PreviewLanes;
 use super::reflect::WaterReflectData;
 use super::{WaterChunkInfo, WaterIndex, WaterQuality};
@@ -238,7 +237,6 @@ fn drive_under_lanes(
     dry: Option<Res<benilla_world::lighting::DrySky>>,
     data: Option<Res<WaterReflectData>>,
     pass: Option<Res<WaterPassImages>>,
-    shadow: (Res<WaterShadow>, Res<WaterShadowWindow>),
     mut lanes: ResMut<PreviewLanes>,
     ffx: Option<ResMut<FfxUnderwater>>,
     mut depth_everywhere: ResMut<super::world_view::WaterDepthEverywhere>,
@@ -400,7 +398,8 @@ fn drive_under_lanes(
             flag(veil_on && falls_on),
         ],
     );
-    row(15, shadow.1.lanes());
+    // Reserved: a free row until the water's lanes are rebuilt (W3).
+    row(15, [0.0; 4]);
     let base = at(PV_UNDER);
     lanes.0[base..base + 64].copy_from_slice(&u);
     let mut v = [0.0f32; 64];
@@ -427,8 +426,6 @@ fn drive_under_lanes(
         } else {
             None
         };
-        // The terrain shadow the caustic net from below is cast under.
-        ffx.shadow = (u[18] > 0.5).then(|| shadow.0.image());
     }
 }
 
@@ -1285,10 +1282,9 @@ pub(super) fn register(app: &mut App) {
             drive_under_lanes,
         )
             // One writer of the preview's lanes at a time, after the mask and clocks; the caustic
-            // net reads this frame's water shadow and lands after the wave field's rows.
+            // net lands after the wave field's rows.
             .chain()
             .after(super::preview::drive_preview)
-            .after(super::mcsh::drive_water_shadow)
             .after(super::ripple_sim::drive_ripple_sim)
             .before(super::reflect::drive_reflection),
     );

@@ -610,14 +610,13 @@ mod tests {
                     t.shading.len(),
                     t.layer_array.clone(),
                     t.alpha_array.clone(),
-                    t.shadow_array.clone(),
                     t.doodads.len(),
                 ));
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let (cells, n_shading, layer_h, alpha_h, shadow_h, n_doodads) =
+        let (cells, n_shading, layer_h, alpha_h, n_doodads) =
             info.expect("the ADT tile should load via mpq:// + AdtLoader");
 
         // One mesh per drawn MCNK chunk, a 145-vertex 9×9 + 8×8 grid.
@@ -654,7 +653,6 @@ mod tests {
             "layer array carries the authored mip chain"
         );
         assert!(images.get(&alpha_h).is_some(), "alpha array present");
-        assert!(images.get(&shadow_h).is_some(), "shadow array present");
         // Some tiles have no placements, so the count is only printed.
         eprintln!(
             "ADT tile loaded: {} MCNK cells, {n_doodads} doodad placements",

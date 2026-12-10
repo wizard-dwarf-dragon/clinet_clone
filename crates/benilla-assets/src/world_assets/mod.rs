@@ -621,7 +621,7 @@ impl WorldAssets {
                     0.0,
                     0.0,
                 ),
-                // Clutter lights on the FFP N·L path with its own MCSH tint; no selector.
+                // Clutter takes the entity family; no selector of its own.
                 sun_scale: Vec4::new(1.0, 0.0, 0.0, 0.0),
                 tint: Vec4::ONE, // clutter has no animated M2Color tint and is not a WMO batch
                 sidn: Vec4::ZERO, // clutter is never SIDN/WINDOW glass (WMO-only)

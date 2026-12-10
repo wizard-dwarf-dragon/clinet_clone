@@ -272,8 +272,7 @@ pub(super) const INN_EYE: [f32; 3] = [-9471.4, 39.4, 59.9];
 pub(super) const INN_LOOK: [f32; 3] = [-9458.8, -7.5, 48.2];
 
 /// An Elwynn rail fence across the sun's shadow boundary at 10:24: one span in sun, one in shade,
-/// so both states of the MCSH sun term share one frame and only their difference carries the shot.
-/// The fence is a doodad, whose shade is baked per vertex rather than ramped by `entity_shade`.
+/// so both sides of a sun-shadow edge share one frame and only their difference carries the shot.
 pub(super) const FENCE_EYE: [f32; 3] = [-9511.9, -4.0, 61.9];
 pub(super) const FENCE_LOOK: [f32; 3] = [-9552.0, 18.6, 42.4];
 

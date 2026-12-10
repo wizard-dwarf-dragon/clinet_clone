@@ -5,9 +5,7 @@
 //! solid), the alpha-tested foliage (leaf canopies, one caster per leaf texture), and the per-frame
 //! ENTITY-resident environment (gameobjects, distance-faded doodads, WMO props). When `worldShadows`
 //! is on it declares demand to the shared rig and, while the rig is live, builds those casters using
-//! the rig's shared material + per-frame facts ([`ShadowFrame`]). It also drives the terrain
-//! MCSH-suppression flag ([`WorldShadowActive`]) — baked terrain shadows switch off only for THIS
-//! lane. Remove this module + its plugin registration + the `worldShadows` cvar and the character
+//! the rig's shared material + per-frame facts ([`ShadowFrame`]). Remove this module + its plugin registration + the `worldShadows` cvar and the character
 //! lane is untouched.
 //!
 //! Cadence: the static world doesn't move, so its solid + cutout casters rebuild only on camera
@@ -39,7 +37,6 @@ use bevy::tasks::{block_on, AsyncComputeTaskPool, Task};
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::interact::PickMesh;
-use benilla_world::lighting::WorldShadowActive;
 use benilla_world::model_render::{ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
 use benilla_world::static_gx::{ShadowCasters, StaticGx};
@@ -224,8 +221,6 @@ fn update_world_shadows(
     mut cutout_materials: ResMut<Assets<CutoutShadowCasterMaterial>>,
     // The retained static world — `Option` because it exists only when the retained pass is armed.
     gx: Option<Res<StaticGx>>,
-    // The terrain MCSH-suppression flag (this lane owns it).
-    mut world_active: ResMut<WorldShadowActive>,
     parts: Query<
         (
             Entity,
@@ -244,12 +239,8 @@ fn update_world_shadows(
 ) {
     // Declare demand so the shared rig stays up while this lane is on (rig reads it next frame).
     demand.0 = demand.0 || video.world_shadows;
-    // The lane is casting when the rig is live AND its cvar is on. The MCSH terrain-shadow
-    // suppression keys on exactly this (a character-only shadow sun must leave baked MCSH alone).
+    // The lane is casting when the rig is live AND its cvar is on.
     let world_on = frame.active && video.world_shadows;
-    if world_active.0 != world_on {
-        world_active.0 = world_on;
-    }
 
     if !world_on {
         teardown(&mut lane, &mut commands, &mut meshes, &mut cutout_materials);
@@ -539,7 +530,6 @@ mod streamed_refresh_tests {
         })
         .init_resource::<Time>()
         .init_resource::<ShadowDemand>()
-        .init_resource::<WorldShadowActive>()
         .init_resource::<StaticGx>()
         .init_resource::<RigPalettes>()
         .init_resource::<WorldLane>()

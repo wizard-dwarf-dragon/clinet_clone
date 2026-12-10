@@ -48,7 +48,7 @@
 //! gather runs at `interiorShadowEntityRate` Hz (default 30, `0` = every frame) over each dynamic
 //! fixture's OWN reach rather than the cube's 48 yd ([`entity_gather_due`],
 //! [`entity_gather_radius`]); and the receivers skip the table scan where the fixture's direct term
-//! is already nothing (`TORCH_SKIP_EPS`, both shaders). None of it changes what is drawn: the
+//! is already nothing (`light_hook::POINT_SKIP_EPS`). None of it changes what is drawn: the
 //! overlay passes still run every frame from the last mesh, so a lower rate ages a POSE and never
 //! removes a shadow. `WOW_TORCH_TRACE=1` prints the three counters as `torch-perf:` lines.
 

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
-use benilla_assets::{AdtTile, DoodadBase, M2Model, WmoModel};
+use benilla_assets::{DoodadBase, M2Model, WmoModel};
 use benilla_formats::{world_to_tile, M2Bounds};
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
@@ -44,10 +44,7 @@ use super::collider::{
 };
 use super::merge::{MergeSite, StaticMerge};
 use super::weld::{hull_weld_disabled, HullWelds};
-use super::{
-    doodad_ground_shade, queries::ground_tile_awaited, ModelHandle, Placements, ShadeResolve,
-    TerrainStreamer, SPAWN_BUDGET,
-};
+use super::{queries::ground_tile_awaited, ModelHandle, Placements, TerrainStreamer, SPAWN_BUDGET};
 use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
 
 /// Placements (models or WMO props) spawned per frame once paced: ~150 × ~50 µs of downstream
@@ -81,9 +78,8 @@ pub(super) fn spawn_loaded_placements(
     mut meshes: ResMut<Assets<Mesh>>,
     // The shared per-kind liquid materials WMO group liquids spawn on; absent without game data.
     liquid_assets: Option<Res<LiquidAssets>>,
-    // For the MCSH ground-shade lookup; `stream_terrain`, chained before this, owns it mutably.
+    // Which ground tiles are loaded; `stream_terrain`, chained before this, owns it mutably.
     streamer: Res<TerrainStreamer>,
-    adt_tiles: Res<Assets<AdtTile>>,
     time: Res<Time>,
     mut uv_reg: ResMut<crate::doodad_anim::UvAnimMaterials>,
     mut tint_reg: ResMut<crate::doodad_anim::TintAnimMaterials>,
@@ -167,8 +163,7 @@ pub(super) fn spawn_loaded_placements(
                         continue; // model still loading — try next frame
                     };
                     // Standing on ground the window has not reached: past the far clip. Held,
-                    // forms unbuilt, until the tile is requested, so its shade is the MCSH's
-                    // whatever order the tiles came in.
+                    // forms unbuilt, until the tile is requested.
                     if ground_tile_awaited(&streamer, p.transform.translation) {
                         p.awaits_ground = true;
                         *awaiting_ground += 1;
@@ -184,20 +179,8 @@ pub(super) fn spawn_loaded_placements(
                     ) {
                         continue;
                     }
-                    // The MCSH ground shade, by a global world→tile→chunk lookup at the doodad's
-                    // origin as the reference does, whatever tile registered it. An ADT doodad is
-                    // the fixed 1.0 family, one class with the exterior WMO prop: its
-                    // `CMapDoodadDef` `[+0xa4]` is only ever 0.0, 0.5 or 1.0. The 2.5 boost and its
-                    // 3.3333/s ramp (`0x69e770`) belong to the entity light node (vtable
-                    // `0x810810`), which a doodad lacks; the 2.5's one reader is `0x69e4ad`.
-                    let shade =
-                        match doodad_ground_shade(&streamer, &adt_tiles, p.transform.translation) {
-                            ShadeResolve::Ready(true) => ShadeSel::Shaded,
-                            ShadeResolve::Ready(false) => ShadeSel::Matte,
-                            // The ground tile is still decoding: wait, rather than bake the lit
-                            // fallback into a straddling tree whose tile lands a frame later.
-                            ShadeResolve::Pending => continue,
-                        };
+                    // A map doodad is lit like every surface: its sun visibility is the shadow map.
+                    let shade = ShadeSel::Matte;
                     let (radius, center) = m2_fade(&m.bounds, p.transform.scale.x);
                     let anim_bound = m2_anim_bound(&m.bounds);
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
@@ -668,8 +651,8 @@ pub(super) fn spawn_loaded_placements(
                 }
                 continue; // this prop's M2 still loading
             };
-            // An exterior prop on ground the window has not reached is held like a map doodad;
-            // an interior one never reads the ground.
+            // An exterior prop on ground the window has not reached is held like a map doodad
+            // (past the far clip); an interior one spawns with its building.
             if !matches!(d.light, PropLight::Interior { .. })
                 && ground_tile_awaited(&streamer, d.transform.translation)
             {
@@ -687,19 +670,7 @@ pub(super) fn spawn_loaded_placements(
             ) {
                 continue;
             }
-            // An exterior prop samples the MCSH at its footprint, as the reference's per-frame
-            // refresh `0x698c50` does: matte on lit ground, shaded under MCSH shadow, never the
-            // 2.5 boost (its one reader, `0x69e4ad`, is unreachable from the WMO render band).
-            let shade = if matches!(d.light, PropLight::Interior { .. }) {
-                ShadeSel::Matte // interior lane; the selector is unread
-            } else {
-                match doodad_ground_shade(&streamer, &adt_tiles, d.transform.translation) {
-                    ShadeResolve::Ready(true) => ShadeSel::Shaded,
-                    ShadeResolve::Ready(false) => ShadeSel::Matte,
-                    // The ground tile is still decoding: defer this prop a frame.
-                    ShadeResolve::Pending => continue,
-                }
-            };
+            let shade = ShadeSel::Matte;
             let (radius, center) = m2_fade(&m.bounds, d.transform.scale.x);
             let anim_bound = m2_anim_bound(&m.bounds);
             // The prop's one gate, with its building's window exemption and rooms: a particles-only
