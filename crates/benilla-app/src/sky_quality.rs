@@ -1,8 +1,7 @@
 //! MONKEY (sky): the `skyQuality` cvar → [`benilla_world::sky_fx::SkyQuality`] bridge.
 //!
-//! 0 Classic (the reference's sky, unchanged), 1 Enhanced (smooth gradient, sun glow, night sky),
-//! 2 High (+ detailed, sun-lit clouds). `$WOW_SKY_QUALITY` pins the tier for the session, so
-//! captures stay independent of `config.toml`.
+//! 0 Standard, 1 High (+ detailed, sun-lit clouds). `$WOW_SKY_QUALITY` pins the tier for the
+//! session, so captures stay independent of `config.toml`.
 
 use benilla_world::sky_fx::SkyQuality;
 use bevy::prelude::*;
@@ -50,7 +49,7 @@ mod tests {
             app.world().resource::<SkyQuality>().0,
             VideoConfig::default().sky_quality
         );
-        for tier in [2u8, 1, 0] {
+        for tier in [1u8, 0] {
             app.world_mut().resource_mut::<VideoConfig>().sky_quality = tier;
             app.update();
             assert_eq!(app.world().resource::<SkyQuality>().0, tier);

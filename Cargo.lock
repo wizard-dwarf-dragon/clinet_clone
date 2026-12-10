@@ -713,6 +713,7 @@ name = "benilla-worldview"
 version = "0.2.0"
 dependencies = [
  "benilla-buildstamp",
+ "benilla-water",
  "benilla-world",
 ]
 

@@ -40,9 +40,6 @@ box = "shore_wide"
 [[row]]
 metric = "foam_fp"
 box = "open_water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"
 # P1-27 holds the deep hue within 10° of the albedo view, judged under P1-35's light (R-E3).
 [[row]]
 metric = "deep_hue"

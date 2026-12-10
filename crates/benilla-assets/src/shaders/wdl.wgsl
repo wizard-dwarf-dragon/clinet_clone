@@ -85,7 +85,7 @@ fn fragment(in: WdlVsOut) -> WdlFsOut {
         rgb = w.fog_color.xyz;
         // MONKEY (p0 fog hook): the hull's own pair (start 0, end 1 yd) through the shared law, so
         // a new fog model colours the horizon the way it colours the world; classic = the line above.
-        rgb = fog_hook::apply_fog(vec3<f32>(1.0), rgb, vec2<f32>(0.0, 1.0), eye_z,
+        rgb = fog_hook::apply_fog(vec3<f32>(1.0), rgb, vec2<f32>(0.0, 1.0),
             in.world_position.xyz, view.world_position, true, w.monkey);
     }
 

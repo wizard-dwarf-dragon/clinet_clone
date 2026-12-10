@@ -24,6 +24,3 @@ box = "deep"
 [[row]]
 metric = "deep_chroma"
 box = "deep"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

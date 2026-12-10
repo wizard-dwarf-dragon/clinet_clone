@@ -8,7 +8,7 @@
 
 `capture` runs `scripts/water-shots.sh` once per sweep, one client at a time, with the environment
 water-shots.sh needs (a display, $WOW_DATA) taken from the caller:
-- stills: every golden water scene, Improved and its Reference twin, into <dir>/stills;
+- stills: every golden water scene into <dir>/stills;
 - views: the WATER_VIEW captures the rows read (VIEWS), into <dir>/stills beside the stills;
 - bursts: the static and pan bursts (STATIC, PANS), BURST shots EVERY steps apart, <dir>/bursts;
 - repeat: the stills again into <dir>/repeat and two bursts into <dir>/repeat-bursts, the
@@ -17,9 +17,8 @@ Before every sweep it requires MIN_MEM_MB of MemAvailable and MIN_DISK_GB free o
 system, and beside it samples each capture client's peak VRAM and GTT (amdgpu fdinfo) into
 <sweep dir>/vram.tsv.
 
-`table` measures every region file's rows (scripts/water_metrics.py): the Improved lane on
-<dir>/stills, the Reference twins on <dir>/stills, the burst rows on <dir>/bursts, a row missing its
-capture in stills taking the bursts' value. INS-4 per shot: the median of each journal column over
+`table` measures every region file's rows (scripts/water_metrics.py): the stills on <dir>/stills,
+the burst rows on <dir>/bursts, a row missing its capture in stills taking the bursts' value. INS-4 per shot: the median of each journal column over
 the last JOURNAL_ROWS aged one-second rows of <shot>.fps.csv, and the last GPU_PASSES line of its
 log.
 """
@@ -218,14 +217,12 @@ def capture(directory: pathlib.Path, what: str, shots: pathlib.Path = SHOTS) -> 
 
 
 def rows(directory: pathlib.Path, regions: pathlib.Path) -> dict:
-    """{scene lane: {label: row}}: the Improved stills, burst rows where a still has none, and the
-    Reference twins (`<scene>-ref`)."""
+    """{scene: {label: row}}: the stills, and burst rows where a still has none."""
 
-    def measure(d, lane=""):
-        return wm.measure(d, regions, [], lane) if d.exists() else {}
+    def measure(d):
+        return wm.measure(d, regions, []) if d.exists() else {}
 
     imp = measure(directory / "stills")
-    ref = measure(directory / "stills", "-ref")
     bur = measure(directory / "bursts")
     merged = {}
     for scene in sorted(set(imp) | set(bur)):
@@ -234,7 +231,6 @@ def rows(directory: pathlib.Path, regions: pathlib.Path) -> dict:
             if label not in r or r[label].get("value") is None:
                 r[label] = dict(b, source="bursts")
         merged[scene] = r
-    merged.update(ref)
     return merged
 
 
@@ -330,7 +326,7 @@ def table(directory: pathlib.Path, out: pathlib.Path, regions: pathlib.Path = wm
     perf = ins4(directory)
     (out / "ins4.json").write_text(json.dumps(perf, indent=1))
     (out / "table.md").write_text(markdown(directory, merged, perf))
-    print(f"{len(merged)} scene lanes, {len(perf)} shots -> {out}")
+    print(f"{len(merged)} scenes, {len(perf)} shots -> {out}")
     return 0
 
 
@@ -367,7 +363,7 @@ def selfcheck(a: pathlib.Path, b: pathlib.Path) -> int:
 
 
 def changes(old: dict, new: dict) -> list[tuple[str, str, str]]:
-    """(scene lane, label, what changed) for every row whose value, metric, basis, gate,
+    """(scene, label, what changed) for every row whose value, metric, basis, gate,
     baseline share (`within`), informational standing or deferral differs between two tables, or
     that only one of them holds."""
     out = []

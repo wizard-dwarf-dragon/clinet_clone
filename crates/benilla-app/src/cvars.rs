@@ -1119,21 +1119,21 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "lightingQuality",
         "High",
-        "benilla's own: the preset ladder over the dynamic light + shadow rows — Off / Low / \
-         Medium / High / Ultra, or Custom when the members match none of them; the reference has no \
+        "benilla's own: the preset ladder over the dynamic light + shadow rows — Low / Medium / \
+         High / Ultra, or Custom when the members match none of them; the reference has no \
          realtime light or shadow system to preset",
     ),
     // MONKEY (presets): the Graphics Preset — `lightingQuality`'s posture one level up, a NAME
     // for every graphics row at once ([`GRAPHICS_PRESETS`]), re-derived every frame. "High" is
     // what a player with no saved preset boots into: [`Cvars::seed_graphics_preset`] writes the
     // High column over every row their `config.toml` does not carry, so the rows themselves keep
-    // their per-lane defaults (Classic-leaning, and `farclip` the reference's 350) and a capture
+    // their per-lane defaults (`farclip` the reference's 350) and a capture
     // or a test, which never seeds, keeps them too.
     ours(
         "graphicsQuality",
         "High",
-        "benilla's own: the preset ladder over every graphics row — Classic / Low / Medium / High \
-         / Ultra, or Custom when the rows match none of them; the reference's options have no \
+        "benilla's own: the preset ladder over every graphics row — Low / Medium / High / Ultra, \
+         or Custom when the rows match none of them; the reference's options have no \
          such preset",
     ),
     // GFX (first boot): the rung `crate::hardware::grade` gives this machine, for the Graphics
@@ -1306,8 +1306,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "skyQuality",
         "0",
-        "benilla's own: sky quality, 0 Classic / 1 Enhanced (smooth gradient, sun glow, stars) / \
-         2 High (+ detailed sun-lit clouds)",
+        "benilla's own: sky quality, 0 Standard (smooth gradient, sun glow, stars) / 1 High \
+         (+ detailed sun-lit clouds)",
     ),
     // MONKEY (wind): one tier controls the grass-only and grass-plus-tree receivers.
     ours(
@@ -1321,14 +1321,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "foliageWindStrength",
         "0.5",
         "benilla's own: foliage wind strength, a gain on the sway, 0.25..3 (1 = the authored sway)",
-    ),
-    // MONKEY (fog): the distance-fog model. 0 = the 1.12 linear fog (byte-identical), 1 = Modern
-    // (exponential, sun/horizon colour, end-fog shift, fog end decoupled from farclip past 777).
-    // Default 0; the Graphics preset's High sets 1.
-    ours(
-        "fogModel",
-        "0",
-        "benilla's own: distance fog, 0 Classic (1.12 linear) / 1 Modern (soft, sun-coloured horizon)",
     ),
     // MONKEY (wet): rain darkens and glosses sky-exposed surfaces and rings the water. Default 1
     // (only visible while it rains or the ground dries); the Graphics preset's High sets 1.
@@ -1362,22 +1354,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // tier 2 is free because it reads a depth buffer the frame already drew; the mirror at tier 3
     // is a second scene draw, +0.49 ms on a Lake Everstill frame, and this renderer is bound on
     // the main thread. So it ladders in at `Ultra` alone and the default stays 2.
-    // benilla's own: which water look draws. `0` is the 1.12 client's; `1` is Improved Water --
-    // the stylised surface, planar mirrors over flat water and fixed cube probes over falls and
-    // small pools. The knob is [`benilla_world::liquid::WaterStyle`] and `$WOW_WATER_STYLE`
-    // overrides it for one session.
-    ours(
-        "waterStyle",
-        "1",
-        "benilla's own: which water draws, 0 the 1.12 client's / 1 Improved Water",
-    ),
-    // benilla's own: how much Improved Water spends, `0` Low / `1` Medium / `2` High. The knob is
-    // [`benilla_world::liquid::WaterQuality`]; the reference look never reads it.
+    // benilla's own: how much the water spends, `0` Low / `1` Medium / `2` High (3 adds the
+    // planar mirror, above). The knob is [`benilla_world::liquid::WaterQuality`].
     // `$WOW_WATER_QUALITY` overrides it for one session.
     ours(
         "waterQuality",
         "2",
-        "benilla's own: how much Improved Water spends, 0 Low / 1 Medium / 2 High",
+        "benilla's own: how much the water spends, 0 Low / 1 Medium / 2 High / 3 + planar mirrors",
     ),
     ours(
         "lavaLightGain",
@@ -2874,42 +2857,15 @@ impl Plugin for CvarPlugin {
 /// being `/console`, the lighting debug panel, and a hand-edited `config.toml`), and a table
 /// carried by the window would be a table three of them cannot see.
 ///
-/// **A preset names only the members it decides.** `Off` says nothing about `shadowMapSize` — with
-/// both shadow lanes off there is no map to size — and Low says nothing about the torch counts,
+/// **A preset names only the members it decides.** Low says nothing about the torch counts,
 /// which its `interiorShadows 0` has already made inert. Derivation matches on exactly the members
 /// a preset lists, so a row nobody's preset mentions never pushes the ladder to `Custom`.
 ///
-/// Order matters twice: the ladder reads Off → High for a human, and the first preset whose whole
+/// Order matters twice: the ladder reads Low → Ultra for a human, and the first preset whose whole
 /// member list matches wins. They are mutually exclusive on `characterShadows` /
 /// `worldShadows` / `interiorShadowCasters`, so no value can answer to two of them — a property
 /// `every_preset_derives_back_to_its_own_name` holds rather than a reader has to check.
 pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
-    // Everything this whole system invented, off — the client as it rendered before any of it
-    // existed. Not "cheap": OFF, so a machine that cannot afford the lanes can say so in one
-    // click, and so a bug report can be split from a taste report in one click too.
-    (
-        "Off",
-        &[
-            ("characterShadows", "0"),
-            ("worldShadows", "0"),
-            ("interiorShadows", "0"),
-            ("spellLightGain", "0"),
-            ("waterQuality", "0"),
-            // MONKEY (volumetric fog): Off preset restores the original atmosphere.
-            ("volumetricFog", "0"),
-            // MONKEY (post): no HDR lift or post pass is the byte-identical baseline.
-            ("bloom", "0"),
-            ("sunShafts", "0"),
-            ("colorGrading", "0"),
-            ("lavaLightGain", "0"),
-            ("fireLightGain", "0"),
-            ("nightGain", "1.0"),
-            ("moonShadowStrength", "0"),
-            ("fireFlicker", "0"),
-            // MONKEY (wind): Off is the exact zero-displacement path.
-            ("foliageWind", "0"),
-        ],
-    ),
     // Character silhouettes and lit rooms, and nothing that costs a second shadow pass: no world
     // lane, no torch maps indoors or out, no moon term, and the smallest sun map on the ladder.
     (
@@ -2980,8 +2936,8 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("spellLightGain", "0.25"),
             // GFX (water): measured, which is what this line waited for. Scenery reflection
             // (`enhanced_water.wgsl`'s depth-marched SSR) costs **nothing detectable**: over 300
-            // frames, Lake Everstill runs 1.91 / 1.84 / 1.90 ms at Classic / Enhanced / High and
-            // the ocean 1.89 / 1.88 / 1.89, with Enhanced landing FASTER than Classic on the lake
+            // frames, Lake Everstill ran 1.91 / 1.84 / 1.90 ms at the old Classic / Enhanced / High
+            // and the ocean 1.89 / 1.88 / 1.89, with Enhanced landing FASTER than Classic on the lake
             // — the tiers are inside the run-to-run noise. What it buys is not subtle: the far
             // bank and the mountains appear in the water, which is 18.5% of the frame on the lake
             // and 35.1% on the ocean. The GPU is the resource this client has in surplus
@@ -3098,7 +3054,7 @@ fn lighting_quality(cvars: &mut Cvars) {
 
 /// The Graphics Preset's rungs, in the order [`derive_graphics_quality`] tries them and the
 /// column order of [`GRAPHICS_PRESETS`].
-pub(crate) const GRAPHICS_PRESET_NAMES: [&str; 5] = ["Classic", "Low", "Medium", "High", "Ultra"];
+pub(crate) const GRAPHICS_PRESET_NAMES: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
 
 /// The rung a player with no saved preset boots into ([`Cvars::seed_graphics_preset`]).
 pub(crate) const GRAPHICS_DEFAULT: &str = "High";
@@ -3116,14 +3072,14 @@ pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[
         "farclip",
         "350",
         "owner decision: the High preset is the first-boot default, and High's view distance is \
-         the reference's own slider maximum, 777 yd; Classic keeps 350",
+         the reference's own slider maximum, 777 yd; Low keeps 350",
     ),
     (
         "anisotropic",
         "1",
         "owner decision: the reference ships anisotropic filtering off, which smears ground \
          texture at a grazing angle a few yards out — 34.1% of an outdoor frame, measured. High \
-         takes 16 for +1.0 ms of GPU and no main thread; Classic and Low keep the reference's 1. \
+         takes 16 for +1.0 ms of GPU and no main thread; Low keeps the reference's 1. \
          The Graphics page carries a slider over it, 1 to 16, which applies in the session",
     ),
 ];
@@ -3134,75 +3090,73 @@ pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[
 /// lighting ladder owns is governed here without a second copy. The other rows are disjoint from
 /// that ladder, which is what lets both labels be right at once.
 ///
-/// Classic is the reference client: every lane off, `farclip` at its registered 350. High is
-/// each lane's documented High (LIGHTING.md, WATER.md); Ultra is High at every maximum, and the
-/// only rung past the reference's 777 yd (`FARCLIP_RANGE`); Low and Medium keep the practically
-/// free lanes (sky, dither, modern fog, wet surfaces) and leave the costly ones to High.
+/// High is each lane's documented High (LIGHTING.md, WATER.md); Ultra is High at every maximum,
+/// and the only rung past the reference's 777 yd (`FARCLIP_RANGE`); Low and Medium keep the
+/// practically free lanes (sky, dither, wet surfaces) and leave the costly ones to High. Every
+/// rung draws the same modern paths: a rung only scales what they cost.
 ///
 /// A row that lands later is ONE line here, and only once it is registered (an unregistered
 /// member would never match, and the ladder would read Custom forever).
 #[rustfmt::skip]
-pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
-    //                        Classic  Low    Medium    High    Ultra
-    ("lightingQuality",      ["Off",  "Low", "Medium", "High", "Ultra"]),
-    ("farclip",              ["350",  "350", "477",    "777",  "1497"]),
-    ("skyQuality",           ["0",    "1",   "1",      "2",    "2"]),
-    ("skyDither",            ["0",    "1",   "1",      "1",    "1"]),
-    ("fogModel",             ["0",    "1",   "1",      "1",    "1"]),
-    ("rainSurfaces",         ["0",    "1",   "1",      "1",    "1"]),
-    ("torchTerrainShadows",  ["0",    "0",   "0",      "1",    "1"]),
+pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
+    //                        Low     Medium     High     Ultra
+    ("lightingQuality",      ["Low",  "Medium",  "High",  "Ultra"]),
+    ("farclip",              ["350",  "477",     "777",   "1497"]),
+    ("skyQuality",           ["0",    "0",       "1",     "1"]),
+    ("skyDither",            ["1",    "1",       "1",     "1"]),
+    ("rainSurfaces",         ["1",    "1",       "1",     "1"]),
+    ("torchTerrainShadows",  ["0",    "0",       "1",     "1"]),
     // MONKEY (integration): the three rows that landed in round 3. Low keeps them off (AO and
     // the lamp halos are GPU passes; the zone skybox is a look change), Medium takes the Low tiers.
     // GFX (ssilvb): Ultra takes tier 3, the indirect-light bitmask. It is the one rung that was
     // sitting on High's value with nothing above it, and a tier that costs real GPU time is what
     // the top rung is for.
-    ("ambientOcclusion",     ["0",    "0",   "1",      "2",    "3"]),
-    // GFX (sharpening): the same shape as the row above it, and for the same reason. Classic is
-    // the reference client, and Low's job is hardware that cannot afford what this machine can —
+    ("ambientOcclusion",     ["0",    "1",       "2",     "3"]),
+    // GFX (sharpening): the same shape as the row above it, and for the same reason. Low's job
+    // is hardware that cannot afford what this machine can —
     // which is not the argument here, since the pass is one 5-tap cross on a GPU two thirds idle,
     // but sharpening is a LOOK change, and this file's convention is that a look change starts at
     // Medium (`zoneSkyboxes` says so in as many words). High is left to the dropdown.
-    ("sharpening",           ["0",    "0",   "1",      "2",    "2"]),
+    ("sharpening",           ["0",    "1",       "2",     "2"]),
     // GFX (normal maps): a look change, so it starts at Medium like the row above.
-    ("normalMaps",           ["0",    "0",   "1",      "1",    "1"]),
+    ("normalMaps",           ["0",    "1",       "1",     "1"]),
     // GFX (height blend): a look change too, beside the maps it reads.
-    ("heightBlend",          ["0",    "0",   "1",      "1",    "1"]),
+    ("heightBlend",          ["0",    "1",       "1",     "1"]),
     // GFX (parallax): a look change AND the most GPU-costly of the surface features (a depth
     // march per ground pixel), so it waits for High.
-    ("parallax",             ["0",    "0",   "0",      "1",    "1"]),
+    ("parallax",             ["0",    "0",       "1",     "1"]),
     // GFX (parallax self-shadow): rides parallax's own march (a second, shorter march toward the
     // sun), so it starts where parallax does.
-    ("parallaxShadows",      ["0",    "0",   "0",      "1",    "1"]),
+    ("parallaxShadows",      ["0",    "0",       "1",     "1"]),
     // GFX (depth occlusion): beside self-shadow (it shades where the sun does not reach: indoors,
     // at night), at half strength so sunlit grooves, which both darken, do not turn muddy.
-    ("parallaxOcclusion",    ["0",    "0",   "0",      "0.5",  "0.5"]),
-    ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
-    ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
+    ("parallaxOcclusion",    ["0",    "0",       "0.5",   "0.5"]),
+    ("zoneSkyboxes",         ["0",    "1",       "1",     "1"]),
+    ("lampFog",              ["0",    "1",       "2",     "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
-    // moonlight is a few ALU per fragment, so every rung past Classic takes it.
-    ("volumetricLight",      ["0",    "0",   "1",      "2",    "2"]),
-    ("moonLight",            ["0",    "1",   "1",      "1",    "1"]),
+    // moonlight is a few ALU per fragment, so every rung takes it.
+    ("volumetricLight",      ["0",    "1",       "2",     "2"]),
+    ("moonLight",            ["1",    "1",       "1",     "1"]),
     // GFX (anisotropic): the registered "1" is the reference's, and it is *off* — ground texture
     // at a grazing angle smears to mush a few yards out, which is most of the screen in an
     // outdoor scene. Measured on an Elwynn vista (`WOW_CAPTURE=vista`, the harness
     // `docs/GRAPHICS.md` describes): 1 -> 16 moves **34.1% of the frame**, peaking at 66.5% of the
     // band where the ground recedes, for **+1.0 ms of GPU and no main thread at all** (gpu 0.8 ->
     // 1.8 ms, main unchanged). This client is main-thread bound with the GPU about two thirds idle
-    // (`docs/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Classic and
-    // Low keep the reference's value. A rung change lands at once, like every other row here:
+    // (`docs/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Low keeps
+    // the reference's value. A rung change lands at once, like every other row here:
     // `benilla_world::tex_filter_live` re-samples the resident textures rather than waiting for
     // a relaunch, which is what the reference's "enabled upon restart" was about.
-    ("anisotropic",          ["1",    "1",   "4",      "16",   "16"]),
+    ("anisotropic",          ["1",    "4",       "16",    "16"]),
     // GFX (auto-exposure): off below Medium, the 2x ceiling from there up — one pass over the
     // finished frame, measured at **+0.08 ms of GPU** on the Elwynn vista and nothing on the main
     // thread. The daylight exterior does NOT move — the lane only brightens, and it aims at the
     // exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/GRAPHICS.md`).
-    // Classic keeps it off, as the reference has no metering at all.
     //
     // The owner's running configuration is a light touch (the 2x ceiling at
     // `autoExposureStrength` 0.2), and that is what the rungs and the registered defaults are
     // now; the 4x ceiling stays on the dropdown.
-    ("autoExposure",         ["0",    "0",   "1",      "1",    "1"]),
+    ("autoExposure",         ["0",    "1",       "1",     "1"]),
 ];
 
 /// GFX (first boot): **the machine rows** — settings that are a judgement about a machine and
@@ -3217,14 +3171,14 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
 /// and the registered defaults to it together. The columns under it step down what each row
 /// spends: `gxMultisample` is fill and bandwidth (and a count the GPU does not offer is clamped
 /// to one it does, `video::on_cvar`), `shadowDistance` is caster collection on the main thread
-/// plus a thinner map, `foliageDistance` is main thread per chunk of grass. Classic and Low are
-/// the registered defaults, which are the reference's own.
+/// plus a thinner map, `foliageDistance` is main thread per chunk of grass. Low is the
+/// registered defaults, which are the reference's own.
 #[rustfmt::skip]
-pub(crate) const MACHINE_ROWS: &[(&str, [&str; 5])] = &[
-    //                        Classic  Low    Medium    High    Ultra
-    ("gxMultisample",        ["1",    "1",   "2",      "4",    "8"]),
-    ("shadowDistance",       ["80",   "80",  "80",     "120",  "200"]),
-    ("foliageDistance",      ["70",   "70",  "100",    "150",  "300"]),
+pub(crate) const MACHINE_ROWS: &[(&str, [&str; 4])] = &[
+    //                        Low    Medium    High    Ultra
+    ("gxMultisample",        ["1",   "2",      "4",    "8"]),
+    ("shadowDistance",       ["80",  "80",     "120",  "200"]),
+    ("foliageDistance",      ["70",  "100",    "150",  "300"]),
 ];
 
 /// GFX (first boot): the Graphics Preset name that is not a rung but a request — "whichever rung
@@ -4377,7 +4331,6 @@ mod tests {
                 assert_eq!(derive_lighting_quality(&cvars), *name, "{from} -> {name}");
                 assert_eq!(cvars.get("shadowDistance"), Some("120"));
                 assert_eq!(cvars.get("interiorShadowSoft"), Some("2.5"));
-                // MONKEY (volumetric fog): Off must remove atmosphere as well as enhanced water.
                 for member in [
                     "fireLightGain",
                     "waterQuality",
@@ -4385,16 +4338,7 @@ mod tests {
                     "lavaLightGain",
                     "nightGain",
                 ] {
-                    let expected = if *name == "Off" {
-                        if matches!(
-                            member,
-                            "fireLightGain" | "waterQuality" | "volumetricFog" | "lavaLightGain"
-                        ) {
-                            "0"
-                        } else {
-                            "1.0"
-                        }
-                    } else if *name == "Ultra" && member == "waterQuality" {
+                    let expected = if *name == "Ultra" && member == "waterQuality" {
                         // GFX (planar water): Ultra is the only rung that buys the mirror, a
                         // second scene draw, so it alone goes a step past High's default of 2.
                         "3"
@@ -4407,7 +4351,7 @@ mod tests {
                         // rungs rather than at it. The scenery reflection measured free on the
                         // machine it was measured on, which is an argument for High and the
                         // default — not for Low, whose whole job is the hardware that cannot
-                        // afford what this one can. So those two keep Enhanced.
+                        // afford what this one can. So those two keep Medium water.
                         "1"
                     } else {
                         cvars.default_of(member).unwrap()
@@ -4506,7 +4450,8 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 20, "add the row count with the row");
+        // L0: `fogModel` left with the Classic rung: 20 -> 19.
+        assert_eq!(GRAPHICS_PRESETS.len(), 19, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4565,28 +4510,21 @@ mod tests {
         }
     }
 
-    /// Classic is the reference client: the lighting ladder's Off, every programme lane off and
-    /// `farclip` at the reference's registered 350.
+    /// Low keeps the reference's registered view distance and texture filter: it is the rung for
+    /// hardware that cannot afford more, not a different look.
     #[test]
-    fn the_classic_preset_is_every_lane_off_at_the_reference_view_distance() {
+    fn the_low_preset_keeps_the_reference_view_distance() {
         let mut cvars = fresh_registry();
-        assert!(apply_graphics_preset(&mut cvars, "Classic"));
-        assert_eq!(cvars.get("lightingQuality"), Some("Off"));
+        assert!(apply_graphics_preset(&mut cvars, "Low"));
+        assert_eq!(cvars.get("lightingQuality"), Some("Low"));
         assert_eq!(cvars.get("farclip"), cvars.default_of("farclip"));
-        // `anisotropic` is not a 0/1 lane: its "off" is the reference's registered 1, so Classic
-        // is judged the way `farclip` is — against the registered default, not against zero.
         assert_eq!(cvars.get("anisotropic"), cvars.default_of("anisotropic"));
-        for (k, values) in GRAPHICS_PRESETS {
-            if !matches!(*k, "lightingQuality" | "farclip" | "anisotropic") {
-                assert!(same_value(values[0], "0"), "{k}: Classic leaves it on");
-            }
-        }
         // Ultra is the one rung past the reference's 777, and inside the extended clamp.
         let ultra = GRAPHICS_PRESETS
             .iter()
             .find(|(k, _)| *k == "farclip")
             .unwrap()
-            .1[4];
+            .1[3];
         let ultra: f32 = ultra.parse().unwrap();
         assert!(ultra > 777.0 && FARCLIP_RANGE.contains(&ultra));
     }
@@ -4601,8 +4539,7 @@ mod tests {
                 let mut cvars = fresh_registry();
                 apply_graphics_preset(&mut cvars, name);
                 let (row, moved) = if *k == "lightingQuality" {
-                    let to = if values[col] == "Off" { "1" } else { "0" };
-                    ("characterShadows", to.to_string())
+                    ("characterShadows", "0".to_string())
                 } else {
                     let v: f32 = values[col].parse().unwrap();
                     let to = if *k == "farclip" {
@@ -4664,8 +4601,7 @@ mod tests {
 
     // ─── GFX (first boot): the hardware grade ────────────────────────────────────────────────
 
-    const TIERS: [crate::hardware::Tier; 5] = [
-        crate::hardware::Tier::Classic,
+    const TIERS: [crate::hardware::Tier; 4] = [
         crate::hardware::Tier::Low,
         crate::hardware::Tier::Medium,
         crate::hardware::Tier::High,
@@ -4695,7 +4631,6 @@ mod tests {
             ("fieldOfView", "45"),
             ("fireFlicker", "0.3"),
             ("fireLightGain", "1"),
-            ("fogModel", "1"),
             ("foliageDistance", "300"),
             ("foliageWind", "2"),
             ("foliageWindStrength", "0.5"),
@@ -4724,7 +4659,7 @@ mod tests {
             ("parallaxShadows", "1"),
             ("parallaxOcclusion", "0.5"),
             ("skyDither", "1"),
-            ("skyQuality", "2"),
+            ("skyQuality", "1"),
             ("spellLightGain", "0.25"),
             ("sunShafts", "1"),
             ("torchTerrainShadows", "1"),
@@ -4734,7 +4669,6 @@ mod tests {
             ("volumetricLight", "2"),
             ("volumetricLightStrength", "1"),
             ("waterQuality", "3"),
-            ("waterStyle", "1"),
             ("weatherDensity", "3"),
             ("worldShadowRate", "30"),
             ("worldShadows", "1"),
@@ -4810,7 +4744,7 @@ mod tests {
         assert!(!boot(&[("farclip", "777")]), "a governed row");
         assert!(!boot(&[("FARCLIP", "777")]), "in any spelling");
         assert!(!boot(&[("graphicsQuality", "Low")]), "a rung name");
-        assert!(!boot(&[("lightingQuality", "Off")]), "the lighting rung");
+        assert!(!boot(&[("lightingQuality", "Low")]), "the lighting rung");
         assert!(!boot(&[("nightGain", "0.6")]), "a lighting member");
         assert!(!boot(&[("gxMultisample", "4")]), "a machine row");
     }
@@ -4866,8 +4800,8 @@ mod tests {
                     .any(|(_, members)| members.iter().any(|(m, _)| m == k)),
                 "{k}: a lighting member too"
             );
-            // Classic and Low judge nothing: they are the registered defaults.
-            for value in &values[..2] {
+            // Low judges nothing: it is the registered defaults.
+            for value in &values[..1] {
                 assert!(same_value(value, cvars.default_of(k).expect("registered")));
             }
             // A dearer rung never asks for less.
@@ -4963,15 +4897,15 @@ mod tests {
             cvars.default_of("ambientOcclusion")
         );
 
-        let mut off = fresh_registry();
-        off.load_file(BTreeMap::from([(
+        let mut low = fresh_registry();
+        low.load_file(BTreeMap::from([(
             "lightingQuality".to_string(),
-            "Off".to_string(),
+            "Low".to_string(),
         )]));
-        off.reapply_saved_presets();
-        assert_eq!(off.get("worldShadows"), Some("0"));
-        lighting_quality(&mut off);
-        assert_eq!(off.get("lightingQuality"), Some("Off"));
+        low.reapply_saved_presets();
+        assert_eq!(low.get("worldShadows"), Some("0"));
+        lighting_quality(&mut low);
+        assert_eq!(low.get("lightingQuality"), Some("Low"));
 
         let mut custom = fresh_registry();
         custom.load_file(BTreeMap::from([(
@@ -4986,21 +4920,18 @@ mod tests {
     #[test]
     fn the_graphics_seed_leaves_saved_and_session_rows_alone() {
         let mut saved = fresh_registry();
-        saved.load_file(BTreeMap::from([(
-            "graphicsQuality".into(),
-            "Classic".into(),
-        )]));
+        saved.load_file(BTreeMap::from([("graphicsQuality".into(), "Low".into())]));
         assert_eq!(saved.seed_graphics_preset(), 0);
         assert_eq!(saved.get("skyQuality"), saved.default_of("skyQuality"));
 
         let mut row = fresh_registry();
-        row.load_file(BTreeMap::from([("skyQuality".into(), "1".into())]));
+        row.load_file(BTreeMap::from([("skyQuality".into(), "0".into())]));
         row.own_for_session("farclip", Some("500"));
         row.seed_graphics_preset();
         lighting_quality(&mut row);
-        assert_eq!(row.get("skyQuality"), Some("1"));
+        assert_eq!(row.get("skyQuality"), Some("0"));
         assert_eq!(row.get("farclip"), Some("500"));
-        assert_eq!(row.get("fogModel"), Some("1"));
+        assert_eq!(row.get("zoneSkyboxes"), Some("1"));
         assert_eq!(row.get("graphicsQuality"), Some(LIGHTING_CUSTOM));
     }
 
@@ -5025,9 +4956,6 @@ mod tests {
                     "farclip" => res::<ViewDistance>(&app).farclip,
                     "skyQuality" => video.sky_quality as f32,
                     "skyDither" => flag(res::<benilla_world::ffx_glow::SkyDither>(&app).0),
-                    "fogModel" => {
-                        flag(res::<benilla_world::lighting::FogModelSetting>(&app).modern())
-                    }
                     "rainSurfaces" => flag(res::<benilla_world::weather::RainSurfaces>(&app).0),
                     "torchTerrainShadows" => flag(video.torch_terrain_shadows),
                     "ambientOcclusion" => video.ambient_occlusion as f32,
@@ -5197,7 +5125,7 @@ mod tests {
         assert_eq!(
             cvars.get("waterQuality"),
             Some("1"),
-            "Medium keeps Enhanced: the reflection is High's"
+            "Medium keeps Medium water: the reflection is High's"
         );
     }
 
@@ -5724,8 +5652,6 @@ mod tests {
         // MONKEY (p0 graphics programme)
         |app| {
             app.init_resource::<benilla_world::ffx_glow::SkyDither>();
-            // MONKEY (fog)
-            app.init_resource::<benilla_world::lighting::FogModelSetting>();
             // MONKEY (wind)
             app.init_resource::<benilla_world::wind::FoliageWind>();
             app.init_resource::<benilla_world::wind::FoliageWindStrength>(); // MONKEY (fix-wind)

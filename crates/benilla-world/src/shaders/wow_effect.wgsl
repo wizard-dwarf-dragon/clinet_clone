@@ -155,21 +155,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     );
     rgb = rgb * lit;
 #endif
-    // Scene fog: the world's linear fog (same start and end, planar eye-Z) in gamma space before
-    // the blend; only its colour follows the per-blend policy in `wow_params.fog.x`.
+    // Scene fog: the world's fog (fog_hook.wgsl) before the blend; only its colour follows the
+    // per-blend policy in `wow_params.fog.x`.
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
         else if (wow_params.fog.x > 3.5) { fog_rgb = RAIN_FOG_GREY; }
-        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl); classic is bit-identical.
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, wow_light.fog_params.xy, in.view_z, in.world_pos,
+        rgb = fog_hook::apply_fog(rgb, fog_rgb, wow_light.fog_params.xy, in.world_pos,
             view.world_position, wow_params.fog.x < 1.5, wow_light.monkey);
     }
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.
     if (wow_params.fog.y > 0.5) {
-        // MONKEY (p0 fog hook): the draw's own distance fade, always the classic linear law.
+        // The draw's own distance fade, a plain linear ramp (not the scene fog).
         let factor = fog_hook::fog_linear(in.view_z, wow_params.fog.zw);
         rgb = mix(RAIN_FOG_GREY, rgb, factor);
     }

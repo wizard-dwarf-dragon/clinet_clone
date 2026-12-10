@@ -828,10 +828,9 @@ fn warm_pos_uv_mesh() -> Mesh {
     m
 }
 
-/// Every liquid material once per key in `shipped` it can take. Magma and slime are
-/// fullbright on either look, so each keeps its own key; a water material becomes one clone per
-/// non-fullbright key, carrying that key's `path.y` and `path.w`, so a look toggle or a tier
-/// change finds its pipelines compiled.
+/// Every liquid material once per key in `shipped` it can take. Magma and slime keep their own
+/// key; a water material becomes one clone per non-fullbright key, carrying that key's `path.w`,
+/// so a tier change finds its pipelines compiled.
 fn liquid_variants(
     store: &mut Assets<LiquidMaterial>,
     shipped: impl Iterator<Item = LiquidKey>,
@@ -849,7 +848,7 @@ fn liquid_variants(
         let material = material.clone();
         for key in &water_keys {
             let mut variant = material.clone();
-            (variant.extension.path.y, variant.extension.path.w) = key.path_lanes();
+            variant.extension.path.w = key.path_w();
             out.push(store.add(variant));
         }
     }

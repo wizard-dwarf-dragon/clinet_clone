@@ -162,7 +162,7 @@ fn check_world_view(
         check.snapshot.swap(0, Ordering::Relaxed),
     );
     let owed = owed_visits(
-        hiz.is_some_and(|h| h.armed),
+        hiz.is_some(),
         rect.is_some_and(|r| r.visible),
         everywhere.is_some_and(|e| e.0),
     );

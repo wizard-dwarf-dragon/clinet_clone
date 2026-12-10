@@ -61,7 +61,6 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use super::world_view::{
     serves_world_view, water_on_screen, Visit, WaterScreenRect, WaterWorldView,
 };
-use super::WaterStyle;
 
 /// How much smaller than the main view the snapshot is, per side.
 ///
@@ -85,8 +84,6 @@ pub(crate) struct WaterSceneColor {
     pub(crate) image: Handle<Image>,
     /// Its current size in physical pixels.
     size: UVec2,
-    /// Whether the blit should run at all — the stylised look only, like everything else here.
-    armed: bool,
 }
 
 /// The render-graph node's label.
@@ -148,15 +145,13 @@ fn snapshot_image(size: UVec2) -> Image {
     image
 }
 
-/// Keep the snapshot the size of the view, and armed only for the stylised look.
+/// Keep the snapshot the size of the view.
 fn drive_scene_color(
-    style: Res<WaterStyle>,
     mut snap: ResMut<WaterSceneColor>,
     mut images: ResMut<Assets<Image>>,
     cameras: Query<&Camera, With<crate::view::WorldCamera>>,
 ) {
-    // The stylised lanes read the snapshot: the refracted bed and the composite's texel.
-    snap.armed = style.is_stylised();
+    // The water reads the snapshot: the refracted bed and the composite's texel.
     let Ok(camera) = cameras.single() else {
         return;
     };
@@ -241,8 +236,7 @@ fn prepare_snapshot_bindings(
     device: Res<RenderDevice>,
     mut bindings: ResMut<SnapshotBindings>,
 ) {
-    let armed = snap.is_some_and(|s| s.armed);
-    let (true, Some(pipe), Ok(target)) = (armed, pipe, views.single()) else {
+    let (true, Some(pipe), Ok(target)) = (snap.is_some(), pipe, views.single()) else {
         // A kept group would hold its main texture alive after the view's cache has dropped it.
         *bindings = SnapshotBindings::default();
         return;
@@ -272,13 +266,12 @@ impl Node for WaterSceneColorNode {
         render_context: &mut RenderContext,
         world: &World,
     ) -> Result<(), NodeRunError> {
-        // Only while the look is armed and water is on screen, and only for the world view:
+        // Only while water is on screen, and only for the world view:
         // Core3d runs for the mirrors and the probe's cube faces too.
         let Some(snap) = world.get_resource::<WaterSceneColor>() else {
             return Ok(());
         };
-        if !(snap.armed
-            && water_on_screen(world)
+        if !(water_on_screen(world)
             && serves_world_view(world, graph.view_entity(), Visit::Snapshot))
         {
             return Ok(());
@@ -369,7 +362,6 @@ pub(super) fn register(app: &mut App) {
     app.insert_resource(WaterSceneColor {
         image,
         size: UVec2::new(64, 64),
-        armed: false,
     })
     .add_plugins(ExtractResourcePlugin::<WaterSceneColor>::default())
     .add_systems(

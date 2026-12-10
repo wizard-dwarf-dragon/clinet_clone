@@ -3,7 +3,7 @@
 // fade (`0x6d0530`) and blends the raw gamma texels premultiplied. Depth is the far pin in
 // `sky_vertex.wgsl`.
 //
-// MONKEY (sky): at `skyQuality` 2 the texels get GPU detail and a short sun march.
+// MONKEY (sky): at `skyQuality` 1 (High) the texels get GPU detail and a short sun march.
 // Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp.
 
 #import bevy_pbr::forward_io::VertexOutput
@@ -14,7 +14,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var cloud_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var cloud_samp: sampler;
 
-// MONKEY (sky): `fx.x` the sky tier, `.y` reserved, `.zw` the unit direction toward the
+// MONKEY (sky): `fx.x` 1 at High, `.y` reserved, `.zw` the unit direction toward the
 // glow body on the sheet (u = world x, v = world z); `lit.rgb` the Light.dbc cloud sun colour
 // (gamma), `.w` the march strength (the body's flatness × the glow envelope).
 struct CloudFx {
@@ -43,10 +43,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(cloud_tex, cloud_samp, in.uv);
     var a = texel.a;
     var rgb = texel.rgb;
-    // MONKEY (sky): High only (the `SKY_FX_CLOUDS` pipeline); Classic and Enhanced keep the
+    // MONKEY (sky): High only (the `SKY_FX_CLOUDS` pipeline); the Standard tier keeps the
     // kernel's texels as they are.
 #ifdef SKY_FX_CLOUDS
-    if (cfx.fx.x >= 1.5) {
+    if (cfx.fx.x >= 0.5) {
         let n = sky_fx::cloud_detail(in.uv, sky_clock.x, 4);
         // MONKEY (visualfix): erode about the detail's mean, so High does not add coverage; the
         // bias lifted every mid-alpha plateau and drew a ring out of a soft hollow in the tile.

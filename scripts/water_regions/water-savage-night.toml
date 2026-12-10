@@ -22,9 +22,6 @@ box = "water"
 [[row]]
 metric = "deep_chroma"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"
 # Night is dark, never black: the darkest water stays above 8 codes (R24).
 [[row]]
 metric = "luma_p5"

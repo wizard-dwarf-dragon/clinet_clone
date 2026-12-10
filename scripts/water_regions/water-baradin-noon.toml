@@ -47,9 +47,6 @@ box = "wall"
 metric = "luma_sd"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "far_band_std"
 box = "far_band"
 [[row]]

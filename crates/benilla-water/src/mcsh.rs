@@ -16,9 +16,8 @@
 //! slot needs none for a chunk with no tile), so those inside the read extent go first, and the
 //! window reads lit while any waits (a teleport's first frames).
 //!
-//! The image exists only while the look is Improved Water: on the reference lane the materials
-//! bind the one-texel lit placeholder, the frame holds no blocks, and no system here runs but the
-//! toggle and `ShadowFrame`'s extract, which copies a changed frame only.
+//! Until the torus is built (the first frame) the materials bind a one-texel lit placeholder.
+//! (LEFTOVERS row 2: this baked MCSH shadow is deleted in step L1.)
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -39,7 +38,7 @@ use benilla_assets::materials::LiquidMaterial;
 use benilla_assets::AdtTile;
 use benilla_formats::{CHUNK_SIZE, SHADOW_MAP_SIZE, TILE_SIZE};
 
-use super::{WaterPassImages, WaterStyle};
+use super::WaterPassImages;
 use crate::view::WorldCamera;
 
 /// MCSH texels along a chunk's edge.
@@ -142,11 +141,8 @@ impl WaterShadowWindow {
 /// and the chunks queued for a copy.
 #[derive(Resource)]
 pub(crate) struct WaterShadow {
-    /// The image the materials bind: the torus while the look is Improved Water, else the
-    /// placeholder.
+    /// The image the materials bind: the torus once built, a lit texel before.
     image: Handle<Image>,
-    /// One lit texel.
-    placeholder: Handle<Image>,
     /// The torus is built.
     allocated: bool,
     /// Frames since the torus was added, 0 on its own frame: its texture may reach the render
@@ -167,8 +163,7 @@ pub(crate) struct WaterShadow {
 impl WaterShadow {
     fn new(placeholder: Handle<Image>) -> Self {
         Self {
-            image: placeholder.clone(),
-            placeholder,
+            image: placeholder,
             allocated: false,
             resident_frames: 0,
             centre: None,
@@ -325,46 +320,23 @@ fn torus_image() -> Image {
     image
 }
 
-/// Build the torus when the look turns to Improved Water and free it when it turns back, and point
-/// the materials and the published pass images at the image the look binds.
-fn toggle_water_shadow(
-    style: Res<WaterStyle>,
+/// Build the torus once, and point the materials and the published pass images at it.
+fn allocate_water_shadow(
     mut shadow: ResMut<WaterShadow>,
-    mut window: ResMut<WaterShadowWindow>,
     mut frame: ResMut<ShadowFrame>,
     mut images: ResMut<Assets<Image>>,
     tiles: Res<Assets<AdtTile>>,
     mut materials: ResMut<Assets<LiquidMaterial>>,
     pass: Option<ResMut<WaterPassImages>>,
 ) {
-    let stylised = style.is_stylised();
-    if stylised == shadow.allocated {
-        return;
-    }
-    let placeholder = shadow.placeholder.clone();
-    *shadow = WaterShadow::new(placeholder);
-    *window = WaterShadowWindow::default();
-    // The last blocks go with the torus; the generation runs on, so the render world, which skips
-    // the generation it took last, takes the next torus's first.
-    *frame = ShadowFrame {
-        armed: stylised,
-        generation: frame.generation,
-        ..default()
-    };
-    if stylised {
-        shadow.image = images.add(torus_image());
-        shadow.allocated = true;
-        for (id, tile) in tiles.iter() {
-            shadow.add_tile(id, tile);
-        }
+    frame.armed = true;
+    shadow.image = images.add(torus_image());
+    shadow.allocated = true;
+    for (id, tile) in tiles.iter() {
+        shadow.add_tile(id, tile);
     }
     debug!(
-        "water shadow: {} ({} resident chunks)",
-        if stylised {
-            "the 2048² torus is built"
-        } else {
-            "the placeholder is bound"
-        },
+        "water shadow: the 2048² torus is built ({} resident chunks)",
         shadow.chunks.len()
     );
     for (_, material) in materials.iter_mut() {
@@ -522,10 +494,9 @@ fn upload_water_shadow(
     );
 }
 
-/// Whether the look is Improved Water, the condition every main-world system here but the toggle
-/// runs under.
-fn stylised(style: Res<WaterStyle>) -> bool {
-    style.is_stylised()
+/// Whether the torus is not yet built.
+fn unallocated(shadow: Res<WaterShadow>) -> bool {
+    !shadow.allocated
 }
 
 /// Render world: whether the torus is built, the condition the copy runs under.
@@ -554,11 +525,9 @@ pub(super) fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                toggle_water_shadow.run_if(resource_changed::<WaterStyle>),
-                track_adt_tiles
-                    .run_if(stylised)
-                    .before(bevy::asset::AssetEventSystems),
-                drive_water_shadow.run_if(stylised),
+                allocate_water_shadow.run_if(unallocated),
+                track_adt_tiles.before(bevy::asset::AssetEventSystems),
+                drive_water_shadow,
             )
                 .chain()
                 .before(super::reflect::drive_reflection),
@@ -878,14 +847,13 @@ mod tests {
         assert!(s.pending.is_empty());
     }
 
-    /// An app with the shadow's systems, a camera at chunk `k` and a style.
-    fn app_at(k: IVec2, style: WaterStyle) -> App {
+    /// An app with the shadow's systems and a camera at chunk `k`.
+    fn app_at(k: IVec2) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .init_asset::<AdtTile>()
-            .init_asset::<LiquidMaterial>()
-            .insert_resource(style);
+            .init_asset::<LiquidMaterial>();
         register(&mut app);
         let at = k.as_vec2() * CHUNK_SIZE - Vec2::splat(MAP_HALF_YD) + Vec2::splat(1.0);
         app.world_mut().spawn((
@@ -915,7 +883,7 @@ mod tests {
     #[test]
     fn the_writes_wait_for_a_resident_frame() {
         let k = IVec2::new(400, 400);
-        let mut app = app_at(k, WaterStyle::Stylised);
+        let mut app = app_at(k);
         let id = app
             .world_mut()
             .resource_mut::<Assets<AdtTile>>()
@@ -946,7 +914,7 @@ mod tests {
     #[test]
     fn a_teleport_reads_lit_until_its_chunks_land() {
         let k = IVec2::new(400, 400);
-        let mut app = app_at(k, WaterStyle::Stylised);
+        let mut app = app_at(k);
         app.update();
         app.update();
         let mut cam = app
@@ -989,7 +957,7 @@ mod tests {
     #[test]
     fn a_streamed_tile_is_copied_once_and_lit_when_it_goes() {
         let k = IVec2::new(400, 400);
-        let mut app = app_at(k, WaterStyle::Stylised);
+        let mut app = app_at(k);
         app.update();
         app.update();
         let frame = |app: &App| app.world().resource::<ShadowFrame>().clone();
@@ -1017,41 +985,6 @@ mod tests {
         let f = frame(&app);
         assert_eq!(f.generation, 2);
         assert_eq!(*f.writes, [(torus_origin(at), vec![0; CHUNK_BYTES])]);
-    }
-
-    /// The reference lane builds no torus, and on the way back frees it, drops the last blocks and
-    /// disarms the render world's copy.
-    #[test]
-    fn the_reference_lane_binds_the_placeholder() {
-        let mut app = app_at(IVec2::new(10, 10), WaterStyle::Reference);
-        app.update();
-        let shadow = app.world().resource::<WaterShadow>();
-        assert!(!shadow.allocated);
-        assert_eq!(shadow.image, shadow.placeholder);
-        assert!(!app.world().resource::<ShadowFrame>().armed);
-        app.insert_resource(WaterStyle::Stylised);
-        let _tile = app
-            .world_mut()
-            .resource_mut::<Assets<AdtTile>>()
-            .add(shadowed_tile(IVec2::new(10, 10)));
-        app.update();
-        app.update();
-        let torus = app.world().resource::<WaterShadow>().image().id();
-        let images = |app: &App| app.world().resource::<Assets<Image>>().get(torus).is_some();
-        assert!(images(&app));
-        let frame = app.world().resource::<ShadowFrame>();
-        assert!(frame.armed && frame.generation == 1 && frame.writes.len() == 1);
-        app.insert_resource(WaterStyle::Reference);
-        app.update();
-        let shadow = app.world().resource::<WaterShadow>();
-        assert_eq!(shadow.image, shadow.placeholder);
-        assert!(shadow.chunks.is_empty() && shadow.centre.is_none());
-        assert_eq!(*app.world().resource::<WaterShadowWindow>(), default());
-        let frame = app.world().resource::<ShadowFrame>();
-        assert!(!frame.armed && frame.writes.is_empty());
-        assert_eq!(frame.generation, 1, "the generation runs on");
-        app.update();
-        assert!(!images(&app), "the torus is freed");
     }
 
     /// **Render world: a generation is copied once**, one whose texture is missing waits for it,

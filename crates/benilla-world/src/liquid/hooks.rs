@@ -476,7 +476,7 @@ mod tests {
                     painted: on(3),
                 };
                 let lane = caps.bits() as f32;
-                let water = LiquidKey::from_lanes(Vec4::ZERO, Vec4::new(0.0, 1.0, 0.0, lane));
+                let water = LiquidKey::from_lanes(Vec4::ZERO, Vec4::new(0.0, 0.0, 0.0, lane));
                 assert!(water.composite());
                 assert_eq!(water.tier(), tier, "{caps:?}");
                 for (want, bit) in [
@@ -487,12 +487,6 @@ mod tests {
                 ] {
                     assert_eq!(water.has(bit), want, "{caps:?} bit {bit:#x}");
                 }
-                let reference = LiquidKey::from_lanes(Vec4::ZERO, Vec4::new(0.0, 0.0, 0.0, lane));
-                assert_eq!(
-                    reference,
-                    LiquidKey::default(),
-                    "{caps:?} on the reference lane"
-                );
                 let magma = LiquidKey::from_lanes(Vec4::X, Vec4::new(0.0, 1.0, 1.0, lane));
                 assert!(magma.has(LiquidKey::FULLBRIGHT) && !magma.composite());
                 assert_eq!(magma, LiquidKey::from_lanes(Vec4::X, Vec4::ZERO));

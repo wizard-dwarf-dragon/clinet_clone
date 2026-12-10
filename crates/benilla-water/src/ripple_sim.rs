@@ -4,11 +4,9 @@
 //! **Where this pushes, it is the alternative to `water_fx`'s wake, not an addition to it.** That
 //! module is the reference's own `CWater0Ripple`: a pool of *records*, each a splash stencil
 //! (`splash.blp` / `wake.blp`) stretched over a static patch of geometry by a texture matrix as the
-//! record ages. It is byte-verified against the 1.12 client and it stays exactly as it is on the
-//! reference lane. What it cannot do is what a painted thing never can: two wakes crossing do not
+//! record ages. It is byte-verified against the 1.12 client. What it cannot do is what a painted thing never can: two wakes crossing do not
 //! interfere, a wake does not stay where it was made when the body turns, and nothing that is not
-//! a unit can disturb the water at all. So on the stylised lane ([`super::WaterStyle::Stylised`])
-//! this pushes for every body in or under the water, from ankle depth on
+//! a unit can disturb the water at all. So this pushes for every body in or under the water, from ankle depth on
 //! ([`benilla_world::water_fx::params::wave_push`] is the decals' gate: there they leave the wake to this),
 //! and there the decal wake is silenced; the rings and the step-in splash stay decals.
 //!
@@ -81,7 +79,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
 use super::reflect::WaterReflectData;
-use super::{WaterChunkInfo, WaterIndex, WaterStyle};
+use super::{WaterChunkInfo, WaterIndex};
 use crate::world_unit::{ViewerUnit, WorldUnit};
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::preview as lever;
@@ -837,12 +835,8 @@ fn body_source(feet: Vec2, height: f32, depth: f32, speed: f32, heading: Vec2) -
 }
 
 /// Carry the window, take this frame's bodies, integrate, and publish.
-///
-/// Inert on the reference lane, where `water_fx`'s decals are the wake and this would be a second
-/// one: the strength lane goes to zero and the field is left alone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_ripple_sim(
-    style: Res<WaterStyle>,
     time: Res<Time>,
     mut sim: ResMut<RippleSim>,
     mut frame: ResMut<RippleFrame>,
@@ -904,10 +898,6 @@ pub(crate) fn drive_ripple_sim(
     };
     // x/y = the window's lower corner, z = 1/extent, w = strength.
     let mut params = [0.0f32; 4];
-    if !style.is_stylised() {
-        data.0[16..20].copy_from_slice(&params);
-        return;
-    }
     // The window follows the avatar when there is one and the camera otherwise — a free-flying
     // eye (the world viewer, a capture run) still wants water that moves under it.
     let Some(centre) = viewer

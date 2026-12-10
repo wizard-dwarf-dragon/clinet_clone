@@ -24,7 +24,6 @@ use wgpu::DeviceType;
 /// A Graphics Preset rung, as a grade. Ordered: a later one costs more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tier {
-    Classic,
     Low,
     Medium,
     High,
@@ -35,7 +34,6 @@ impl Tier {
     /// The rung's name in `cvars::GRAPHICS_PRESET_NAMES`.
     pub(crate) const fn rung(self) -> &'static str {
         match self {
-            Self::Classic => "Classic",
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
@@ -43,14 +41,12 @@ impl Tier {
         }
     }
 
-    /// One rung cheaper, never below Low: a mobile part is graded against its desktop namesake,
-    /// and Classic is reserved for a machine with no GPU at all.
+    /// One rung cheaper, never below Low: a mobile part is graded against its desktop namesake.
     const fn down(self) -> Self {
         match self {
             Self::Ultra => Self::High,
             Self::High => Self::Medium,
             Self::Medium | Self::Low => Self::Low,
-            Self::Classic => Self::Classic,
         }
     }
 }
@@ -82,7 +78,7 @@ pub(crate) fn grade(name: &str, device_type: DeviceType, threads: usize) -> Tier
         // An unlisted discrete card keeps the rung every install had before there was a grade.
         DeviceType::DiscreteGpu => Tier::High,
         DeviceType::IntegratedGpu | DeviceType::VirtualGpu => Tier::Low,
-        DeviceType::Cpu => Tier::Classic,
+        DeviceType::Cpu => Tier::Low,
         // What a GL backend reports for everything.
         DeviceType::Other => Tier::Medium,
     });
@@ -146,7 +142,7 @@ fn mobile(n: &str) -> bool {
 /// The grade a name spells, or `None` when it names no model this grammar knows.
 fn by_name(n: &str) -> Option<Tier> {
     if SOFTWARE.iter().any(|s| n.contains(s)) {
-        return Some(Tier::Classic);
+        return Some(Tier::Low);
     }
     if let Some((m, _)) = model_after(n, "rtx") {
         return Some(rtx(m));
@@ -176,7 +172,7 @@ fn by_name(n: &str) -> Option<Tier> {
         return Some(Tier::Low);
     }
     if n.contains("hd graphics") {
-        return Some(Tier::Classic);
+        return Some(Tier::Low);
     }
     None
 }
@@ -274,11 +270,11 @@ mod tests {
             ("Intel(R) UHD Graphics 630 (CFL GT2)", I, Tier::Low),
             ("AMD Radeon(TM) Graphics", I, Tier::Low),
             ("AMD Radeon Vega 8 Graphics", I, Tier::Low),
-            ("Intel(R) HD Graphics 4000", I, Tier::Classic),
+            ("Intel(R) HD Graphics 4000", I, Tier::Low),
             (
                 "llvmpipe (LLVM 17.0.6, 256 bits)",
                 DeviceType::Cpu,
-                Tier::Classic,
+                Tier::Low,
             ),
         ] {
             assert_eq!(grade(name, kind, MANY), want, "{name}");
@@ -299,7 +295,7 @@ mod tests {
         assert_eq!(grade("AMD Radeon RX 6800M", d, MANY), Tier::High);
         assert_eq!(grade("AMD Radeon RX 7600S", d, MANY), Tier::Medium);
         assert_eq!(grade("NVIDIA GeForce GTX 965M", d, MANY), Tier::Low);
-        // The floor: a mobile Low is still Low, not the no-GPU rung.
+        // The floor: a mobile Low is still Low.
         assert_eq!(
             grade("NVIDIA GeForce GTX 1050 with Max-Q Design", d, MANY),
             Tier::Low
@@ -314,7 +310,7 @@ mod tests {
         assert_eq!(grade(name, DeviceType::DiscreteGpu, MANY), Tier::High);
         assert_eq!(grade(name, DeviceType::IntegratedGpu, MANY), Tier::Low);
         assert_eq!(grade(name, DeviceType::VirtualGpu, MANY), Tier::Low);
-        assert_eq!(grade(name, DeviceType::Cpu, MANY), Tier::Classic);
+        assert_eq!(grade(name, DeviceType::Cpu, MANY), Tier::Low);
         assert_eq!(grade(name, DeviceType::Other, MANY), Tier::Medium);
     }
 
@@ -329,13 +325,7 @@ mod tests {
 
     #[test]
     fn every_grade_names_a_rung_of_the_ladder() {
-        for t in [
-            Tier::Classic,
-            Tier::Low,
-            Tier::Medium,
-            Tier::High,
-            Tier::Ultra,
-        ] {
+        for t in [Tier::Low, Tier::Medium, Tier::High, Tier::Ultra] {
             assert!(
                 crate::cvars::GRAPHICS_PRESET_NAMES.contains(&t.rung()),
                 "{t:?}"

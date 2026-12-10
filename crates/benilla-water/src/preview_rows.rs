@@ -22,7 +22,7 @@ use super::clock::{cycle, WaterClock};
 use super::mcsh::{WaterShadow, WaterShadowWindow};
 use super::preview::PreviewLanes;
 use super::reflect::WaterReflectData;
-use super::{WaterChunkInfo, WaterIndex, WaterQuality, WaterStyle};
+use super::{WaterChunkInfo, WaterIndex, WaterQuality};
 use crate::view::WorldCamera;
 
 /// `wake-underwater.wgsl`'s feature bits, which the underside's `surface.w` carries (bits 1-16 and
@@ -154,7 +154,6 @@ fn surface_under(
 /// of foam it makes is the field's.
 fn drive_phantom(
     time: Res<Time>,
-    style: Res<WaterStyle>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     water: Query<&WaterChunkInfo>,
     index: Res<WaterIndex>,
@@ -162,9 +161,6 @@ fn drive_phantom(
     mut phantom_body: ResMut<PhantomBody>,
 ) {
     phantom_body.0 = None;
-    if !style.is_stylised() {
-        return;
-    }
     static PHANTOM_YD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     let phantom = *PHANTOM_YD.get_or_init(|| {
         let yd = lever::number("SWIMMER", 0.0, 0.0, 200.0);
@@ -235,7 +231,6 @@ const UW_INSCATTER_K: f32 = 2.3;
 #[allow(clippy::too_many_arguments)]
 fn drive_under_lanes(
     clock: Res<WaterClock>,
-    style: Res<WaterStyle>,
     quality: Res<WaterQuality>,
     eye: EyeLiquid,
     cam: Query<(&GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
@@ -279,7 +274,7 @@ fn drive_under_lanes(
         row(3, [up.x * tan_v, up.y * tan_v, up.z * tan_v, drift[1]]);
     }
     let sub = eye.submersion();
-    let in_water = sub.is_water() && style.is_stylised();
+    let in_water = sub.is_water();
     let bits = wu_bits();
     row(
         4,
@@ -373,7 +368,7 @@ fn drive_under_lanes(
     // off). The same gate and the same reason as the sun shafts' (`volumetric_light`): a room's
     // air is the room's, and the water outside does not reach into it.
     let indoors = interior.is_some_and(|c| c.0.is_some());
-    let veil_on = style.is_stylised() && !in_water && !indoors && (mist_on || falls_on);
+    let veil_on = !in_water && !indoors && (mist_on || falls_on);
     // `$WOW_PREVIEW_FALLS_LOG=1`: the veil's arming, logged when it changes.
     static VEIL_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *VEIL_LOG.get_or_init(|| lever::number("FALLS_LOG", 0.0, 0.0, 1.0) > 0.5) {
@@ -922,7 +917,6 @@ type FallPart = (
 #[allow(clippy::too_many_arguments)]
 fn drive_fall_lanes(
     time: Res<Time>,
-    style: Res<WaterStyle>,
     cam: Query<(&GlobalTransform, Option<&Projection>), With<WorldCamera>>,
     parts: Query<FallPart>,
     uv: Option<Res<benilla_world::doodad_anim::UvAnimMaterials>>,
@@ -939,7 +933,7 @@ fn drive_fall_lanes(
     mut lanes: ResMut<PreviewLanes>,
 ) {
     let base = at(PV_FALLS);
-    if !style.is_stylised() || !lever::on(lever::FALLS) {
+    if !lever::on(lever::FALLS) {
         lanes.0[base..base + 64].fill(0.0);
         return;
     }

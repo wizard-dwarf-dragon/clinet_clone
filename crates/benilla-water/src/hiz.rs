@@ -80,7 +80,7 @@ use super::world_view::{
     linear_depth_wanted, serves_world_view, Visit, WaterDepthEverywhere, WaterScreenRect,
     WaterWorldView,
 };
-use super::{WaterPassImages, WaterStyle};
+use super::WaterPassImages;
 
 /// The pyramid and the linear depth, and the sizes they were built for.
 #[derive(Resource, Clone, ExtractResource)]
@@ -98,8 +98,6 @@ pub(crate) struct WaterHiz {
     mips: u32,
     /// The linear depth's size: the view's, in physical pixels.
     lin_size: UVec2,
-    /// Only the stylised looks march, so only they need this.
-    pub(crate) armed: bool,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
@@ -218,15 +216,12 @@ fn lin_image(size: UVec2) -> Image {
     image
 }
 
-/// Keep the pyramid and the linear depth the size of the view, and armed only for the looks that
-/// march.
+/// Keep the pyramid and the linear depth the size of the view.
 fn drive_hiz(
-    style: Res<WaterStyle>,
     mut hiz: ResMut<WaterHiz>,
     mut images: ResMut<Assets<Image>>,
     cameras: Query<&Camera, With<crate::view::WorldCamera>>,
 ) {
-    hiz.armed = style.is_stylised();
     let Ok(camera) = cameras.single() else {
         return;
     };
@@ -437,7 +432,7 @@ fn prepare_hiz_bindings(
     device: Res<RenderDevice>,
     mut bindings: ResMut<HizBindings>,
 ) {
-    let (Some(hiz), Some(pipes)) = (hiz.filter(|h| h.armed), pipes) else {
+    let (Some(hiz), Some(pipes)) = (hiz, pipes) else {
         return;
     };
     let (Some(near), Some(far), Some(lin)) = (
@@ -621,7 +616,7 @@ fn init_hiz_pipelines(
 /// Render world, before the graph: queue the seed for the world view's sample count if it is new,
 /// and write this frame's `SeedParams` — the view's size and near plane, the pyramid's size, the
 /// water's rectangle, and the tiles to dispatch. Nothing is written, and the node skips the frame,
-/// unless the look is armed and water is on screen or [`WaterDepthEverywhere`] is up.
+/// unless water is on screen or [`WaterDepthEverywhere`] is up.
 #[allow(clippy::too_many_arguments)]
 fn prepare_hiz_seed(
     pipes: Option<ResMut<HizPipelines>>,
@@ -644,7 +639,7 @@ fn prepare_hiz_seed(
     if pipes.seed(msaa.samples()).is_none() {
         pipes.queue_seed(&cache, msaa.samples());
     }
-    let (Some(src), true) = (camera.physical_target_size, hiz.is_some_and(|h| h.armed)) else {
+    let (Some(src), true) = (camera.physical_target_size, hiz.is_some()) else {
         return;
     };
     // The water's rectangle, or the whole target while a full-screen reader (the veil) is up --
@@ -694,13 +689,12 @@ impl Node for WaterHizNode {
         render_context: &mut RenderContext,
         world: &World,
     ) -> Result<(), NodeRunError> {
-        // **Only while the look is armed and water is on screen (or the veil reads the depth under
+        // **Only while water is on screen (or the veil reads the depth under
         // every pixel, `WaterDepthEverywhere`), and only for the view the water is drawn in.** Core3d runs for every 3D view: the mirrors and the probe's cube faces too.
         let Some(hiz) = world.get_resource::<WaterHiz>() else {
             return Ok(());
         };
-        if !(hiz.armed
-            && linear_depth_wanted(world)
+        if !(linear_depth_wanted(world)
             && serves_world_view(world, graph.view_entity(), Visit::Pyramid))
         {
             return Ok(());
@@ -838,7 +832,6 @@ pub(super) fn register(app: &mut App) {
         size,
         mips,
         lin_size: size,
-        armed: false,
     })
     .init_resource::<WaterHizConsumers>()
     .add_plugins((

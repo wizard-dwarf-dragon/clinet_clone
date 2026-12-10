@@ -24,6 +24,3 @@ box = "water"
 metric = "deep_hue"
 label = "body_hue"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

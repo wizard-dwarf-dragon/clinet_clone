@@ -21,6 +21,3 @@ box = "far"
 [[row]]
 metric = "far_over_land"
 box = "far"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

@@ -28,6 +28,3 @@ box = "glint"
 metric = "deep_hue"
 label = "sunset_hue"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

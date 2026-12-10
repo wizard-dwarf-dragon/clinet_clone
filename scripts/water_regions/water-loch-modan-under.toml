@@ -5,8 +5,5 @@ scene = "water-loch-modan-under"
 fog = [0, 0, 1600, 700]
 bed = [0, 700, 1600, 900]
 [[row]]
-metric = "lum_vs_ref"
-box = "fog"
-[[row]]
 metric = "luma_sd"
 box = "bed"

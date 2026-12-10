@@ -11,9 +11,8 @@ mod daynight; // the two sun directions + day/night interp + the dawn/dusk warp 
 mod flicker; // MONKEY (flame flicker): the per-light fire wobble folded in at pack time
 mod global_light; // the one shared global-light storage buffer (replaces the per-material push)
 mod monkey_frame; // MONKEY (p0 MonkeyFrame): the programme's per-frame block after the point table
-pub use monkey_frame::{FogModel, MonkeyFrame, MAX_BENDERS, MONKEY_FRAME_ROWS};
-pub mod fog_model; // MONKEY (fog): the Modern fog model's CPU half (MonkeyFrame fog rows)
-pub use fog_model::FogModelSetting;
+pub use monkey_frame::{MonkeyFrame, MAX_BENDERS, MONKEY_FRAME_ROWS};
+pub mod fog_model; // MONKEY (fog): the fog's CPU half (scene fog pair, MonkeyFrame fog rows)
 mod lava_light; // MONKEY (lava light): magma surface fixtures and their independent gain
 mod modern; // MODERN (lighting): the linear recipe's light gains (MonkeyFrame row 20)
 pub use modern::ModernLight;
@@ -78,8 +77,9 @@ pub struct WowLighting {
     /// Distance fog colour, `Light.dbc` IntBand row 7 raw, applied `GL_LINEAR` in-shader in gamma
     /// space; Bevy's `DistanceFog` blends in linear and would break the gamma invariant.
     pub fog_color: [f32; 3],
-    /// The pushed fog pair from [`resolve::scene_fog`]: `end = min(band end, farclip)` and
-    /// `start = frac × end` unclamped (`0x6cee61`), negative under storm: the near veil in rain.
+    /// The scene fog pair from [`fog_model::scene_fog`]: the zone's end (stretched past the 777 yd
+    /// view distance, never past farclip) and `start = frac × end` unclamped, negative under
+    /// storm: the near veil in rain.
     pub(crate) fog_start: f32,
     pub(crate) fog_end: f32,
     /// The interior fog triple (`DNState+0x80/84/88`): the scene fog lerped toward the claimed
@@ -339,9 +339,8 @@ impl Plugin for LightingPlugin {
                     // This frame's submersion verdict, which the sky-pass suppression also reads.
                     .after(crate::liquid::SubmersionVerdict),
             );
-        // MONKEY (fog): the fog-model setting, LightFogBand.dbc and the per-frame fog rows.
-        app.init_resource::<fog_model::FogModelSetting>()
-            .init_resource::<fog_model::FogBandTable>()
+        // MONKEY (fog): LightFogBand.dbc and the per-frame fog rows.
+        app.init_resource::<fog_model::FogBandTable>()
             .add_systems(Startup, fog_model::load_fog_bands.after(AssetSet::Open))
             .add_systems(
                 Update,

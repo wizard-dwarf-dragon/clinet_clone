@@ -1638,13 +1638,12 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
     let fog_policy = (u32(m.clutter_fade.z) >> 4u) & 7u;
     if (fog_color.w > 0.5 && fog_policy != 4u) {
-        let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
         var fog_rgb = fog_color.xyz;
         if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
         else if (fog_policy == 2u) { fog_rgb = vec3<f32>(1.0); }
         else if (fog_policy == 3u) { fog_rgb = vec3<f32>(0.50196078); }
-        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl); classic is bit-identical.
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog_span, eye_z, in.world_position.xyz,
+        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
+        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog_span, in.world_position.xyz,
             view.world_position, fog_policy == 0u, wow_light.monkey);
     }
 

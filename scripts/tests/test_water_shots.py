@@ -63,7 +63,6 @@ class Shots(unittest.TestCase):
         r = self.shots(self.caller)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.repo / "target/visual/water/water-a.png").exists())
-        self.assertTrue((self.repo / "target/visual/water/water-a-ref.png").exists())
 
     def test_a_relative_directory_resolves_against_the_caller(self):
         r = self.shots(self.caller, "rel")
@@ -107,7 +106,6 @@ class Shots(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         for i in range(3):
             self.assertTrue((self.tmp / "burst" / f"water-a-{i:03d}.png").exists())
-        self.assertFalse((self.tmp / "burst" / "water-a-ref-000.png").exists())
         self.assertIn("water-a-000.png … water-a-002.png", r.stdout)
 
     def test_the_settle_and_age_stay_the_scenes_own_and_other_knobs_pass(self):
@@ -122,7 +120,7 @@ class Shots(unittest.TestCase):
     def test_water_noliquid_adds_the_still_with_no_liquid(self):
         r = self.shots(self.caller, self.tmp / "dry", WATER_NOLIQUID="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        for stem, dry in (("water-a", ""), ("water-a~noliquid", "1"), ("water-a-ref", "")):
+        for stem, dry in (("water-a", ""), ("water-a~noliquid", "1")):
             self.assertTrue((self.tmp / "dry" / f"{stem}.png").exists())
             log = (self.tmp / "dry" / f"{stem}.log").read_text()
             self.assertIn(f"WOW_NO_LIQUID={dry}\n", log)
@@ -132,14 +130,14 @@ class Shots(unittest.TestCase):
     def test_msaa_is_off_whatever_the_caller_exported(self):
         r = self.shots(self.caller, self.tmp / "msaa", WOW_MSAA="4")
         self.assertEqual(r.returncode, 0, r.stderr)
-        for stem in ("water-a", "water-a-ref"):
+        for stem in ("water-a",):
             log = (self.tmp / "msaa" / f"{stem}.log").read_text()
             self.assertIn("WOW_MSAA=off\n", log)
 
-    def test_water_msaa_multisamples_both_lanes(self):
+    def test_water_msaa_multisamples_the_shots(self):
         r = self.shots(self.caller, self.tmp / "msaa", WATER_MSAA="4", WOW_MSAA="off")
         self.assertEqual(r.returncode, 0, r.stderr)
-        for stem in ("water-a", "water-a-ref"):
+        for stem in ("water-a",):
             log = (self.tmp / "msaa" / f"{stem}.log").read_text()
             self.assertIn("WOW_MSAA=4\n", log)
 
@@ -154,7 +152,7 @@ class Shots(unittest.TestCase):
             env = {"WATER_MSAA": level} if level else {}
             r = self.shots(self.caller, self.tmp / sub, **env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            for stem in ("water-a", "water-a-ref"):
+            for stem in ("water-a",):
                 log = (self.tmp / sub / f"{stem}.log").read_text()
                 self.assertTrue(log.startswith(f"water-shots: msaa {level or 'off'}\n"), log)
                 self.assertIn(f"WOW_MSAA={level or 'off'}\n", log)
@@ -171,7 +169,6 @@ class Shots(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("capture water-a FAILED", r.stderr)
         self.assertIn("Validation Error", (self.tmp / "abort" / "water-a.log").read_text())
-        self.assertFalse((self.tmp / "abort" / "water-a-ref.log").exists())
 
     def test_a_perf_run_takes_no_burst(self):
         r = self.shots(self.caller, self.tmp / "perf", 3, WATER_PERF="1200")

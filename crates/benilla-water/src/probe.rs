@@ -65,7 +65,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice};
 use bevy::render::texture::GpuImage;
 
-use super::WaterStyle;
 use benilla_formats::CellWater;
 use benilla_world::liquid::{ProbeCull, ProbeFace, ProbeMark, ProbeMarks};
 
@@ -926,14 +925,13 @@ fn setup_probe(mut commands: Commands, mut images: ResMut<Assets<Image>>, probe:
 /// Aim the probes at the map's fixed spots nearest the player (`benilla_formats::PlanarMap`), each
 /// serving its own region, and put them to sleep while none is near.
 fn place_probes(
-    style: Res<WaterStyle>,
     maps: Query<&super::WaterMapRef>,
     eye: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     viewer: Res<crate::view::Viewer>,
     dev: Res<crate::dev_state::DebugState>,
     mut probe: ResMut<WaterProbe>,
 ) {
-    if !(style.wants_probe() && probe_enabled()) {
+    if !probe_enabled() {
         return;
     }
     // The debug panel's "probe off": asleep, so it frees its cubes and warms up afresh after.
@@ -1037,7 +1035,6 @@ fn sleep_probe(probe: &mut WaterProbe) {
 }
 
 pub(super) fn drive_probe(
-    style: Res<WaterStyle>,
     time: Res<Time>,
     eye: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     mut probe: ResMut<WaterProbe>,
@@ -1057,8 +1054,7 @@ pub(super) fn drive_probe(
     // The hold spans the whole capture and outlives it by a few frames — see [`ProbeCull`].
     cull.hold = cull.hold.saturating_sub(1);
     cull.active = cull.hold > 0;
-    // `wants_probe`, not `is_stylised`: the march-only lane has no probe.
-    let want = style.wants_probe() && probe_enabled() && probe.awake;
+    let want = probe_enabled() && probe.awake;
     if !want && probe.armed {
         sleep_probe(&mut probe);
     }

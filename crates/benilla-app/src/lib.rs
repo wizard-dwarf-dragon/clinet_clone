@@ -447,9 +447,7 @@ pub fn run(build: BuildId) -> AppExit {
         connect: !capturing,
         start: run_mode::start_state(),
     });
-    // The Improved Water option's passes; its map classification caches under the state folder,
-    // none in a capture.
-    #[cfg(feature = "improved-water")]
+    // The water's passes; its map classification caches under the state folder, none in a capture.
     app.add_plugins(benilla_water::ImprovedWaterPlugin {
         cache_dir: crate::local_state::home(),
     });

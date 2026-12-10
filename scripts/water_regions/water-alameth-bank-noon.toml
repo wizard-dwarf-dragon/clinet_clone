@@ -21,6 +21,3 @@ box = "water"
 [[row]]
 metric = "luma_sd"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

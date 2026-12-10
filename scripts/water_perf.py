@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Water perf (INS-4): the cost of each golden water scene, read from a `water-shots.sh` perf run.
 
-    WATER_PERF=1200 scripts/water-shots.sh <dir>     # <scene>.perf.log/.fps.csv, both lanes
+    WATER_PERF=1200 scripts/water-shots.sh <dir>     # <scene>.perf.log/.fps.csv
     scripts/water_perf.py <dir> [<stem> ...]         # one line per shot
     scripts/water_perf.py <dir> --json out.json      # also write the numbers
 
@@ -17,7 +17,7 @@ from <stem>.perf.log:
 - main_ms, the main thread's CPU per frame, the median over the journal's rows of the same seconds
   (<stem>.perf.fps.csv, one row per GPU_PASSES line).
 
-FIXED_PASS does the same work on every scene and lane, so its time moves only with the GPU's
+FIXED_PASS does the same work on every scene, so its time moves only with the GPU's
 clock (`fixed_ratio`, against the run's median). A shot where it reads more than CLOCK_SLACK times
 the median ran at a lower clock, as a light frame whose CPU is the limit can, and its passes read
 slower by up to that factor ("clock?"). A probe whose wall frame sits at 1/60 s while the GPU idles
@@ -168,7 +168,7 @@ def report(results: dict) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("dir", type=pathlib.Path, help="directory of a WATER_PERF run")
-    ap.add_argument("stems", nargs="*", help="shots, e.g. water-loch-modan water-loch-modan-ref")
+    ap.add_argument("stems", nargs="*", help="shots, e.g. water-loch-modan water-savage-coast")
     ap.add_argument("--json", type=pathlib.Path, help="write the records as JSON")
     a = ap.parse_args(argv)
     results = measure(a.dir, a.stems)

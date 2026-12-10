@@ -10,9 +10,6 @@ box = "water"
 [[row]]
 metric = "luma_sd"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"
 # No neon (R26): the in-scatter view keeps the albedo view's chroma per pixel, 0.8-1.2x, under the
 # body's own colour-limited light (R-E3).
 [[row]]

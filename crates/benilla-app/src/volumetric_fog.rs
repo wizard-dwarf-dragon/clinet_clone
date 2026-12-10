@@ -836,14 +836,11 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     if (distance > 10.0) {
         let optical_depth = fog.color_density.w * fog_path(distance);
         var opacity = 1.0 - exp(-optical_depth);
-        var haze_rgb = fog.color_density.rgb;
-        if (fog_hook::fog_is_modern(fog.mf_fog3)) {
-            // MONKEY (fog): the sky (depth 0, clamped to 150 yd above) already carries its own
-            // horizon fog, so it takes no distance haze; the haze colour is the shared fog colour.
-            if (z <= 0.0 && !sea_surface) { opacity = 0.0; }
-            haze_rgb = fog_hook::fog_modern_colour(fog.color_density.rgb, ray, length(delta),
-                fog.mf_fog1, fog.mf_fog2, fog.mf_fog3);
-        }
+        // MONKEY (fog): the sky (depth 0, clamped to 150 yd above) already carries its own
+        // horizon fog, so it takes no distance haze; the haze colour is the shared fog colour.
+        if (z <= 0.0 && !sea_surface) { opacity = 0.0; }
+        var haze_rgb = fog_hook::fog_modern_colour(fog.color_density.rgb, ray, length(delta),
+            fog.mf_fog1, fog.mf_fog2, fog.mf_fog3);
         // GFX (froxel volumetrics): the air this pixel looks through, darkened where it is in
         // shadow. Applied to the haze COLOUR and not to the opacity, so the amount of haze — the
         // reference's own distance law — is untouched and only its colour learns about the sun.

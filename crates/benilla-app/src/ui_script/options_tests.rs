@@ -2562,14 +2562,10 @@ fn lamp_fog_dropdown_is_localised_and_live() {
 fn water_quality_writes_numeric_tiers_with_localised_labels() {
     benilla_formats::wow_data_or_skip!();
     for (locale, labels, lava_label) in [
-        (
-            "enUS",
-            ["Classic", "Enhanced", "High", "Ultra"],
-            "Lava Glow",
-        ),
+        ("enUS", ["Low", "Medium", "High", "Ultra"], "Lava Glow"),
         (
             "ruRU",
-            ["Классическое", "Улучшенное", "Высокое", "Ультра"],
+            ["Низкое", "Среднее", "Высокое", "Ультра"],
             "Свечение лавы",
         ),
     ] {
@@ -2596,10 +2592,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // 63 -> 61.
         // MODERN (lighting, step A): the interior lane's eight rows retired: 61 -> 53.
         // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired: 53 -> 51.
+        // L0: Modern Fog is the only fog, so its row retired: 51 -> 50.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            51
+            50
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2620,7 +2617,7 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
             "RowLavaGlow"
         );
         // GFX (water): the row opens on High, the registered default since the scenery
-        // reflection measured free — `labels[1]` was Enhanced, when it was still opt-in.
+        // reflection measured free.
         assert_eq!(
             s.eval::<String>(&format!(
                 "return {ADVGFX}RowWaterQualityDropdownText:GetText()"
@@ -3848,7 +3845,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowColorGrading",
             ),
             ("BENILLA_TOOLTIP_SKY_DITHER", "AdvancedGraphicsRowSkyDither"),
-            ("BENILLA_TOOLTIP_FOG_MODEL", "AdvancedGraphicsRowFogModel"),
             (
                 "BENILLA_TOOLTIP_RAIN_SURFACES",
                 "AdvancedGraphicsRowRainSurfaces",
@@ -3861,7 +3857,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_FOLIAGE_WIND_STRENGTH",
                 "AdvancedGraphicsRowFoliageWindStrength",
             ),
-            ("BENILLA_TOOLTIP_WATER_STYLE", "GraphicsRowWaterStyle"),
         ];
         if let Some((_, want_row)) = BENILLA_OWNED.iter().find(|(k, _)| *k == key) {
             assert_eq!(row, *want_row, "{row}: not this row's string");
@@ -3909,7 +3904,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
-    assert_eq!(checked, 137, "every tipped row carries a live key");
+    // L0: Modern Fog and Improved Water are the only fog and water, so both rows retired. 137 -> 135.
+    assert_eq!(checked, 135, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4025,7 +4021,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
-    assert_eq!(raised, 137, "every row but Auto Loot raises a description");
+    // L0: the Modern Fog and Improved Water rows retired. 137 -> 135.
+    assert_eq!(raised, 135, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

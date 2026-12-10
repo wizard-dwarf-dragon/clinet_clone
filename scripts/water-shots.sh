@@ -3,27 +3,25 @@
 # per shot, like visual.sh. Opens a real window. Captures hold Blizzard-derived imagery, so they go
 # to a directory outside the repo or under target/; the script refuses any other place in the repo.
 #
-#   scripts/water-shots.sh [<dir>]                # <dir>/<scene>.png, Improved Water, and its
-#                                                 # Reference twin <dir>/<scene>-ref.png;
-#                                                 # <dir> target/visual/water
-#   scripts/water-shots.sh <dir> <n> [<every>]    # bursts, Improved only: <dir>/<scene>-000.png …
+#   scripts/water-shots.sh [<dir>]                # <dir>/<scene>.png; <dir> target/visual/water
+#   scripts/water-shots.sh <dir> <n> [<every>]    # bursts: <dir>/<scene>-000.png …
 #                                                 # n shots, every <every> fixed 1/60 s steps
 #                                                 # (default 2), and <scene>.poses.csv
 #
 # $WATER_SCENES="<scene> …" captures those scenes instead of every one. $WATER_VIEW=<view>
-# captures that Improved Water debug view instead (`dev_state::WATER_VIEWS`), <scene>@<view>.png,
-# Improved only and with the FFX glow off, so a pixel holds what the view wrote. $WOW_CAPTURE_PAN,
+# captures that water debug view instead (`dev_state::WATER_VIEWS`), <scene>@<view>.png,
+# with the FFX glow off, so a pixel holds what the view wrote. $WOW_CAPTURE_PAN,
 # and any other capture knob in the environment, reaches every client, apart from
 # $WOW_CAPTURE_STABLE and $WOW_CAPTURE_AGE, which the script drops (the render state, below).
 #
-# $WATER_NOLIQUID=1 adds to each Improved still its twin with no liquid drawn ($WOW_NO_LIQUID),
+# $WATER_NOLIQUID=1 adds to each still its twin with no liquid drawn ($WOW_NO_LIQUID),
 # <scene>~noliquid.png: the world's own edges, which water_metrics.py's tier_seam leaves out.
 #
-# $WATER_PERF=<frames> measures instead of shooting (INS-4): each scene and its Reference twin build
-# and age as for a still, then run <frames> frames with vsync off (`WOW_FPS_PROBE`), so the GPU
+# $WATER_PERF=<frames> measures instead of shooting (INS-4): each scene builds and ages as for a
+# still, then run <frames> frames with vsync off (`WOW_FPS_PROBE`), so the GPU
 # stays busy and its clock does not idle down between vsyncs, with the whole-frame GPU meter on
 # (`WOW_GPU_MS`). It writes <scene>.perf.log (the FPS_PROBE line and each second's GPU_PASSES) and
-# <scene>.perf.fps.csv, the same for <scene>-ref.perf, and no image; scripts/water_perf.py reads
+# <scene>.perf.fps.csv, and no image; scripts/water_perf.py reads
 # them.
 #
 # The render state is pinned: 1600x900, render scale 2, far clip 777, MSAA off, water quality
@@ -90,14 +88,14 @@ for s in $scenes; do
   grep -qx -- "$s" <<< "$all" || { echo "$s is not a golden water scene" >&2; exit 1; }
 done
 
-# shot <scene> <stem> <style> [ENV=val …]: one client; the journal starts fresh, since it appends
+# shot <scene> <stem> [ENV=val …]: one client; the journal starts fresh, since it appends
 # across runs.
 shot() {
   rm -f "$dir/$2.fps.csv"
   echo "water-shots: msaa $msaa" > "$dir/$2.log"
-  env "${@:4}" WOW_CAPTURE="$1" WOW_CAPTURE_OUT="$dir/$2.png" \
+  env "${@:3}" WOW_CAPTURE="$1" WOW_CAPTURE_OUT="$dir/$2.png" \
     WOW_CAPTURE_BURST="$burst" WOW_CAPTURE_BURST_EVERY="$every" \
-    WOW_WATER_STYLE="$3" WOW_WATER_QUALITY="$quality" \
+    WOW_WATER_QUALITY="$quality" \
     WOW_RENDER_SCALE=2 WOW_FARCLIP=777 WOW_WIN=1600x900 WOW_MSAA="$msaa" \
     WOW_FPS_JOURNAL="$dir/$2.fps.csv" WOW_GPU_PASSES=1 \
     "$bin" >> "$dir/$2.log" 2>&1 || { echo "capture $2 FAILED, log: $dir/$2.log" >&2; exit 1; }
@@ -105,22 +103,20 @@ shot() {
 
 for s in $scenes; do
   if [ "$perf" -gt 0 ]; then
-    echo "measure $s -> $dir/$s.perf.log, $dir/$s-ref.perf.log ($perf frames, vsync off)"
-    shot "$s" "$s.perf" 1 WOW_FPS_PROBE="$perf" WOW_PROBE_VSYNC=0 WOW_GPU_MS=1
-    shot "$s" "$s-ref.perf" 0 WOW_FPS_PROBE="$perf" WOW_PROBE_VSYNC=0 WOW_GPU_MS=1
+    echo "measure $s -> $dir/$s.perf.log ($perf frames, vsync off)"
+    shot "$s" "$s.perf" WOW_FPS_PROBE="$perf" WOW_PROBE_VSYNC=0 WOW_GPU_MS=1
   elif [ -n "${WATER_VIEW:-}" ]; then
     stem="$s@$WATER_VIEW"
     [ "$burst" -gt 0 ] && echo "capture $s view $WATER_VIEW -> $dir/$stem-000.png … ($burst)" \
       || echo "capture $s view $WATER_VIEW -> $dir/$stem.png"
-    shot "$s" "$stem" 1 WOW_WATER_VIEW="$WATER_VIEW" WOW_NO_FFX=1
+    shot "$s" "$stem" WOW_WATER_VIEW="$WATER_VIEW" WOW_NO_FFX=1
   elif [ "$burst" -gt 0 ]; then
     echo "capture $s -> $dir/$s-000.png … $s-$(printf %03d $((burst - 1))).png (every $every)"
-    shot "$s" "$s" 1
+    shot "$s" "$s"
   else
-    echo "capture $s -> $dir/$s.png, $dir/$s-ref.png"
-    shot "$s" "$s" 1
-    [ -z "${WATER_NOLIQUID:-}" ] || shot "$s" "$s~noliquid" 1 WOW_NO_LIQUID=1
-    shot "$s" "$s-ref" 0
+    echo "capture $s -> $dir/$s.png"
+    shot "$s" "$s"
+    [ -z "${WATER_NOLIQUID:-}" ] || shot "$s" "$s~noliquid" WOW_NO_LIQUID=1
   fi
 done
 echo "water scenes written to $dir (msaa $msaa)"

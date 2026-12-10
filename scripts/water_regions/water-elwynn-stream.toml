@@ -8,9 +8,6 @@ far_edge = [500, 380, 1500, 480]     # the far water under the canopy's edge
 metric = "luma_sd"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "frame_std"
 label = "water_frame_std"
 box = "water"

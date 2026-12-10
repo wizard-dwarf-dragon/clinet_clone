@@ -351,8 +351,8 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 390,
         ui: None,
     },
-    // WOW_CAPTURE_WATER_T=<seconds>: fixed Enhanced water phase (read once, default 0).
-    // Compare 0 and 1.5; Classic and non-water animation stay frozen.
+    // WOW_CAPTURE_WATER_T=<seconds>: fixed water phase (read once, default 0).
+    // Compare 0 and 1.5; non-water animation stays frozen.
     // Above Lakeshire's broken docks, looking across Lake Everstill and its rocky shores.
     Scenario {
         name: "water-lake",
@@ -462,7 +462,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 1110,
         ui: None,
     },
-    // Enhanced-water contact probe: lower, closer view across the Elwynn river bank.
+    // Water contact probe: lower, closer view across the Elwynn river bank.
     Scenario {
         name: "water-shore",
         map: Some(MAP_AZEROTH),
@@ -1405,7 +1405,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
     // whole frame from a linear depth that is this frame's only inside the water's rectangle
     // (`benilla_water`'s `WaterDepthEverywhere`); a still shot showed it too, as milky rectangles
     // with straight edges. Read the frames, not a pan-vs-still difference: a still camera's own
-    // frames differ by a median of nine levels shot to shot here, the Classic water's too.
+    // frames differ by a median of nine levels shot to shot here.
     Scenario {
         name: "grom-ghost",
         map: Some(MAP_AZEROTH),
@@ -1528,7 +1528,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         ui: None,
     },
     // MONKEY (fog): Duskwood's short zone fog (Light 15, LightParams 14) from above the canopy west
-    // of Darkshire toward the town, for the Classic/Modern fog A/B (`WOW_FOGMODEL=0|1`).
+    // of Darkshire toward the town, for the fog.
     Scenario {
         name: "fog-duskwood-noon",
         map: Some(MAP_AZEROTH),
@@ -2233,35 +2233,6 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         eye: LAVA_EYE,
         look: LAVA_LOOK,
         minute: 0,
-        ui: None,
-    },
-    // Water-free controls, where Improved Water must draw exactly the Reference lane. The
-    // `stormwind` street:
-    Scenario {
-        name: "water-free-stormwind",
-        map: Some(MAP_AZEROTH),
-        eye: [-8833.38, 628.63, 96.0],
-        look: [-8809.1, 672.3, 94.0],
-        minute: 720,
-        ui: None,
-    },
-    // Ironforge's bank hall, a WMO interior: the banker's spot (-4895.64, -1004.66, 504.02), facing
-    // 111.
-    Scenario {
-        name: "water-free-ironforge",
-        map: Some(MAP_AZEROTH),
-        eye: [-4895.64, -1004.66, 506.02],
-        look: [-4931.48, -911.3, 506.02],
-        minute: 720,
-        ui: None,
-    },
-    // The `northshire-sun-flare` sky: the sun glare and the glow's additive combine.
-    Scenario {
-        name: "water-free-additive",
-        map: Some(MAP_AZEROTH),
-        eye: SKY_EYE,
-        look: [-8797.0, 23.0, 264.0],
-        minute: 1050,
         ui: None,
     },
 ];

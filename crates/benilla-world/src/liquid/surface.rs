@@ -15,8 +15,8 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::query::{wet_footprint, world_planes, FoamPatch, LiquidSource, WaterChunkInfo, WmoPool};
+use super::ripple;
 use super::tiers::{mesh_tiers, LiquidTierGeometry, SurfaceTiers, TierGeometry};
-use super::{ripple, WaterStyle};
 use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
 use avian3d::prelude::{Collider, RigidBody};
@@ -421,7 +421,7 @@ pub(crate) fn spawn_built_liquids<'a>(
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     LiquidSurface,
-                    // Liquid rides its own layer, so the stylised look's mirrors can leave it out.
+                    // Liquid rides its own layer, so the water's mirrors can leave it out.
                     RenderLayers::layer(super::WATER_RENDER_LAYER),
                     NO_LIQUID_SHADOW,
                     // Exterior scene: the ADT liquid producer `0x683ab0` is called only from the
@@ -536,19 +536,17 @@ impl LiquidFine {
     }
 }
 
-/// The fine ring: while the Improved Water's surface height is on, each ADT surface within
+/// The fine ring: while the water's surface height is on, each ADT surface within
 /// [`FINE_RING_IN`] of the eye draws its fine mesh, built on demand, and one past
 /// [`FINE_RING_OUT`] its coarse one again, the fine one dropped.
 pub(super) fn swap_fine_liquids(
     eye: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     dev: Option<Res<crate::dev_state::DebugState>>,
-    style: Res<super::WaterStyle>,
     quality: Option<Res<super::WaterQuality>>,
     mut surfaces: Query<(&mut Mesh3d, &mut LiquidFine)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let on = *style == super::WaterStyle::Stylised
-        && dev.as_ref().is_some_and(|d| d.water.surface_height);
+    let on = dev.as_ref().is_some_and(|d| d.water.surface_height);
     let eye = eye.iter().next().map(|t| t.translation());
     let sub = fine_ring_sub(quality.map_or(super::WaterQuality::Medium, |q| *q));
     let mut builds = 0;
@@ -1200,7 +1198,7 @@ fn liquid_bevy_mesh_sub(
         benilla_assets::materials::ATTRIBUTE_WOW_SHORE_OFFSET,
         shore_offsets,
     );
-    // The heightfield's smooth normal, for the stylised lane's reflections.
+    // The heightfield's smooth normal, for the water's reflections.
     mesh.insert_attribute(
         benilla_assets::materials::ATTRIBUTE_WOW_SURFACE_NORMAL,
         normals,
@@ -1445,7 +1443,7 @@ const FRAME_SETS: &[(LiquidKind, &str, &str, u32)] = &[
 /// that moved would make two runs of the same scene two different pictures.
 pub(super) const RIPPLE_SEED: u32 = 0xB0A7_5EA5;
 
-/// The stylised look's one ripple map, shared by every liquid material: the handle a change to
+/// The water's one ripple map, shared by every liquid material: the handle a change to
 /// the image after setup goes through (its sampler; [`ripple::ripple_map`] keeps the CPU copy that
 /// a re-upload requires). Its [`ripple::RippleStats`] are a resource beside it.
 #[derive(Resource, Clone)]
@@ -1458,7 +1456,6 @@ pub(super) fn setup_liquid(
     mut commands: Commands,
     config: Option<Res<RenderConfig>>,
     world_assets: Option<ResMut<WorldAssets>>,
-    style: Res<WaterStyle>,
     caps: Res<super::WaterPipelineCaps>,
     pass: Option<Res<super::WaterPassImages>>,
     mut images: ResMut<Assets<Image>>,
@@ -1467,23 +1464,19 @@ pub(super) fn setup_liquid(
     let (Some(_config), Some(mut world_assets), Some(pass)) = (config, world_assets, pass) else {
         return; // no client data → no terrain, so no water either
     };
-    let (style_flag, style_bits) = style_lanes(*style, *caps);
+    let caps_bits = caps.bits() as f32;
     // Light, fog and the water swatches come off the shared global-light buffer, as for terrain.
     let mut assets = LiquidAssets::default();
-    // The stylised look's ripple map: ONE generated 256² texture, shared by every liquid material
-    // and sampled only when `waterStyle` selects that look. Built here rather than lazily on the
-    // first flip because the binding is unconditional — a material cannot hold an empty texture
-    // slot — and because generating it costs a few milliseconds once, beside 150 BLP decodes. Its
-    // slope statistics feed the look rows' roughness table.
+    // The water's ripple map: ONE generated 256² texture, shared by every liquid material.
+    // Generating it costs a few milliseconds once, beside 150 BLP decodes. Its slope statistics
+    // feed the look rows' roughness table.
     let (ripple_map, ripple_stats) = ripple::ripple_map(RIPPLE_SEED);
     let ripples = images.add(ripple_map);
     commands.insert_resource(ripple_stats);
     commands.insert_resource(RippleMap {
         image: ripples.clone(),
     });
-    // The wave simulation's live field — one shared image too, and bound on every liquid material
-    // for the same reason the map above is: the binding cannot be conditional, so the toggle stays
-    // a uniform write rather than a material rebuild.
+    // The wave simulation's live field — one shared image too, bound on every liquid material.
     let wake = pass.wake.clone();
     let forge_sheet = load_forge_sheet(&mut world_assets, &mut images);
     if forge_sheet.is_none() {
@@ -1576,21 +1569,21 @@ pub(super) fn setup_liquid(
                         if path.interior_fog() { 1.0 } else { 0.0 },
                         WATER_SHININESS,
                     ),
-                    // Which of the reference's three liquid renderers `liquid.wgsl` runs; the
-                    // stylised lane and its pipeline variants (both rewritten by
-                    // [`apply_water_style`]); magma rather than slime on the fullbright kinds,
-                    // and on water the authored rapids, which the preview's river terms read.
+                    // Which liquid surface `liquid.wgsl` draws (ADT, WMO exterior, WMO pool);
+                    // y reserved; magma rather than slime on the fullbright kinds, and on water
+                    // the authored rapids, which the preview's river terms read; the pipeline
+                    // variants (rewritten by [`apply_water_caps`]).
                     path: Vec4::new(
                         path.shader_id(),
-                        style_flag,
+                        0.0,
                         if matches!(kind, LiquidKind::Magma | LiquidKind::Rapids) {
                             1.0
                         } else {
                             0.0
                         },
-                        style_bits,
+                        caps_bits,
                     ),
-                    // x = the sheet's mean alpha, the stylised lane's lift; y = frame count;
+                    // x = the sheet's mean alpha, the water's lift; y = frame count;
                     // z = scroll; w = clock enable (0 on a deterministic run: frame 0, scroll 0).
                     // `$WOW_LIQUID_CLOCK` leaves it running on a capture, which is the only way
                     // to *look* at a liquid's motion offline: two shots at different
@@ -1638,27 +1631,14 @@ pub(super) fn setup_liquid(
     commands.insert_resource(assets);
 }
 
-/// The `path.y` and `path.w` lanes for a look: the stylised flag, and the pipeline variant bits on
-/// the stylised lane only (0 on the reference lane, whose pipeline has no variants).
-fn style_lanes(style: WaterStyle, caps: super::WaterPipelineCaps) -> (f32, f32) {
-    let bits = if style.is_stylised() {
-        caps.bits() as f32
-    } else {
-        0.0
-    };
-    (style.shader_flag(), bits)
-}
-
-/// Push the current [`WaterStyle`] and [`super::WaterPipelineCaps`] onto every liquid material's
-/// `path.y` and `path.w`: a uniform write, not a rebuild, change-gated on both resources.
-pub(super) fn apply_water_style(
-    style: Res<WaterStyle>,
+/// Push the current [`super::WaterPipelineCaps`] onto every liquid material's `path.w`: a uniform
+/// write, not a rebuild, change-gated on the resource.
+pub(super) fn apply_water_caps(
     caps: Res<super::WaterPipelineCaps>,
     mut materials: ResMut<Assets<LiquidMaterial>>,
 ) {
-    let (flag, bits) = style_lanes(*style, *caps);
+    let bits = caps.bits() as f32;
     for (_, material) in materials.iter_mut() {
-        material.extension.path.y = flag;
         material.extension.path.w = bits;
     }
 }
@@ -2126,7 +2106,7 @@ mod real_data {
     use benilla_formats::{parse_wmo_root, wmo_group_liquid_mesh};
     use std::collections::HashMap;
 
-    /// The water sheets' loop-mean alpha, the stylised lane's lift (`anim.x`): `lake_a` 0.213,
+    /// The water sheets' loop-mean alpha, the water's lift (`anim.x`): `lake_a` 0.213,
     /// `ocean_h` 0.223 and `fast_a` opaque, after the DC pass.
     #[test]
     fn the_water_sheets_mean_alpha_is_measured_at_load() {

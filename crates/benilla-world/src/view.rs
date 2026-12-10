@@ -77,8 +77,8 @@ pub struct ViewDistance {
 /// `[0x81021c]` = 177 to `[0x80fed8]` = 777 in its validate callback `0x688d40`; shared by the
 /// CVar apply, the options rows and `$WOW_FARCLIP`.
 ///
-/// MONKEY (presets) deviation: the ceiling is [`FARCLIP_MAX`], not 777. Modern fog
-/// (`fog_model::modern_fog_end`) stretches the fog end past 777 with the view distance, so a
+/// MONKEY (presets) deviation: the ceiling is [`FARCLIP_MAX`], not 777. The fog
+/// (`fog_model::scene_fog`) stretches the fog end past 777 with the view distance, so a
 /// longer view is visible rather than fogged; the residency window and the model/particle walls
 /// all follow `farclip`, and the ceiling is what bounds their memory (see [`FARCLIP_MAX`]).
 pub const FARCLIP_RANGE: std::ops::RangeInclusive<f32> = 177.0..=FARCLIP_MAX;

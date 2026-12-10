@@ -465,19 +465,17 @@ impl MaterialExtension for WdlExt {
     }
 }
 
-/// Liquid surfaces, one `liquid.wgsl` arm per reference liquid renderer: ADT MCLQ (the
-/// `ocean0_s.bls` combine), WMO exterior and interior water, and magma and slime.
+/// Liquid surfaces (`liquid.wgsl`): water (ADT MCLQ, WMO exterior and interior pools) and magma and
+/// slime.
 pub type LiquidMaterial = ExtendedMaterial<StandardMaterial, LiquidExt>;
 
 /// The liquid pipeline key: what a material's own lanes say its pipeline must compile, read from the
-/// lanes the shader branches on, so the key and the branch never disagree. Zero on the reference
-/// lane; magma and slime are [`Self::FULLBRIGHT`] on both lanes.
+/// lanes the shader branches on, so the key and the branch never disagree. Magma and slime are
+/// [`Self::FULLBRIGHT`]; every other key is water.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct LiquidKey(u16);
 
 impl LiquidKey {
-    /// `path.y > 0.5`: the stylised lane.
-    pub const STYLISED: u16 = 1 << 0;
     /// `kind.x > 0.5`: magma and slime, whose sheet is the body.
     pub const FULLBRIGHT: u16 = 1 << 1;
     /// `WATER_VIEW`, the debug views: `path.w` bit 0.
@@ -505,21 +503,18 @@ impl LiquidKey {
     pub const CAPS_MASK: u16 = 0x39C;
 
     /// The key of a material with these `kind` and `path` lanes. Magma and slime return
-    /// [`Self::FULLBRIGHT`] before any other lane is read, so both lanes share their pipeline.
+    /// [`Self::FULLBRIGHT`] before any other lane is read.
     pub fn from_lanes(kind: Vec4, path: Vec4) -> Self {
         if kind.x > 0.5 {
             return Self(Self::FULLBRIGHT);
         }
-        if path.y <= 0.5 {
-            return Self(0);
-        }
         let caps = (path.w.max(0.0) as u32 as u16) << Self::CAPS_SHIFT;
-        Self(Self::STYLISED | (caps & Self::CAPS_MASK))
+        Self(caps & Self::CAPS_MASK)
     }
 
-    /// Stylised water, not magma or slime: the only pipelines an Improved Water def reaches.
+    /// Water, not magma or slime: the only pipelines a water def reaches.
     pub fn composite(self) -> bool {
-        self.0 & (Self::STYLISED | Self::FULLBRIGHT) == Self::STYLISED
+        !self.has(Self::FULLBRIGHT)
     }
 
     /// Whether the key carries `bit`.
@@ -533,20 +528,18 @@ impl LiquidKey {
         (((self.0 >> Self::TIER_SHIFT) & 3) as u8).min(2)
     }
 
-    /// The `path.y` and `path.w` lanes a stylised or reference material carries for this key, so
-    /// [`Self::from_lanes`] reads it back. Magma and slime take their key from `kind.x` alone.
-    pub fn path_lanes(self) -> (f32, f32) {
-        let caps = (self.0 & Self::CAPS_MASK) >> Self::CAPS_SHIFT;
-        (f32::from(self.has(Self::STYLISED)), f32::from(caps))
+    /// The `path.w` lane a water material carries for this key, so [`Self::from_lanes`] reads it
+    /// back. Magma and slime take their key from `kind.x` alone.
+    pub fn path_w(self) -> f32 {
+        f32::from((self.0 & Self::CAPS_MASK) >> Self::CAPS_SHIFT)
     }
 
-    /// The keys a player reaches without a debug switch: the reference lane, magma and slime, and
-    /// stylised water at each tier, carrying [`Self::GLOW`] from Medium up when `glow`,
+    /// The keys a player reaches without a debug switch: magma and slime, and water at each tier, carrying [`Self::GLOW`] from Medium up when `glow`,
     /// [`Self::DUAL_SOURCE`] when `dual` and [`Self::PAINTED`] when `painted`. The pipeline warm
     /// pass compiles these; [`Self::VIEW`] is a debug variant, compiled on first use.
     pub fn shipped(glow: bool, dual: bool, painted: bool) -> impl Iterator<Item = LiquidKey> {
-        let stylised = (0..3u16).map(move |tier| {
-            let mut k = Self::STYLISED | tier << Self::TIER_SHIFT;
+        let water = (0..3u16).map(move |tier| {
+            let mut k = tier << Self::TIER_SHIFT;
             if glow && tier >= 1 {
                 k |= Self::GLOW;
             }
@@ -558,13 +551,11 @@ impl LiquidKey {
             }
             LiquidKey(k)
         });
-        [LiquidKey(0), LiquidKey(Self::FULLBRIGHT)]
-            .into_iter()
-            .chain(stylised)
+        std::iter::once(LiquidKey(Self::FULLBRIGHT)).chain(water)
     }
 
-    /// The fragment-stage defs [`LiquidExt::specialize`] pushes for this key: on stylised water,
-    /// the stylised region, the complete depth and the tier, the bed's refraction from Medium up,
+    /// The fragment-stage defs [`LiquidExt::specialize`] pushes for this key: on water, the water
+    /// region, the complete depth and the tier, the bed's refraction from Medium up,
     /// and each variant the key carries.
     pub fn frag_defs(self) -> Vec<&'static str> {
         let mut defs = Vec::new();
@@ -582,7 +573,7 @@ impl LiquidKey {
         if self.has(Self::VIEW) {
             defs.push("WATER_VIEW");
         }
-        // The Improved Water preview (`crate::preview`), on every stylised pipeline while any of
+        // The water preview (`crate::preview`), on every water pipeline while any of
         // its features runs; the features branch on the reflection block's mask row.
         if crate::preview::any() {
             defs.push("WATER_PREVIEW");
@@ -594,7 +585,7 @@ impl LiquidKey {
         defs
     }
 
-    /// Whether the pipeline blends premultiplied (`One, OneMinusSrcAlpha`): stylised water's linear
+    /// Whether the pipeline blends premultiplied (`One, OneMinusSrcAlpha`): water's linear
     /// composite hands the blender `C − β·snapshot` with `1 − β` in alpha, so `dst' = src + β·dst`.
     pub fn premultiplied(self) -> bool {
         self.composite()
@@ -811,14 +802,11 @@ pub struct LiquidExt {
     pub kind: Vec4,
     /// `x` = the renderer (`liquid::surface::LiquidPath`): `0` ADT MCLQ, `1` WMO exterior, `2` WMO
     /// interior.
-    /// `y` = the stylised look (`benilla_world::liquid::WaterStyle`), rewritten on toggle. `z` =
-    /// magma rather than slime, read by the stylised lane only. `w` = the stylised pipeline's
-    /// variant bits (`benilla_world::liquid::WaterPipelineCaps::bits`, [`LiquidKey`]), 0 on the
-    /// reference lane.
+    /// `y` reserved (0). `z` = magma rather than slime. `w` = the water pipeline's variant bits
+    /// (`benilla_world::liquid::WaterPipelineCaps::bits`, [`LiquidKey`]).
     #[uniform(102)]
     pub path: Vec4,
-    /// `x` = the frame sheet's mean alpha (the stylised lane only: the reference combine's
-    /// `0.25·detail.a` lift), `y` = frame count, `z` = scroll flag, `w` = clock enable.
+    /// `x` = the frame sheet's mean alpha, `y` = frame count, `z` = scroll flag, `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
     /// `rgb` multiplies the magma/slime body before fog; `w` is the palette's green ratio floor
@@ -859,8 +847,7 @@ pub const ATTRIBUTE_WOW_SHORE_OFFSET: bevy::mesh::MeshVertexAttribute =
 
 /// The water surface's **smooth normal**, mesh-local: each lattice corner's normal from its
 /// neighbours' heights, blended bilinearly to the vertex — so the reflection direction bends
-/// smoothly across a sloping stream instead of stepping at every triangle edge. Read by the
-/// stylised lane only; `ATTRIBUTE_NORMAL` stays flat for the reference lane's lighting.
+/// smoothly across a sloping stream instead of stepping at every triangle edge.
 ///
 /// Own attribute id and shader location 11, beside [`ATTRIBUTE_WOW_SHORE_OFFSET`].
 pub const ATTRIBUTE_WOW_SURFACE_NORMAL: bevy::mesh::MeshVertexAttribute =
@@ -1205,68 +1192,52 @@ mod tests {
     }
 
     /// The liquid key reads the lanes the shader branches on: magma and slime are fullbright
-    /// whatever their other lanes say, the reference lane is zero, and a stylised material
-    /// carries its `path.w` bits.
+    /// whatever their other lanes say, and water carries its `path.w` bits.
     #[test]
     fn the_liquid_key_follows_the_lanes() {
         use super::LiquidKey;
         use bevy::math::Vec4;
-        let key = |fullbright: f32, stylised: f32, caps: f32| {
+        let key = |fullbright: f32, caps: f32| {
             LiquidKey::from_lanes(
                 Vec4::new(fullbright, 0.0, 0.0, 6.0),
-                Vec4::new(0.0, stylised, 0.0, caps),
+                Vec4::new(0.0, 0.0, 0.0, caps),
             )
         };
-        assert_eq!(
-            key(0.0, 0.0, 0.0),
-            LiquidKey::default(),
-            "the reference lane"
-        );
-        assert_eq!(
-            key(0.0, 0.0, 1.0),
-            LiquidKey::default(),
-            "no variant off the stylised lane"
-        );
         for caps in [0.0, 1.0, 255.0] {
-            for stylised in [0.0, 1.0] {
-                let k = key(1.0, stylised, caps);
-                assert!(k.has(LiquidKey::FULLBRIGHT) && !k.has(LiquidKey::STYLISED));
-                assert!(!k.has(LiquidKey::VIEW) && !k.composite());
-                assert!(
-                    k.frag_defs().is_empty(),
-                    "magma and slime take no Improved Water def, or a def's code drops their draw"
-                );
-            }
+            let k = key(1.0, caps);
+            assert!(k.has(LiquidKey::FULLBRIGHT));
+            assert!(!k.has(LiquidKey::VIEW) && !k.composite());
+            assert!(
+                k.frag_defs().is_empty(),
+                "magma and slime take no water def, or a def's code drops their draw"
+            );
         }
-        let plain = key(0.0, 1.0, 0.0);
+        let plain = key(0.0, 0.0);
+        assert_eq!(plain, LiquidKey::default());
         assert!(plain.composite() && !plain.has(LiquidKey::VIEW));
-        // The preview (`crate::preview`, on unless `WOW_PREVIEW=0`) rides every stylised pipeline.
+        // The preview (`crate::preview`, on unless `WOW_PREVIEW=0`) rides every water pipeline.
         let mut want = vec!["WATER_STYLISED", "WATER_SCENE_DEPTH", "WATER_TIER_LOW"];
         if crate::preview::any() {
             want.push("WATER_PREVIEW");
         }
         assert_eq!(plain.frag_defs(), want);
-        assert!(
-            key(0.0, 0.0, 0.0).frag_defs().is_empty(),
-            "the reference lane takes no def"
-        );
-        let view = key(0.0, 1.0, 1.0);
+        let view = key(0.0, 1.0);
         assert!(view.composite() && view.has(LiquidKey::VIEW));
         assert!(view.frag_defs().contains(&"WATER_VIEW"));
         // The spare bit the screen-space march held (`path.w` bit 3) reads as none.
-        assert_eq!(key(0.0, 1.0, 8.0), plain);
-        // Stylised water blends premultiplied with every variant; nothing else does.
+        assert_eq!(key(0.0, 8.0), plain);
+        // Water blends premultiplied with every variant; magma and slime do not.
         assert!(plain.premultiplied() && view.premultiplied());
         assert!(
-            !key(1.0, 1.0, 0.0).premultiplied() && !key(0.0, 0.0, 0.0).premultiplied(),
-            "magma, slime and the reference lane keep the alpha blend"
+            !key(1.0, 0.0).premultiplied(),
+            "magma and slime keep the alpha blend"
         );
         // A negative lane reads as no bits, and the spare bit as none.
-        assert_eq!(key(0.0, 1.0, -3.0), plain);
-        assert_eq!(key(0.0, 1.0, 16.0), plain);
+        assert_eq!(key(0.0, -3.0), plain);
+        assert_eq!(key(0.0, 16.0), plain);
         // The tier's two bits, each tier its one def; a stale 3 reads as High.
         for (bits, tier) in [(0.0, 0), (2.0, 1), (4.0, 2), (6.0, 2)] {
-            let k = key(0.0, 1.0, bits);
+            let k = key(0.0, bits);
             assert_eq!(k.tier(), tier, "path.w {bits}");
             let defs = k.frag_defs();
             let tiers: Vec<&&str> = defs
@@ -1284,16 +1255,15 @@ mod tests {
                 "the bed refracts from Medium up, path.w {bits}"
             );
             assert!(
-                key(1.0, 1.0, bits).frag_defs().is_empty()
-                    && key(0.0, 0.0, bits).frag_defs().is_empty(),
-                "magma, slime and the reference lane take no tier"
+                key(1.0, bits).frag_defs().is_empty(),
+                "magma and slime take no tier"
             );
         }
     }
 
-    /// The warm set: five keys for every argument set (the reference lane, magma and slime,
-    /// stylised water at each tier), the glow bit from Medium up, the other two wherever asked,
-    /// no debug bit, and each one read back from the lanes [`LiquidKey::path_lanes`] writes.
+    /// The warm set: four keys for every argument set (magma and slime, water at each tier), the
+    /// glow bit from Medium up, the other two wherever asked, no debug bit, and each one read back
+    /// from the lane [`LiquidKey::path_w`] writes.
     #[test]
     fn the_shipped_keys_are_every_lane_at_every_tier() {
         use super::LiquidKey as K;
@@ -1302,10 +1272,9 @@ mod tests {
         for set in 0..8 {
             let (glow, dual, painted) = (set & 1 != 0, set & 2 != 0, set & 4 != 0);
             let keys: Vec<K> = K::shipped(glow, dual, painted).collect();
-            assert_eq!(keys.len(), 5, "{set:03b}");
-            assert_eq!(keys[0], K::default(), "the reference lane first");
-            assert!(keys[1].has(K::FULLBRIGHT) && !keys[1].composite());
-            for (tier, k) in (0u8..).zip(&keys[2..]) {
+            assert_eq!(keys.len(), 4, "{set:03b}");
+            assert!(keys[0].has(K::FULLBRIGHT) && !keys[0].composite());
+            for (tier, k) in (0u8..).zip(&keys[1..]) {
                 assert!(k.composite(), "{k:?}");
                 assert_eq!(k.tier(), tier);
                 assert_eq!(k.has(K::GLOW), glow && tier >= 1, "{k:?}");
@@ -1316,13 +1285,15 @@ mod tests {
             }
             for k in &keys {
                 let kind = Vec4::new(f32::from(k.has(K::FULLBRIGHT)), 0.0, 0.0, 6.0);
-                let (y, w) = k.path_lanes();
-                assert_eq!(K::from_lanes(kind, Vec4::new(0.0, y, 0.0, w)), *k);
+                assert_eq!(
+                    K::from_lanes(kind, Vec4::new(0.0, 0.0, 0.0, k.path_w())),
+                    *k
+                );
             }
             union.extend(keys);
         }
-        // The reference lane, magma and slime, and 4 + 8 + 8 stylised keys (Low has no glow).
-        assert_eq!(union.len(), 22);
+        // Magma and slime, and 4 + 8 + 8 water keys (Low has no glow).
+        assert_eq!(union.len(), 21);
     }
 
     /// The per-stage count reads visibility, binding arrays and write access, and names each
@@ -1483,9 +1454,9 @@ mod tests {
             .collect()
     }
 
-    /// The reference and magma pipelines compile none of the stylised region: a name declared there
-    /// that one of them used would fail its shader and drop every draw it makes. The stylised
-    /// pipelines with every def compile all of it, and no liquid pipeline reads the depth prepass.
+    /// The magma/slime pipeline compiles none of the water region: a name declared there that it
+    /// used would fail its shader and drop every draw it makes. The water pipelines with every def
+    /// compile all of it, and no liquid pipeline reads the depth prepass.
     #[test]
     fn only_the_stylised_pipelines_compile_the_stylised_region() {
         use super::LiquidKey;
@@ -1494,9 +1465,9 @@ mod tests {
         for name in ["stylised_water", "SceneBehind", "sample_probe"] {
             assert!(region.iter().any(|n| n == name), "the region lost `{name}`");
         }
-        let reference = LiquidKey::from_lanes(Vec4::ZERO, Vec4::ZERO);
-        let magma = LiquidKey::from_lanes(Vec4::X, Vec4::new(0.0, 1.0, 1.0, 1.0));
-        for key in [reference, magma] {
+        let magma = LiquidKey::from_lanes(Vec4::X, Vec4::new(0.0, 0.0, 1.0, 1.0));
+        {
+            let key = magma;
             let text = liquid_under(&key.frag_defs());
             let seen = identifiers(&text);
             let leaked: Vec<&String> = region
@@ -1515,7 +1486,7 @@ mod tests {
         // glow store (`WATER_GLOW_STORE`) and the mirrors' distance chain (`WATER_MIRROR_DIST`). The floor march law's tier branches declare module-scope
         // names too (`FLOOR_MARCH_LEVEL`, `FLOOR_MARCH_STEPS`), the same ones in every branch, so
         // this key's tier declares them all.
-        let water = LiquidKey::from_lanes(Vec4::ZERO, Vec4::new(0.0, 1.0, 0.0, 1.0));
+        let water = LiquidKey::from_lanes(Vec4::ZERO, Vec4::new(0.0, 0.0, 0.0, 1.0));
         let mut defs = water.frag_defs();
         for def in [
             "WATER_DUAL_SOURCE",
@@ -1586,29 +1557,19 @@ mod tests {
         let src = include_str!("shaders/liquid.wgsl");
         let law = liquid_function("fn fog_law(");
         let apply = liquid_function("fn apply_fog(");
-        // This fork routes every receiver's fog through `fog_hook.wgsl`, so "one law" is checked
-        // as "both go through the hook" rather than as two copies of the same arithmetic. The
-        // hook's own `fog_linear` is the 1.12 expression, bit-identical.
+        // Every receiver's fog goes through `fog_hook.wgsl`, so "one law" is checked as "both go
+        // through the hook" rather than as two copies of the same arithmetic.
         assert!(
-            law.contains("fog_hook::fog_linear(eye_z, fog_span)"),
-            "fog_law must take the shared linear law, not a copy of it"
+            law.contains("fog_hook::fog_modern_survival("),
+            "fog_law must take the shared survival law, not a copy of it"
         );
         assert!(
             apply.contains("fog_hook::apply_fog("),
             "apply_fog must take the shared fog, not a copy of it"
         );
-        // The same eye Z, colour, span and WMO room gate as `apply_fog`.
-        let eye_z = liquid_function("fn water_eye_z(");
+        // The same colour, span and WMO room gate as `apply_fog`.
         let fog = liquid_function("fn water_fog(");
         for (a, b, what) in [
-            (
-                "let eye_z = -(view.view_from_world * vec4<f32>(world_pos, 1.0)).z;",
-                (
-                    &eye_z,
-                    "return -(view.view_from_world * vec4<f32>(p, 1.0)).z;",
-                ),
-                "the fog's eye Z",
-            ),
             (
                 "if (w.kind.z > 0.5 && room_fog != 0u) {",
                 (&fog, "if (w.kind.z > 0.5 && room_fog != 0u) {"),
@@ -1691,7 +1652,7 @@ mod tests {
         }
         let shares = liquid_function("fn probe_fog_shares(");
         assert!(
-            shares.contains("if (d_geom > 9000.0) {\n        return vec2<f32>(1.0, fog_law(water_eye_z(p), span));"),
+            shares.contains("if (d_geom > 9000.0) {\n        return vec2<f32>(1.0, fog_law(p, view.world_position.xyz, span));"),
             "the probe's sky is not fogged at the surface"
         );
     }

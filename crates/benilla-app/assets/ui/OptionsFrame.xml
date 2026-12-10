@@ -467,18 +467,6 @@
             .. "Sounds keep running while they are silenced, so a long one may have finished by "
             .. "the time you return."
 
-        -- Improved Water. benilla's own row: the tooltip says plainly that unchecked is the
-        -- client's own water, so the row does not read as "on is fixed, off is broken".
-        BENILLA_TOOLTIP_WATER_STYLE =
-            "Off draws water the way the 1.12 client does.\n\n"
-            .. "Improved Water is benilla's own look: a rippling surface with a moving glint, a "
-            .. "sky sheen at glancing angles, reflections of the world around it, and foam along "
-            .. "the shoreline. It keeps each zone's own water colours and follows the time of day "
-            .. "like the reference does.\n\n"
-            .. "Lakes, rivers and the sea reflect as mirrors; falls, rapids and small pools reflect "
-            .. "a snapshot taken from the water itself. The mirrors draw the world a second time "
-            .. "near water and cost some frame rate."
-
         -- 1.12's WINDOWED_MODE text describes a checkbox and exclusive-mode gamma.
         BENILLA_TOOLTIP_DISPLAY_MODE =
             "Windowed (Fullscreen) fills the screen with a borderless window; Windowed runs in "
@@ -545,7 +533,6 @@
                 -- MONKEY (presets): the Graphics Preset and Render Distance rows.
                 graphicsQuality = "Graphics Preset",
                 renderDistance = "Render Distance",
-                pClassic = "Classic",
                 qUltra = "Ultra",
                 -- GFX (first boot): the entry that applies this machine's graded rung; %s is
                 -- that rung's own name.
@@ -566,10 +553,7 @@
                 -- MONKEY (skybox): the zone skybox row.
                 zoneSkyboxes = "Zone Skyboxes",
                 waterQuality = "Water Quality",
-                waterClassic = "Classic",
-                waterEnhanced = "Enhanced",
-                waterHigh = "High",
-                waterUltra = "Ultra",
+                skyStandard = "Standard",
                 lavaGlow = "Lava Glow",
                 qOff = "Off",
                 qLow = "Low",
@@ -625,7 +609,6 @@
                 -- MONKEY (p0 skyDither)
                 skyDither = "Sky Dithering",
                 -- MONKEY (fog)
-                fogModel = "Modern Fog",
                 -- MONKEY (wet)
                 rainSurfaces = "Wet Surfaces in Rain",
                 -- MONKEY (wind)
@@ -649,34 +632,32 @@
                     -- MONKEY (presets)
                     GRAPHICS_QUALITY =
                         "Sets every graphics setting at once: Lighting Quality and everything it sets, "
-                        .. "Render Distance, Sky Quality, Sky Dithering, Modern Fog, Wet Surfaces in Rain, "
+                        .. "Render Distance, Sky Quality, Sky Dithering, Wet Surfaces in Rain, "
                         .. "Terrain Blocks Torchlight, the daylight through city windows, Ambient Occlusion, Lamp Fog, "
                         .. "Zone Skyboxes, Volumetric Light and Moonlight.\n\n"
                         .. "Recommended is the preset this computer's graphics card is graded for. It alone "
                         .. "also sets Multisampling, Shadow Distance and Foliage Distance to suit the card; "
                         .. "a new Multisampling level takes effect the next time you start the game.\n\n"
-                        .. "Classic is the original client: every enhancement off and the original 350 yd "
-                        .. "view distance. Low and Medium add the enhancements that cost almost nothing; High "
-                        .. "is the full modern look; Ultra adds the most expensive qualities and raises the "
-                        .. "view distance to 1497 yd.\n\n"
+                        .. "Every preset draws the same look; a preset only sets how much it costs. Low keeps "
+                        .. "the original 350 yd view distance and the cheapest qualities; Medium adds what costs "
+                        .. "almost nothing; High is the full quality; Ultra adds the most expensive qualities "
+                        .. "and raises the view distance to 1497 yd.\n\n"
                         .. "Picking a preset by name leaves Multisampling, Shadow Distance, Foliage Distance "
                         .. "and Torch Shadow Softness as you set them. Changing any setting the preset sets "
                         .. "shows Custom.",
                     RENDER_DISTANCE =
                         "How far the detailed world is drawn, in yards: the same setting as Terrain "
                         .. "Distance on the Graphics page, with a longer reach. Past 777 yd, the original "
-                        .. "client's limit, the extra distance shows through Modern Fog; with the original "
-                        .. "fog the zone's own fog hides it.\n\n"
+                        .. "client's limit, the fog recedes with it, so the extra distance shows.\n\n"
                         .. "Farther costs more memory, loading and GPU time.",
                     LIGHTING_QUALITY =
                         "Sets character, world, indoor torch and outdoor torch shadows; "
                         .. "moon shadows; volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
                         .. "foliage wind; and night darkness. Low, Medium and High also set shadow "
                         .. "resolution; Medium and High also set resident and moving torch shadow counts.\n\n"
-                        .. "Off restores the original client's look: Classic water, no volumetric fog, lava glow or synthesised fire lights, "
-                        .. "night gain 1.0. All other settings, including "
+                        .. "All other settings, including "
                         .. "Shadow Distance and Torch Shadow Softness, stay as you set them. "
-                        .. "Low, Medium and High use Enhanced water; mirror reflections stay opt-in. "
+                        .. "Low and Medium use Medium water; mirror reflections stay opt-in. "
                         .. "Ultra also raises shadow resolution to 4096 and the torch shadow counts to 16 and 8, "
                         .. "and uses High water and High volumetric fog. "
                         .. "Changing a preset member shows Custom when no preset matches.",
@@ -713,10 +694,9 @@
                         .. "on Volume.",
                     -- MONKEY (sky): what each sky tier adds.
                     SKY_QUALITY =
-                        "Classic is the original client's sky. Enhanced smooths the sky's colour "
-                        .. "gradient, adds a soft glow around the sun and a starry night sky with the "
-                        .. "Milky Way. High also gives the clouds finer detail and sunlit edges. "
-                        .. "Costs very little.",
+                        "The sky always has a smooth colour gradient, a soft glow around the sun and a "
+                        .. "starry night sky with the Milky Way. High also gives the clouds finer detail "
+                        .. "and sunlit edges. Costs very little.",
                     -- MONKEY (skybox): what the zone skybox row changes.
                     ZONE_SKYBOXES =
                         "Draws the painted sky a zone's lighting names, as later expansions do: "
@@ -724,9 +704,9 @@
                         .. "and the starry night over Mount Hyjal, fading in at the zone's edge. "
                         .. "Off keeps the original client's sky everywhere but ghost and dungeon skies. Nearly free.",
                     WATER_QUALITY =
-                        "Classic is the original client's water. Enhanced adds soft shorelines, "
-                        .. "animated foam around shores and objects, moving wave highlights, sky reflection "
-                        .. "and light glints. High also reflects the scenery that is on screen. "
+                        "The water always has soft shorelines, animated foam around shores and objects, "
+                        .. "moving wave highlights, sky reflection and light glints; Low and Medium spend "
+                        .. "less on them. High also reflects the scenery that is on screen. "
                         .. "Ultra renders the world a second time to reflect what is off screen too "
                         .. "- the far bank, the trees above you - and is the only step here that costs "
                         .. "real frame time.",
@@ -912,13 +892,6 @@
                     SKY_DITHER =
                         "Adds a faint noise to the final image so smooth sky and fog gradients do not "
                         .. "break into visible bands. Off is the original client's look. Practically free.",
-                    -- MONKEY (fog)
-                    FOG_MODEL =
-                        "Softer distance fog in the style of the modern client: it thickens gradually "
-                        .. "instead of in a straight ramp, glows toward the sun by day and shifts to the "
-                        .. "sky's colour in the distance, so the land melts into the horizon. Each zone "
-                        .. "keeps its own fog distance; above the original view-distance limit the fog "
-                        .. "recedes with it.\n\nOff is the original client's fog. Practically free.",
                     -- MONKEY (wet)
                     RAIN_SURFACES =
                         "Rain slowly soaks the ground, stone and wood under the open sky: they darken, "
@@ -990,7 +963,6 @@
                 -- MONKEY (presets): the Graphics Preset and Render Distance rows.
                 graphicsQuality = "Набор графики",
                 renderDistance = "Дальность прорисовки",
-                pClassic = "Классика",
                 qUltra = "Ультра",
                 pRecommended = "Рекомендуемое (%s)",
                 -- MONKEY (post): Russian HDR excess + halo quality row.
@@ -1008,10 +980,7 @@
                 -- MONKEY (skybox): the zone skybox row.
                 zoneSkyboxes = "Небосводы зон",
                 waterQuality = "Качество воды",
-                waterClassic = "Классическое",
-                waterEnhanced = "Улучшенное",
-                waterHigh = "Высокое",
-                waterUltra = "Ультра",
+                skyStandard = "Стандартное",
                 lavaGlow = "Свечение лавы",
                 qOff = "Выкл.",
                 qLow = "Низкое",
@@ -1061,8 +1030,6 @@
                 nightDarkness = "Темнота ночи",
                 -- MONKEY (p0 skyDither)
                 skyDither = "Дизеринг неба",
-                -- MONKEY (fog)
-                fogModel = "Современный туман",
                 -- MONKEY (wet)
                 rainSurfaces = "Мокрые поверхности в дождь",
                 -- MONKEY (wind)
@@ -1086,24 +1053,24 @@
                     -- MONKEY (presets)
                     GRAPHICS_QUALITY =
                         "Задаёт все настройки графики сразу: качество освещения и всё, что оно задаёт, "
-                        .. "дальность прорисовки, качество неба, дизеринг неба, современный туман, мокрые "
+                        .. "дальность прорисовки, качество неба, дизеринг неба, мокрые "
                         .. "поверхности в дождь, заслонение огней рельефом, дневной свет в окнах городов, "
                         .. "затенение окружения, свечение фонарей в тумане, небосводы зон, объёмный свет и лунный свет.\n\n"
                         .. "«Рекомендуемое» — набор, подобранный под видеокарту этого компьютера. Только он "
                         .. "задаёт ещё и «Multisampling», дальность теней и дальность травы под эту карту; "
                         .. "новый уровень «Multisampling» вступает в силу при следующем запуске игры.\n\n"
-                        .. "«Классика» — оригинальный клиент: все улучшения выключены, дальность обзора "
-                        .. "прежние 350 ярдов. «Низкое» и «Среднее» добавляют почти бесплатные улучшения; "
-                        .. "«Высокое» — полный современный вид; «Ультра» добавляет самые дорогие улучшения "
-                        .. "и поднимает дальность до 1497 ярдов.\n\n"
+                        .. "Все наборы рисуют один и тот же вид; набор задаёт только его стоимость. «Низкое» "
+                        .. "оставляет прежние 350 ярдов обзора и самые дешёвые варианты; «Среднее» добавляет "
+                        .. "почти бесплатное; «Высокое» — полное качество; «Ультра» добавляет самые дорогие "
+                        .. "варианты и поднимает дальность до 1497 ярдов.\n\n"
                         .. "Выбор набора по имени не меняет «Multisampling», дальность теней, дальность "
                         .. "травы и мягкость теней от огня. Изменение любой настройки набора показывает "
                         .. "«Своё».",
                     RENDER_DISTANCE =
                         "Как далеко рисуется подробный мир, в ярдах: та же настройка, что «Дальность "
                         .. "обзора» на странице «Графика», но с большим пределом. Дальше 777 ярдов, предела "
-                        .. "оригинального клиента, дополнительное расстояние видно с современным туманом; "
-                        .. "с оригинальным туманом его скрывает туман зоны.\n\n"
+                        .. "оригинального клиента, туман отступает вместе с ней, и дополнительное "
+                        .. "расстояние видно.\n\n"
                         .. "Чем дальше, тем больше памяти, загрузки и работы видеокарты.",
                     LIGHTING_QUALITY =
                         "Задаёт тени персонажей, мира и огней внутри и снаружи помещений; "
@@ -1111,10 +1078,8 @@
                         .. "мерцание огня; темноту ночи. «Низкое», «Среднее» и «Высокое» "
                         .. "также задают разрешение теней; «Среднее» и «Высокое» — число карт теней "
                         .. "от огней и число огней с тенями движущихся объектов.\n\n"
-                        .. "«Выкл.» возвращает вид оригинального клиента: классическая вода, без объёмного тумана, свечения лавы и созданных из пламени "
-                        .. "источников света, с коэффициентом яркости ночи 1.0. "
                         .. "Все остальные настройки, включая дальность теней и мягкость теней от огня, "
-                        .. "сохраняют ваши значения. «Низкое», «Среднее» и «Высокое» используют улучшенную воду; "
+                        .. "сохраняют ваши значения. «Низкое» и «Среднее» используют среднее качество воды; "
                         .. "зеркальные отражения включаются отдельно. «Ультра» также поднимает разрешение теней "
                         .. "до 4096 и число теней от огней до 16 и 8, а вода и объёмный туман — «Высокое». "
                         .. "Изменение настройки набора показывает «Своё», "
@@ -1151,8 +1116,7 @@
                         .. "делает, пока «Объёмный туман» не стоит на «Объёме».",
                     -- MONKEY (sky): what each sky tier adds.
                     SKY_QUALITY =
-                        "«Классическое» — небо оригинального клиента. «Улучшенное» сглаживает "
-                        .. "цветовой переход неба, добавляет мягкое сияние вокруг солнца и звёздное "
+                        "У неба всегда плавный цветовой переход, мягкое сияние вокруг солнца и звёздное "
                         .. "ночное небо с Млечным Путём. «Высокое» также добавляет облакам мелкие "
                         .. "детали и освещённые солнцем края. Почти не влияет на производительность.",
                     -- MONKEY (skybox): what the zone skybox row changes.
@@ -1162,9 +1126,9 @@
                         .. "и звёздную ночь над горой Хиджал, с плавным появлением на границе зоны. "
                         .. "«Выкл.» оставляет небо оригинального клиента везде, кроме неба призрака и подземелий. Почти бесплатно.",
                     WATER_QUALITY =
-                        "«Классическое» — вода оригинального клиента. «Улучшенное» добавляет плавные переходы у берегов, "
-                        .. "анимированную пену у берегов и вокруг объектов, подвижные блики на волнах, отражение неба "
-                        .. "и блики от источников света. «Высокое» также отражает то, что видно на экране. "
+                        "У воды всегда плавные переходы у берегов, анимированная пена у берегов и вокруг "
+                        .. "объектов, подвижные блики на волнах, отражение неба и блики от источников света; "
+                        .. "«Низкое» и «Среднее» тратят на них меньше. «Высокое» также отражает то, что видно на экране. "
                         .. "«Ультра» рисует мир второй раз, чтобы отразить и то, что за кадром — дальний берег, "
                         .. "деревья над вами — и это единственная ступень здесь, которая действительно стоит кадров.",
                     LAVA_GLOW =
@@ -1356,13 +1320,6 @@
                         "Добавляет едва заметный шум в итоговое изображение, чтобы плавные переходы цвета "
                         .. "неба и тумана не распадались на полосы. Выключено — вид оригинального клиента. "
                         .. "Почти ничего не стоит.",
-                    -- MONKEY (fog)
-                    FOG_MODEL =
-                        "Более мягкий туман в духе современного клиента: он сгущается постепенно, а не "
-                        .. "по прямой, днём светлеет в сторону солнца, а вдали принимает цвет неба, "
-                        .. "так что земля растворяется в горизонте. Дальность тумана в каждой зоне "
-                        .. "прежняя; за пределом дальности обзора оригинала туман отступает вместе с ней."
-                        .. "\n\nВыключено — туман оригинального клиента. Почти ничего не стоит.",
                     -- MONKEY (wet)
                     RAIN_SURFACES =
                         "Дождь постепенно намачивает землю, камень и дерево под открытым небом: они темнеют, "
@@ -1468,8 +1425,6 @@
                 "RowRenderScale",
                 -- GFX (field of view): the lens, appended so the rows above keep their indices.
                 "RowFieldOfView",
-                -- The water look: benilla's own row, appended for the same reason.
-                "RowWaterStyle",
             },
             -- MONKEY (advanced graphics): the dynamic light + shadow system's own page. Order is
             -- the preset first (it writes the rest), then the SUN lanes, then the ROOM lane and
@@ -1499,8 +1454,6 @@
                 "RowNightDarkness",
                 -- MONKEY (p0 skyDither)
                 "RowSkyDither",
-                -- MONKEY (fog)
-                "RowFogModel",
                 -- MONKEY (wet)
                 "RowRainSurfaces",
                 -- MONKEY (wind): appended for conflict-free lane merges.
@@ -1781,7 +1734,6 @@
         -- which rung that is. A rebuild because the grade is pushed after this file loads.
         function OptionsGraphicsPresetRow_Rebuild(row)
             local names = {
-                Classic = BENILLA_ADVGFX.pClassic,
                 Low = BENILLA_ADVGFX.qLow,
                 Medium = BENILLA_ADVGFX.qMedium,
                 High = BENILLA_ADVGFX.qHigh,
@@ -3556,21 +3508,6 @@
                                                 OptionsSliderRow_Setup(self, 40, 70, 1, "raw")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowWaterStyle" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFieldOfView" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFieldOfView" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- Improved Water: benilla's own row, with no 1.12
-                                                -- counterpart. Unchecked (the CVar's "0") is the
-                                                -- reference water and the default. Not deferred:
-                                                -- the look is one uniform lane on the shared
-                                                -- materials, so it lands on the click.
-                                                OptionsRow_OnLoad(self, "waterStyle", "Improved Water",
-                                                    "BENILLA_TOOLTIP_WATER_STYLE")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                     </Frames>
                                     <!-- Re-apply the bounds on show, as OptionsFrame_Load does, so
                                          an addon's write lands. -->
@@ -3632,7 +3569,6 @@
                                                 self.rebuild = OptionsGraphicsPresetRow_Rebuild
                                                 OptionsDropdownRow_Setup(self, {
                                                     { text = BENILLA_ADVGFX.pRecommended, value = "Recommended" },
-                                                    { text = BENILLA_ADVGFX.pClassic, value = "Classic" },
                                                     { text = BENILLA_ADVGFX.qLow, value = "Low" },
                                                     { text = BENILLA_ADVGFX.qMedium, value = "Medium" },
                                                     { text = BENILLA_ADVGFX.qHigh, value = "High" },
@@ -3683,7 +3619,6 @@
                                                     BENILLA_ADVGFX.lightingQuality,
                                                     "BENILLA_TOOLTIP_LIGHTING_QUALITY")
                                                 OptionsDropdownRow_Setup(self, {
-                                                    { text = BENILLA_ADVGFX.qOff, value = "Off" },
                                                     { text = BENILLA_ADVGFX.qLow, value = "Low" },
                                                     { text = BENILLA_ADVGFX.qMedium, value = "Medium" },
                                                     { text = BENILLA_ADVGFX.qHigh, value = "High" },
@@ -3702,10 +3637,10 @@
                                                     BENILLA_ADVGFX.waterQuality,
                                                     "BENILLA_TOOLTIP_WATER_QUALITY")
                                                 OptionsDropdownRow_Setup(self, {
-                                                    { text = BENILLA_ADVGFX.waterClassic, value = "0" },
-                                                    { text = BENILLA_ADVGFX.waterEnhanced, value = "1" },
-                                                    { text = BENILLA_ADVGFX.waterHigh, value = "2" },
-                                                    { text = BENILLA_ADVGFX.waterUltra, value = "3" },
+                                                    { text = BENILLA_ADVGFX.qLow, value = "0" },
+                                                    { text = BENILLA_ADVGFX.qMedium, value = "1" },
+                                                    { text = BENILLA_ADVGFX.qHigh, value = "2" },
+                                                    { text = BENILLA_ADVGFX.qUltra, value = "3" },
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>
@@ -3740,7 +3675,7 @@
                                                 OptionsSliderRow_Setup(self, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- MONKEY (sky): the sky tier, Classic / Enhanced / High. -->
+                                        <!-- MONKEY (sky): the sky tier, Standard / High. -->
                                         <Frame name="$parentRowSkyQuality" inherits="OptionsDropdownRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowVolumetricFogShadow" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
@@ -3750,9 +3685,8 @@
                                                 OptionsRow_OnLoad(self, "skyQuality", BENILLA_ADVGFX.skyQuality,
                                                     "BENILLA_TOOLTIP_SKY_QUALITY")
                                                 OptionsDropdownRow_Setup(self, {
-                                                    { text = BENILLA_ADVGFX.waterClassic, value = "0" },
-                                                    { text = BENILLA_ADVGFX.waterEnhanced, value = "1" },
-                                                    { text = BENILLA_ADVGFX.waterHigh, value = "2" },
+                                                    { text = BENILLA_ADVGFX.skyStandard, value = "0" },
+                                                    { text = BENILLA_ADVGFX.qHigh, value = "1" },
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>
@@ -4271,23 +4205,11 @@
                                                     "BENILLA_TOOLTIP_SKY_DITHER")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- MONKEY (fog): the distance-fog model. -->
-                                        <Frame name="$parentRowFogModel" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSkyDither" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSkyDither" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "fogModel",
-                                                    BENILLA_ADVGFX.fogModel,
-                                                    "BENILLA_TOOLTIP_FOG_MODEL")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <!-- MONKEY (wet): wet surfaces + rain ripples. -->
                                         <Frame name="$parentRowRainSurfaces" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFogModel" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFogModel" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSkyDither" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSkyDither" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "rainSurfaces",

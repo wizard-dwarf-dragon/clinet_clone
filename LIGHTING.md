@@ -30,29 +30,29 @@ behind each constant.
 | Volumetric light | GFX (volumetric light): shadow-mapped sun and moon shafts. The directional light the shadow rig holds (sun by day, moon at night) is ray-marched along each view ray at HALF resolution: 16 (Medium) or 32 (High) samples, quadratic spacing from 0.35 yd (dense near the eye), a per-pixel interleaved-gradient-noise offset, cascade lookups with the covered-sample mean past the cascades, air thinning with height above the eye (10 yd e-fold, so shafts live under canopies and between buildings rather than in the open sky), a Henyey-Greenstein g = 0.6 phase with a quarter isotropic. A depth-aware 4x4 half-res blur removes the jitter and a depth-aware 2x2 upsample composites it with the fog pass's soft screen curve. Extinction = the volumetric fog density law (dawn mist, weather) x the zone's fog end (350 yd reference, x0.7-2.5); colour = sun diffuse (or the moon tint x moonlight intensity, faint) leaned 35 % toward the zone fog hue. No shafts in WMO interiors. While it is on, the volumetric fog pass retires its own midpoint shafts and keeps only its haze and lamp halos. Three passes after the fog node (`benilla-app/src/volumetric_light.rs` + `.wgsl`); no temporal history. Dev capture levers `WOW_VOLLIGHT_DENSITY/_HEIGHT/_GAIN/_DEBUG` (1 = the in-scatter alone) | Advanced Graphics → Volumetric Light (Off/Medium/High) + Volumetric Light Strength 0..2, cvars `volumetricLight`, `volumetricLightStrength`, env `WOW_VOLLIGHT=0\|1\|2`; Graphics preset Medium = 1, High/Ultra = 2 |
 | Sky dithering | a faint screen-space dither in the FFXGlow combine so smooth sky and fog gradients do not band (MONKEY p0; was env-only) | Advanced Graphics → Sky Dithering, cvar `skyDither` 0/1 (default 0, Graphics preset High = 1), env `WOW_DITHER=1` still forces it on; bridge in `benilla-app/src/monkey_gfx.rs` |
 | HDR emission and bloom | lit WMO windows, additive models/particles and magma can exceed display white; a soft-capped fullscreen halo is added before the faithful FFX clamp | Advanced Graphics → Bloom (Off/Low/High), cvar `bloom`; Off is the unchanged reference image, suggested High preset value 2 |
-| Sky quality | Enhanced: the five Light.dbc sky stops through a smooth monotone curve in linear light (no bands at the rings), a soft sun glow tinted by sun and fog colour (fades at night and under cloud), a procedural star field with twinkle and a faint Milky Way over the stock `Stars.m2`. High adds domain-warped cloud detail and sun-lit clouds (self-shadow, silver lining; technique from WarcraftXL, see `THIRD-PARTY.md`). Classic is the reference sky unchanged | Advanced Graphics → Sky Quality, cvar `skyQuality` 0 Classic / 1 Enhanced / 2 High, env `WOW_SKY_QUALITY` |
-| Modern fog | MONKEY (fog): radial distance fog with a gradual exponential curve, a daylight sun lobe, and an end colour shared by the world, WDL hull, sky horizon and volumetric haze. Each zone keeps its authored fog end up to the reference view-distance limit; optional `LightFogBand.dbc` rows provide height, sun and end-fog controls. Interior WMO fog stays classic | Advanced Graphics → Modern Fog, cvar `fogModel` 0 Classic (default) / 1 Modern (High = 1), env `WOW_FOGMODEL=0\|1`; `fog_hook.wgsl`, `lighting/fog_model.rs`, `light/fog_band.rs` |
+| Sky quality | The five Light.dbc sky stops through a smooth monotone curve in linear light (no bands at the rings), a soft sun glow tinted by sun and fog colour (fades at night and under cloud), a procedural star field with twinkle and a faint Milky Way over the stock `Stars.m2`, at every tier. High adds domain-warped cloud detail and sun-lit clouds (self-shadow, silver lining; technique from WarcraftXL, see `THIRD-PARTY.md`) | Advanced Graphics → Sky Quality, cvar `skyQuality` 0 Standard / 1 High, env `WOW_SKY_QUALITY` |
+| Distance fog | MONKEY (fog): radial distance fog with a gradual exponential curve, a daylight sun lobe, and an end colour shared by the world, WDL hull, sky horizon and volumetric haze. Each zone keeps its authored fog end up to the reference view-distance limit; optional `LightFogBand.dbc` rows provide height, sun and end-fog controls. WMO interiors take the same curve with their own fog colour and span. The only fog law; no setting | `fog_hook.wgsl`, `lighting/fog_model.rs`, `light/fog_band.rs` |
 | Rain on surfaces | MONKEY (wet): rain gradually darkens and saturates exposed terrain and models, adds puddles and a sky/sun sheen, and produces rings on exterior Enhanced water. Wetness rises over roughly 90 seconds and dries over roughly four minutes; MONKEY (rainshelter): a camera-centred rain-occlusion map (128² cells of 0.75 yd, filled by vertical collision rays) keeps ground, walls and water under roofs, porches and bridges dry, with a ~1.5 yd drip margin and a soft edge; tree canopies without colliders do not shelter | Advanced Graphics → Wet Surfaces in Rain, cvar `rainSurfaces` 0/1 (default and High 1), env `WOW_RAIN_SURFACES`, `WOW_WETNESS`, `WOW_WET_T`; `weather/wetness.rs`, `weather/shelter.rs`, `wet_hook.wgsl` |
 | Foliage wind | one weather-fed gust/veer field drives grass and classified tree/bush foliage; grass also parts around the player and nearby units | Advanced Graphics → Foliage Wind, cvar `foliageWind` 0 Off / 1 Grass / 2 Grass + Trees (High = 2), plus the slider Foliage Wind Strength, cvar `foliageWindStrength` 0.25..3 (default 1, not on the preset ladder; a gain on the sway, not the parting; a storm adds up to +60 %). Tuning at 1 (fix-wind): grass tips about ±0.2-0.3 yd on a 2.5 s wave with 1.1 s cross flutter, gust bands 55 yd wide rolling downwind; tree crowns about ±0.3 yd (lever-arm weight grows with height to 1.3x at 8.5 yd) on a 4 s sway, 5.5 s side wave, 0.8 s leaf flutter; bent tips dip slightly. capture override `WOW_FOLIAGE_WIND` (dev build + `WOW_CAPTURE` only); field and benders in `benilla-world/src/wind/`. The wave phase is the CPU-integrated travel (speed integrated over time, wrapped seamlessly), and the waves' spatial term uses the fixed profile heading; the veer turns only the bend. Tree exile copies sway through material marker bit 14 (`FOLIAGE_WIND_MARKER`). Capture offset `WOW_CAPTURE_WIND_T` (s). Known: shadow casters (world-shadow proxies, `torch_depth.wgsl`) do not apply the sway, so leaves sample a static shadow; a future world-camera DepthPrepass must call the same offsets |
 | Ambient occlusion | soft contact shadows under props, in wall-floor corners and around feet; depth-only SSAO at half resolution (depth-reconstructed normals, 6/12 spiral taps, 4x4 depth-aware blur, bilateral upsample) multiplied into the opaque scene after the opaque pass and before the water copy, so water, particles and UI are untouched; fades out 45-90 yd (Low) / 60-120 yd (High), spares sky and bright pixels; on alpha-tested foliage (a dense window of two-sided depth spikes) the blur widens its depth tolerance and the AO drops 40 %, which removes the leaf grain while planes, silhouettes and contact creases keep full AO (`benilla-app/src/ssao.rs`, `benilla-app/src/shaders/ssao.wgsl`) | Advanced Graphics → Ambient Occlusion (Off/Low/High; default Off, High preset 2), cvar `ambientOcclusion`, env `WOW_AO=0\|1\|2`, `WOW_AO_DEBUG=1..5` diagnostic views (factor, protection, distance, raw occlusion, foliage mask), `WOW_AO_GAIN`/`_RADIUS`/`_BIAS`/`_STRENGTH` tuning |
 | Lamp fog | MONKEY (lampfog): the fog fullscreen pass selects the nearest resolved exterior and interior point-table sources and analytically integrates their softened inverse-square light over the camera-to-scene-depth ray. A near-field haze floor makes lamps visible inside the ordinary volumetric haze's 10 yd clear zone; it is zero by day, stronger in rain/fog, and deliberately unshadowed. The table colour already includes intensity, flame flicker and `fireLightGain`. Halo output uses destination headroom and stays below 1.0, so a later bloom pass cannot blow it out | Advanced Graphics → Lamp Fog, cvar `lampFog` 0 Off (default, unchanged) / 1 Low (16 lamps) / 2 High (32 lamps; Graphics preset High = 2), env `WOW_LAMPFOG=0\|1\|2`; `benilla-app/src/volumetric_fog.rs` |
 | City window daylight | MONKEY (fix-daylight/integration): a district WMO's oversized window batch (e.g. the Cathedral of Light's stained-glass walls) is split into window-sized daylight apertures, so the nave takes daylight pane by pane. Applies to WMOs loaded after a change | Advanced Graphics → City Window Daylight, cvar `daylightWindowSplit` 0/1 (default 1, the merged behaviour); `benilla-world/src/lighting/daylight.rs` (`set_window_split`), bridge `benilla-app/src/dynamic_interior.rs` |
-| Zone skyboxes | the painted sky a zone's `LightParams` names (clear-weather slot, storm slot lerped by the storm blend) for the living, fading in by the Light sphere falloff with the modern client's crossfade (ghost > WMO > zone); extended `LightSkybox.dbc` flags `0x1` day cycle, `0x2` keep sun/moon/stars/clouds, `0x4` fog-colour horizon cone, `0x8` forces the screen-space sun shafts through a low or just-set sun (the sky's weight lifts their daylight fade; `post/sun_shafts.rs`), `0x10` fades the Modern fog's sun-colour lobe out by the sky's weight (`lighting/fog_model.rs`), plus a celestial second model; every skybox now plays its bones, texture transforms, colour and alpha tracks (`benilla-world/src/skybox.rs`, `skybox_anim.rs`, `benilla-formats/src/light/skybox.rs`) | Advanced Graphics → Zone Skyboxes, cvar `zoneSkyboxes` (0 Off default, 1 On; High = 1), env `WOW_ZONE_SKYBOXES=0\|1` |
+| Zone skyboxes | the painted sky a zone's `LightParams` names (clear-weather slot, storm slot lerped by the storm blend) for the living, fading in by the Light sphere falloff with the modern client's crossfade (ghost > WMO > zone); extended `LightSkybox.dbc` flags `0x1` day cycle, `0x2` keep sun/moon/stars/clouds, `0x4` fog-colour horizon cone, `0x8` forces the screen-space sun shafts through a low or just-set sun (the sky's weight lifts their daylight fade; `post/sun_shafts.rs`), `0x10` fades the fog's sun-colour lobe out by the sky's weight (`lighting/fog_model.rs`), plus a celestial second model; every skybox now plays its bones, texture transforms, colour and alpha tracks (`benilla-world/src/skybox.rs`, `skybox_anim.rs`, `benilla-formats/src/light/skybox.rs`) | Advanced Graphics → Zone Skyboxes, cvar `zoneSkyboxes` (0 Off default, 1 On; High = 1), env `WOW_ZONE_SKYBOXES=0\|1` |
 | Night and interior level | global dimming of the night sky term and of interior ambient | `nightGain`, `interiorGain`, `interiorBakeFloor` |
 
 `zoneSkyboxes = 0` disables only the added living-player zone slot. WMO and ghost skyboxes are
-the reference 1.12 slots, so their fidelity fixes remain active in Classic: authored colour and
+the reference 1.12 slots, so their fidelity fixes stay active with it off: authored colour and
 alpha tracks affect the layer, non-white M2 colours reach the mesh, deterministic captures pose at
 their pinned time, and the batch-order base reserves the lower celestial band and final fog cone.
 
 Asset-free local builder and bilingual install guide: [`Optional/sky-and-grading/`](Optional/sky-and-grading/README.md).
 
-Players reach all of it from **Options -> Advanced Graphics** (a Graphics Preset over everything, a Render Distance slider, a Lighting Quality preset Off / Low / Medium / High / Ultra plus the individual rows; Classic / Off is the original client look). The dev build has a panel for all of it: **Ctrl+Shift+D → Lighting & shadows**, with Dim / Default /
+Players reach all of it from **Options -> Advanced Graphics** (a Graphics Preset over everything, a Render Distance slider, a Lighting Quality preset Low / Medium / High / Ultra plus the individual rows; every rung draws the same look and only scales its cost). The dev build has a panel for all of it: **Ctrl+Shift+D → Lighting & shadows**, with Dim / Default /
 Bright presets.
 
 ## Graphics Preset
 
-MONKEY (presets). The top row of Advanced Graphics, cvar `graphicsQuality`: Classic / Low / Medium /
+MONKEY (presets). The top row of Advanced Graphics, cvar `graphicsQuality`: Low / Medium /
 High / Ultra, or Custom when the rows match none of them. The table is `GRAPHICS_PRESETS` in
 `benilla-app/src/cvars.rs` (one line per governed row); choosing a rung writes each row through
 the ordinary cvar path, and the label is re-derived every frame, so editing any governed row
@@ -61,22 +61,20 @@ every row the lighting ladder owns (`LIGHTING_PRESETS`: both sun lanes, shadow r
 room and torch lanes, moon shadows, `waterQuality`, `volumetricFog`, `bloom`, `sunShafts`,
 `colorGrading`, `foliageWind`, the fire/spell/lava gains, `nightGain`, `interiorGain`) follows it.
 
-| row | Classic | Low | Medium | High | Ultra |
-|---|---|---|---|---|---|
-| `lightingQuality` | Off | Low | Medium | High | Ultra |
-| `farclip` (Render Distance, yd) | 350 | 350 | 477 | 777 | 1497 |
-| `skyQuality` | 0 | 1 | 1 | 2 | 2 |
-| `skyDither` | 0 | 1 | 1 | 1 | 1 |
-| `fogModel` | 0 | 1 | 1 | 1 | 1 |
-| `rainSurfaces` | 0 | 1 | 1 | 1 | 1 |
-| `torchTerrainShadows` | 0 | 0 | 0 | 1 | 1 |
-| `daylightWindowSplit` | 0 | 1 | 1 | 1 | 1 |
-| `ambientOcclusion` | 0 | 0 | 1 | 2 | 2 |
-| `zoneSkyboxes` | 0 | 0 | 1 | 1 | 1 |
-| `lampFog` | 0 | 0 | 1 | 2 | 2 |
+| row | Low | Medium | High | Ultra |
+|---|---|---|---|---|
+| `lightingQuality` | Low | Medium | High | Ultra |
+| `farclip` (Render Distance, yd) | 350 | 477 | 777 | 1497 |
+| `skyQuality` | 0 | 0 | 1 | 1 |
+| `skyDither` | 1 | 1 | 1 | 1 |
+| `rainSurfaces` | 1 | 1 | 1 | 1 |
+| `torchTerrainShadows` | 0 | 0 | 1 | 1 |
+| `ambientOcclusion` | 0 | 1 | 2 | 3 |
+| `zoneSkyboxes` | 0 | 1 | 1 | 1 |
+| `lampFog` | 0 | 1 | 2 | 2 |
 
 (The table in `cvars.rs` is the authority; it also carries `sharpening`, `volumetricLight`,
-`moonLight`, `anisotropic` and `autoExposure`, and `ambientOcclusion` reaches 3 on Ultra.)
+`moonLight`, `anisotropic` and `autoExposure`.)
 
 What the lighting rungs set, beyond Off (everything off, gains 1.0) and High (the registered
 defaults): Low = character shadows only, no torch or moon shadows, bloom Low;
@@ -95,8 +93,7 @@ GFX (first boot). `benilla-app/src/hardware.rs` grades the GPU into a rung from 
 reference's `hwDetect` (`DetectHardware`, `0x641260`) matched vendor/device ids against a table
 shipped in 2004. The grammar reads the family and model number (`RTX 4070`, `RX 7900 XTX`,
 `Arc A770`, Apple `M2 Pro`, the integrated families), takes one rung off a mobile part, falls
-back to the device type for a name it does not know (discrete = High, integrated = Low, software
-= Classic), and caps the answer at Medium on a CPU of four threads or fewer. The top grade is the
+back to the device type for a name it does not know (discrete = High, integrated, CPU and software = Low), and caps the answer at Medium on a CPU of four threads or fewer. The top grade is the
 owner's own configuration, row for row (`cvars::tests::the_top_grade_is_the_owners_configuration`).
 
 The grade is published as the descriptive cvar `graphicsRecommended` (never saved) and used twice:
@@ -109,11 +106,11 @@ The grade is published as the descriptive cvar `graphicsRecommended` (never save
 - **Graphics Preset → Recommended (rung)** applies the same thing on request. It is a verb, not
   a state: the label re-derives to the rung's own name on the next frame.
 
-| machine row (`MACHINE_ROWS`) | Classic | Low | Medium | High | Ultra |
-|---|---|---|---|---|---|
-| `gxMultisample` | 1 | 1 | 2 | 4 | 8 |
-| `shadowDistance` (yd) | 80 | 80 | 80 | 120 | 200 |
-| `foliageDistance` (yd) | 70 | 70 | 100 | 150 | 300 |
+| machine row (`MACHINE_ROWS`) | Low | Medium | High | Ultra |
+|---|---|---|---|---|
+| `gxMultisample` | 1 | 2 | 4 | 8 |
+| `shadowDistance` (yd) | 80 | 80 | 120 | 200 |
+| `foliageDistance` (yd) | 70 | 100 | 150 | 300 |
 
 The machine rows are in no rung: picking Ultra by name does not move them, and moving them does
 not show Custom. Only the hardware grade writes them. `gxMultisample` is latched, so Recommended
@@ -151,8 +148,8 @@ keeps the stock 177–777 slider). Its clamp (`view::FARCLIP_RANGE`) now reaches
 1497 yd, the 1.12 grid of 60 carried on. Terrain residency (`terrain_stream/window.rs`), the
 model/WMO and particle walls (`view::within_farclip`) and the art-cache sweep radius (now 7 tiles,
 `art_scope.rs`) all follow it; at 1497 the residency window is at most 7×7 ADT tiles against
-777's 5×5, which is the memory bound. Past 777 only Modern fog (`fog_model::modern_fog_end`)
-stretches the fog end with it; under Classic fog the zone's fog end still hides the extra reach.
+777's 5×5, which is the memory bound. Past 777 the fog end stretches with it
+(`fog_model::scene_fog`).
 
 The optional enhanced water (Water Quality, refraction, caustics, High reflections, lava glow)
 is its own module, documented in `WATER.md`.

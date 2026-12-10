@@ -2,8 +2,7 @@
 # waterline at y 464-475 on the right (x 1300-1600), where the water meets the fogged bank (the
 # far box holds it, its rows read each column's own waterline). Flake:
 # lake-bed plants at x1237-1599 y483-608 land in three or more states, and a patch at x750-768
-# y233-278 in two, in the shot and its Reference twin alike; the Reference twin also flakes across
-# x755-1596 y248-572.
+# y233-278 in two.
 scene = "water-felwood-jademir"
 [box]
 water = [0, 650, 1600, 900]
@@ -21,6 +20,3 @@ box = "water"
 [[row]]
 metric = "horizon_step"
 box = "far"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

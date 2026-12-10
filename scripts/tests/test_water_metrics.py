@@ -877,9 +877,6 @@ sky = "sky"
 metric = "frame_std"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "band_step"
 box = "water"
 [[row]]
@@ -892,7 +889,6 @@ max = 1.0
             img = flat([100, 100, 100])
             img[:110] = 200
             Image.fromarray(img.astype(np.uint8)).save(d / "wg-test.png")
-            Image.fromarray((img * 0.5).astype(np.uint8)).save(d / "wg-test-ref.png")
             log = []
             for i in range(3):
                 p = d / f"wg-test-{i:03d}.png"
@@ -906,7 +902,6 @@ max = 1.0
             res = json.loads(out.read_text())["wg-test"]
             self.assertAlmostEqual(res["horizon_ratio"]["value"], 0.5)
             self.assertEqual(res["frame_std"]["value"], 0.0)
-            self.assertAlmostEqual(res["lum_vs_ref"]["value"], 2.0, delta=0.02)
             self.assertIsNone(res["band_step"]["value"])
             self.assertIn("wg-test@albedo.png", res["band_step"]["missing"])
             self.assertEqual(res["sky_sd"]["pass"], True)

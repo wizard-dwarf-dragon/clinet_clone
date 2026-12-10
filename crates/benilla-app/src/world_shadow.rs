@@ -100,7 +100,7 @@ const RESIDENCY_CHECK_SECS: f32 = 0.25;
 
 /// MONKEY (followups): the static caster rebuilds on 16 yd of camera drift, so a standing camera
 /// never picks up trees and doodads that stream in later. Flag it whenever the retained scene's
-/// residency changes, while world shadows are on (Classic has them off, so it is inert); the lane
+/// residency changes, while world shadows are on (inert with them off); the lane
 /// then asks whether any of the change was within reach ([`WorldLane::residency_dirty`]).
 fn refresh_streamed_shadows(
     video: Res<VideoConfig>,

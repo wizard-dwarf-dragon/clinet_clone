@@ -6,6 +6,7 @@
 // bytes, and every scene read clamps to 1.0 because the float target does not saturate.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
+#import benilla::fog_hook
 
 @group(0) @binding(0) var in_tex: texture_2d<f32>;
 @group(0) @binding(1) var in_samp: sampler;
@@ -572,9 +573,11 @@ fn wu_post_ray(uv: vec2<f32>, u: UnderLanes) -> vec3<f32> {
     return normalize(u.cam_fwd.xyz + s.x * u.cam_right.xyz - s.y * u.cam_up.xyz);
 }
 
-/// The GL linear fog's surviving share at eye Z `ez` between `start` and `end` (1.12's law).
-fn wu_fog_share(ez: f32, start: f32, end: f32) -> f32 {
-    return clamp((end - ez) / max(end - start, 0.001), 0.0, 1.0);
+/// The scene fog's surviving share at radial distance `d` (yd) between `start` and `end`: the
+/// shared law (`fog_hook.wgsl`). No height row: it is zero without `LightFogBand.dbc`, and this
+/// lane goes with FFXGlow (LEFTOVERS rows 12 and 20).
+fn wu_fog_share(d: f32, start: f32, end: f32) -> f32 {
+    return fog_hook::fog_modern_survival(vec2<f32>(start, end), d, 0.0, vec4<f32>(0.0));
 }
 
 /// A colour `c_g` the world fogged at share `f` toward `fog_g` (gamma), the fog taken back off.
@@ -993,8 +996,8 @@ fn wu_post(
     let starts_dry = wl && p0.y > line;
     // What the pixel shows is the nearer of the two; the world fogged it at its eye Z.
     let t_vis = min(t_d, t_c);
-    let ez = min(t_vis, WU_FAR) * cosf;
-    let f_wet = wu_fog_share(ez, u.fog_span.x, u.fog_span.y);
+    let d_vis = min(t_vis, WU_FAR);
+    let f_wet = wu_fog_share(d_vis, u.fog_span.x, u.fog_span.y);
     var c_g = sg;
     if (starts_dry) {
         if (t_vis >= WU_FAR && rd.y > 0.0) {
@@ -1008,7 +1011,7 @@ fn wu_post(
             let y = dot(clear, WU_LUMA);
             let hue = mix(u.fog_dry.rgb / max(dot(u.fog_dry.rgb, WU_LUMA), 1e-3), vec3<f32>(1.0), 0.5);
             let est = mix(clear, min(y * hue, vec3<f32>(1.0)), lost);
-            c_g = mix(u.fog_dry.rgb, est, wu_fog_share(ez, u.fog_span.z, u.fog_span.w));
+            c_g = mix(u.fog_dry.rgb, est, wu_fog_share(d_vis, u.fog_span.z, u.fog_span.w));
         }
     } else {
         // The water segment: from the eye to what the pixel shows, or to the surface's underside on

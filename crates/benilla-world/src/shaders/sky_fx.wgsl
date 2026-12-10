@@ -1,5 +1,5 @@
-// MONKEY (sky): the Enhanced/High sky library (`skyQuality` ≥ 1), imported by `sky.wgsl` and
-// `cloud.wgsl`. Classic never calls into it. Colour math is in linear light; the callers convert
+// MONKEY (sky): the sky library, imported by `sky.wgsl` and `cloud.wgsl` (the cloud detail at
+// `skyQuality` 1 only). Colour math is in linear light; the callers convert
 // the gamma stops in and the result back out.
 //
 // The cloud detail (`cloud_billow`, `cloud_detail`):

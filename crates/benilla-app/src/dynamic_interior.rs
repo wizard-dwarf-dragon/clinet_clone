@@ -60,10 +60,9 @@ fn bridge(
     // MONKEY (moon shadows): the night lane's shadow darkness, on the same bridge and for the same
     // reasons as the two gains above it — one live `f32`, one benilla-world resource, one guard.
     mut moon: ResMut<MoonShadowStrength>,
-    // The water look and how much it spends, both live: the Improved Water plugin reads them
-    // every frame and rebuilds nothing until one moves.
+    // How much the water spends, live: the water plugin reads it every frame and rebuilds
+    // nothing until it moves.
     mut water: ResMut<benilla_world::liquid::WaterQuality>,
-    mut water_style: ResMut<benilla_world::liquid::WaterStyle>,
     mut lava: ResMut<LavaLightGain>,
     // MONKEY (post): bloom also arms the HDR source hooks through the shared light blob.
     mut emissive: ResMut<EmissiveTier>,
@@ -123,15 +122,6 @@ fn bridge(
     if *water != tier {
         *water = tier;
     }
-    // `$WOW_WATER_STYLE` is a session override and wins over the saved CVar for the whole run --
-    // the lever captures and the world viewer use, and a bridge that re-asserted the row every
-    // frame would quietly defeat it.
-    if std::env::var_os("WOW_WATER_STYLE").is_none() {
-        let style = benilla_world::liquid::WaterStyle::from_cvar(f32::from(video.water_style));
-        if *water_style != style {
-            *water_style = style;
-        }
-    }
     if lava.0 != video.lava_light_gain {
         lava.0 = video.lava_light_gain;
     }
@@ -177,9 +167,8 @@ mod tests {
             .init_resource::<MoonShadowStrength>()
             .init_resource::<LavaLightGain>()
             .init_resource::<EmissiveTier>()
-            // The two water knobs the bridge drives; the liquid plugin owns them in a real app.
+            // The water knob the bridge drives; the liquid plugin owns it in a real app.
             .init_resource::<benilla_world::liquid::WaterQuality>()
-            .init_resource::<benilla_world::liquid::WaterStyle>()
             .add_plugins(DynamicInteriorPlugin);
         use benilla_world::liquid::WaterQuality;
         // Before the first bridge run the tier is the liquid plugin's own default, not the

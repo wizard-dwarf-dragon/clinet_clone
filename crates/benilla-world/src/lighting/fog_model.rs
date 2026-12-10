@@ -1,15 +1,13 @@
-//! MONKEY (fog): the Modern fog model's CPU half — fills the FOG rows of [`MonkeyFrame`] every
-//! frame. The law itself lives in `benilla-assets/src/shaders/fog_hook.wgsl`.
+//! MONKEY (fog): the distance fog's CPU half — the scene fog pair ([`scene_fog`]) and the FOG
+//! rows of [`MonkeyFrame`] every frame. The law itself lives in
+//! `benilla-assets/src/shaders/fog_hook.wgsl`. (LEFTOVERS row 18: replaced by the physical
+//! atmosphere in step W1.)
 //!
-//! Setting: cvar `fogModel` (0 Classic = the 1.12 linear fog, byte-identical; 1 Modern), bridged by
-//! `benilla-app/src/monkey_gfx.rs` into [`FogModelSetting`]; `WOW_FOGMODEL=0|1` overrides it for a
-//! session (captures).
-//!
-//! Modern, per frame:
-//! - **Distances** stay the zone's: the shader's exponential curve is fitted to the 1.12 start/end
-//!   pair it already receives. Only past the reference's farclip ceiling does the end grow with the
-//!   view distance ([`modern_fog_end`], called from `resolve.rs`), so a larger `farclip` shows more.
-//! - **Colours** without `LightFogBand.dbc` rows are derived from the 1.12 bands
+//! Per frame:
+//! - **Distances** stay the zone's: the shader's exponential curve is fitted to the start/end pair.
+//!   Only past the reference's farclip ceiling does the end grow with the view distance
+//!   ([`scene_fog`], called from `resolve.rs`), so a larger `farclip` shows more.
+//! - **Colours** without `LightFogBand.dbc` rows are derived from the Light.dbc bands
 //!   ([`derived_band`]): the sun-fog lobe leans the fog toward the sun colour (IntBand 9) around the
 //!   sun and fades out at night; the far fog shifts toward the sky's lowest ring (1.8°) so the
 //!   fogged world, the WDL hull and the sky dome's horizon meet in one colour. Height fog is off.
@@ -18,74 +16,32 @@
 //!
 //! Packed rows (see `monkey_frame.rs`): `fog_a` height density / height (Bevy Y) / falloff / curve
 //! blend; `fog_b` sun rgb / strength × day; `fog_c` end rgb / end distance; `fog_d` the scene fog end
-//! (> 0 = Modern; the shader applies the model only to spans ending there, so an interior WMO fog
-//! stays classic) / sun-fog cosine / the sun direction, octahedral-encoded.
+//! (the shader colours only spans ending there, so an interior WMO fog keeps its own colour) /
+//! sun-fog cosine / the sun direction, octahedral-encoded.
 
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_formats::{FogBand, FogBandCatalog};
 
-use super::{FogModel, LightSampler, MonkeyFrame, WowLighting};
+use super::{LightSampler, MonkeyFrame, WowLighting};
 use crate::terrain_stream::SPAWN_XY;
 use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
 use benilla_assets::coords::bevy_to_wow;
 
-/// The live fog-model choice (cvar `fogModel`). Default Classic; `WOW_FOGMODEL` overrides.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FogModelSetting(pub FogModel);
-
-impl Default for FogModelSetting {
-    fn default() -> Self {
-        FogModelSetting(env_override().unwrap_or(FogModel::Classic))
-    }
-}
-
-/// `WOW_FOGMODEL=0|1`, read once.
-fn env_override() -> Option<FogModel> {
-    static ENV: std::sync::OnceLock<Option<FogModel>> = std::sync::OnceLock::new();
-    *ENV.get_or_init(|| {
-        std::env::var("WOW_FOGMODEL")
-            .ok()
-            .and_then(|v| match v.trim() {
-                "0" => Some(FogModel::Classic),
-                "1" => Some(FogModel::Modern),
-                _ => None,
-            })
-    })
-}
-
-impl FogModelSetting {
-    /// Apply a cvar write; the env override, when set, wins for the session.
-    pub fn set_from_cvar(&mut self, v: f32) {
-        let want = env_override().unwrap_or(if v >= 0.5 {
-            FogModel::Modern
-        } else {
-            FogModel::Classic
-        });
-        if self.0 != want {
-            self.0 = want;
-        }
-    }
-
-    pub fn modern(&self) -> bool {
-        self.0 == FogModel::Modern
-    }
-}
-
 /// `LightFogBand.dbc`, loaded once; empty without the file.
 #[derive(Resource, Default)]
 pub struct FogBandTable(pub FogBandCatalog);
 
-/// The reference client's farclip ceiling (`FARCLIP_RANGE` end). Up to it Modern keeps the 1.12
-/// fog pair exactly; beyond it the fog end scales with the view distance.
+/// The reference client's farclip ceiling (`FARCLIP_RANGE` end). Up to it the zone's fog end is
+/// kept; beyond it the fog end scales with the view distance.
 pub const FOG_REF_FARCLIP: f32 = 777.0;
 
-/// The Modern scene fog pair: the zone's end, stretched by `farclip / 777` once the view distance
-/// passes the reference ceiling, and never past `farclip` (the wall). Classic is
-/// `(frac·min(end, farclip), min(end, farclip))`; at `farclip ≤ 777` the two are identical.
-pub fn modern_fog_end(fog_end_raw: f32, fog_start_frac: f32, farclip: f32) -> (f32, f32) {
+/// The scene fog pair: the zone's end, stretched by `farclip / 777` once the view distance passes
+/// the reference ceiling, and never past `farclip` (the wall); `start = frac × end` unclamped. The
+/// storm's negative fraction (Elwynn −0.5) puts fog at the eye: the constant storm veil.
+pub fn scene_fog(fog_end_raw: f32, fog_start_frac: f32, farclip: f32) -> (f32, f32) {
     let stretch = (farclip / FOG_REF_FARCLIP).max(1.0);
     let end = (fog_end_raw * stretch).min(farclip);
     (fog_start_frac * end, end)
@@ -107,7 +63,7 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-/// The Modern fields from 1.12 data alone: no height fog, the exponential curve, a sun-fog lobe in
+/// The fog fields from Light.dbc data alone: no height fog, the exponential curve, a sun-fog lobe in
 /// the sun's colour and an end colour leaning to the sky's lowest ring, ending at the scene fog end.
 pub fn derived_band(l: &WowLighting) -> FogBand {
     FogBand {
@@ -143,25 +99,9 @@ pub fn oct_encode(v: Vec3) -> [f32; 2] {
     }
 }
 
-/// Write the FOG rows of `frame` for `band` under the resolved light. Classic zeroes them.
-pub fn fill_frame(frame: &mut MonkeyFrame, model: FogModel, l: &WowLighting, band: &FogBand) {
-    if model == FogModel::Classic {
-        frame.fog_model = FogModel::Classic;
-        frame.fog_scene_end = 0.0;
-        frame.height_fog_density = 0.0;
-        frame.height_fog_height = 0.0;
-        frame.height_fog_falloff = 0.0;
-        frame.fog_curve_blend = 0.0;
-        frame.sun_fog_rgb = [0.0; 3];
-        frame.sun_fog_strength = 0.0;
-        frame.sun_fog_angle = 0.0;
-        frame.sun_fog_dir = [0.0; 2];
-        frame.end_fog_rgb = [0.0; 3];
-        frame.end_fog_distance = 0.0;
-        return;
-    }
+/// Write the FOG rows of `frame` for `band` under the resolved light.
+pub fn fill_frame(frame: &mut MonkeyFrame, l: &WowLighting, band: &FogBand) {
     let sun = l.celestial_dir;
-    frame.fog_model = FogModel::Modern;
     frame.fog_scene_end = l.fog_end;
     frame.height_fog_density = band.height_density.max(0.0);
     // WoW Z is Bevy Y.
@@ -188,15 +128,14 @@ pub(super) fn load_fog_bands(mut commands: Commands, world_assets: Option<ResMut
     let mut chain = world_assets.chain.lock_recover();
     let cat = FogBandCatalog::load(&mut chain);
     if !cat.is_empty() {
-        info!("LightFogBand.dbc loaded: Modern fog uses its authored fields");
+        info!("LightFogBand.dbc loaded: the fog uses its authored fields");
     }
     commands.insert_resource(FogBandTable(cat));
 }
 
-/// Per frame: the Modern fog fields into [`MonkeyFrame`] (after the light resolve).
+/// Per frame: the fog fields into [`MonkeyFrame`] (after the light resolve).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_fog_model(
-    setting: Res<FogModelSetting>,
     lighting: Res<WowLighting>,
     table: Option<Res<FogBandTable>>,
     sampler: Option<Res<LightSampler>>,
@@ -211,8 +150,8 @@ pub(super) fn update_fog_model(
     mut frame: ResMut<MonkeyFrame>,
 ) {
     let derived = derived_band(&lighting);
-    let band = match (&table, &sampler, setting.modern()) {
-        (Some(t), Some(s), true) if !t.0.is_empty() => {
+    let band = match (&table, &sampler) {
+        (Some(t), Some(s)) if !t.0.is_empty() => {
             let pos = match cam.single() {
                 Ok(t) => bevy_to_wow(t.translation()),
                 Err(_) => [SPAWN_XY.0, SPAWN_XY.1, 83.5],
@@ -236,7 +175,7 @@ pub(super) fn update_fog_model(
         _ => derived,
     };
     let mut next = *frame;
-    fill_frame(&mut next, setting.0, &lighting, &band);
+    fill_frame(&mut next, &lighting, &band);
     // MONKEY (leftovers): a `0x10` skybox fades the sun-fog lobe out by its weight.
     let no_sun = sky.map_or(0.0, |s| s.flag_weight(benilla_formats::SKYBOX_NO_SUN_FOG));
     next.sun_fog_strength *= 1.0 - no_sun.clamp(0.0, 1.0);
@@ -250,49 +189,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modern_end_matches_classic_up_to_the_reference_farclip() {
+    fn the_fog_end_is_the_zones_up_to_the_reference_farclip() {
         for far in [177.0, 350.0, 500.0, 777.0] {
             for end in [120.0, 444.0, 900.0] {
-                let classic_end: f32 = f32::min(end, far);
-                let (s, e) = modern_fog_end(end, 0.25, far);
-                assert_eq!(e, classic_end);
-                assert_eq!(s, 0.25 * classic_end);
+                let (s, e) = scene_fog(end, 0.25, far);
+                assert_eq!(e, f32::min(end, far));
+                assert_eq!(s, 0.25 * e);
             }
         }
     }
 
     #[test]
-    fn modern_end_grows_past_the_reference_farclip() {
-        let (_, e) = modern_fog_end(444.0, 0.25, 1554.0);
+    fn the_fog_end_grows_past_the_reference_farclip() {
+        let (_, e) = scene_fog(444.0, 0.25, 1554.0);
         assert!((e - 888.0).abs() < 1e-3);
         // Never past the wall.
-        let (_, e) = modern_fog_end(900.0, 0.25, 1000.0);
+        let (_, e) = scene_fog(900.0, 0.25, 1000.0);
         assert_eq!(e, 1000.0);
     }
 
     #[test]
-    fn classic_leaves_the_fog_rows_zero() {
-        let mut f = MonkeyFrame::default();
-        let l = WowLighting::default();
-        fill_frame(&mut f, FogModel::Classic, &l, &derived_band(&l));
-        assert_eq!(f, MonkeyFrame::default());
-        assert!(f.pack(0.0, 0.0)[..4].iter().flatten().all(|v| *v == 0.0));
-    }
-
-    #[test]
-    fn modern_marks_the_scene_end_and_fades_the_sun_at_night() {
+    fn the_rows_mark_the_scene_end_and_fade_the_sun_at_night() {
         let mut l = WowLighting {
             fog_end: 444.0,
             celestial_dir: Vec3::new(0.0, 0.8, 0.6),
             ..Default::default()
         };
         let mut f = MonkeyFrame::default();
-        fill_frame(&mut f, FogModel::Modern, &l, &derived_band(&l));
+        fill_frame(&mut f, &l, &derived_band(&l));
         assert_eq!(f.fog_scene_end, 444.0);
         assert_eq!(f.end_fog_distance, 444.0);
         assert!((f.sun_fog_strength - DERIVED_SUN_FOG_STRENGTH).abs() < 1e-6);
         l.celestial_dir = Vec3::new(0.0, -0.5, 0.86);
-        fill_frame(&mut f, FogModel::Modern, &l, &derived_band(&l));
+        fill_frame(&mut f, &l, &derived_band(&l));
         assert_eq!(f.sun_fog_strength, 0.0);
     }
 

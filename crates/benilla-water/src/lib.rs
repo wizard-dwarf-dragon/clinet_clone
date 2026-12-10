@@ -1,4 +1,4 @@
-//! **Improved Water**, benilla's own water look, as a plugin on the engine's liquid seam
+//! **The water's passes**, as a plugin on the engine's liquid seam
 //! (`benilla_world::liquid::hooks`): the whole-map classification of which water the planar
 //! mirrors serve and where the fixed cube probes stand (`liquid_planar`, cached by `water_map`),
 //! the two planar mirrors (`reflect`), the probes (`probe`), the depth pyramid and scene colour
@@ -7,10 +7,8 @@
 //! can show the sky floor at all (`floor_share`), the wave simulation (`ripple_sim`), the surface's
 //! clock (`clock`), the body's optics and light (`body`), the lighting sun's terrain shadow
 //! around the camera (`mcsh`) and the look's knobs (`look`). The surface shading is
-//! `liquid.wgsl`'s stylised lane, in the engine.
-//!
-//! Every pass is inert on the reference lane (`WaterStyle::Reference`); the plugin only makes
-//! the Improved Water option draw what it names.
+//! `liquid.wgsl`, in the engine. Every client and the world viewer add it: there is no other
+//! water.
 
 use std::path::PathBuf;
 
@@ -44,7 +42,7 @@ pub use liquid_planar::PlanarMap;
 // The engine items the moved passes name by their old paths.
 use benilla_world::liquid::{
     RippleAniso, WaterChunkInfo, WaterIndex, WaterMapRef, WaterPassImages, WaterPassSet,
-    WaterPipelineCaps, WaterQuality, WaterStyle, UNMIRRORED_RENDER_LAYER,
+    WaterPipelineCaps, WaterQuality, UNMIRRORED_RENDER_LAYER,
 };
 use benilla_world::{dev_state, lighting, sky, sun, view, world_unit};
 
@@ -57,7 +55,6 @@ pub struct ImprovedWaterPlugin {
 
 impl Plugin for ImprovedWaterPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(benilla_world::liquid::ImprovedWaterPresent);
         water_map::set_state_dir(self.cache_dir.clone());
         benilla_assets::set_water_classifier(benilla_assets::WaterClassifier {
             map: water_map::water_map,

@@ -1,26 +1,12 @@
-// Liquid shader, one arm per reference liquid renderer:
-//   ADT MCLQ river/ocean (`0x6851b0`/`0x685010`): `ocean0_s.bls`, the depth swatch on stage 0 and
-//     the animated sheet on stage 1; the only arm with a depth ramp.
-//   WMO MLIQ water (`0x6b62e0` category 0), split on `MOGP.flags & 0x48`: exterior `0x6b6630`
-//     binds `MapObjExtWater0.bls`, interior `0x6b6420` is fixed-function and unlit.
-//   Magma/slime (`0x6b68f0` WMO, `0x68dca0` ADT): the sheet is the opaque body.
+// Liquid shader: water (ADT MCLQ, WMO exterior water and WMO interior pools, `w.path.x` 0/1/2),
+// drawn by `stylised_water` under the `WATER_STYLISED` def every water pipeline carries, and
+// magma/slime (`w.kind.x`), whose sheet is the opaque body. The water's colour stops come from the
+// zone's `Light.dbc` water bands (IntBand 16/17 river/lake, 14/15 ocean) and their `LightParams`
+// alphas, indexed by the authored depth. (LEFTOVERS row 20: this whole file moves onto the modern
+// light law, linear output and absorption in step W3.)
 //
-// The ADT combine, `Shaders\Pixel\ocean0_s.bls` (0.25 is the program's own `PARAM`):
-//   rgb   = primary·colorTex.rgb + detail.rgb + (secondary + 0.25)·detail.a
-//   alpha = colorTex.a
-// colorTex is the depth swatch off the zone's `Light.dbc` water bands (IntBand 16/17 river/lake,
-// 14/15 ocean), rebuilt every frame (`0x680b90`, refill `0x58acd0`); detail is the `lake_a` or
-// `ocean_h` frame, near-black RGB and the ripple in alpha, which its authored mips fade with
-// distance, so the sampler's mips and anisotropy matter; primary is the lit default white vertex
-// (`glColorMaterial`); secondary is the sun sheen.
-// The ADT water alpha is the swatch's own: the `0xc7fbc0` LUT texture binds only behind
-// `[0xc800ec]` (`0x685244`-`0x685257`), which never holds one (its one store, `0x68c7f8`, is 0).
-// Deviation: this is the `specular`/`pixelShaders` = 1 leg the reference install runs; both CVars
-// (`0x6886a0`/`0x688712`) default to 0, where water has no program, no specular, a plain ADD
-// combine and no blend. An active ARB program bypasses the texture environment.
-//
-// Culling is off for every kind: all four reference liquid passes disable GL_CULL_FACE. Water
-// blends with depth write off; magma and slime are opaque and write depth. Output is raw gamma.
+// Culling is off for every kind. Water blends with depth write off; magma and slime are opaque and
+// write depth.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -41,9 +27,8 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var frames: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var frames_samp: sampler;
-// The STYLISED look's ripple map (see `stylised_water` at the bottom of this file, and
+// The water's ripple map (see `stylised_water` at the bottom of this file, and
 // `benilla_world::liquid::ripple`): R/G = a tiling slope field, B = the height it came from.
-// Bound always, sampled only under `w.path.y`.
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var ripples: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var ripples_samp: sampler;
 // The stylised look's PLANAR REFLECTION: the world as a camera mirrored through the water plane
@@ -382,8 +367,7 @@ struct WaterReflect {
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     // The wave simulation's window: xy = its lower corner in world XZ yards, z = one over its side
-    // length, w = strength — 0 on the reference lane, where the client's own painted splash decals
-    // are the wake instead of this.
+    // length, w = strength.
     sim: vec4<f32>,
     // The white moon, the same pair as `sun`: xyz = the to-moon direction, w = how much of it gets
     // through. Water reflects moonlight as readily as sunlight and the first pass had it reflecting
@@ -402,7 +386,7 @@ struct WaterReflect {
     // The cubemap probe (`benilla_water`'s `probe::probe_lanes`): xyz spare, the capture points
     // are per-slot in `probes`; w = draw the probe tier's reflection alone.
     probe_at: vec4<f32>,
-    // x = strength (0 until every face has been captured, and on the reference lane); y/z spare;
+    // x = strength (0 until every face has been captured); y/z spare;
     // w = the probe debug view.
     probe_cfg: vec4<f32>,
     // `probe_box_min`: x = the slot every fragment is pinned to (-1: none), y = the angle a mip-0
@@ -491,8 +475,6 @@ struct LiquidVsOut {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) depth: f32,
-    // The sun sheen, per vertex and interpolated, as the reference's fixed-function stage does.
-    @location(4) secondary_vtx: vec3<f32>,
     // A WMO interior pool's `MOMT.diffColor`, as its reference vertex carries; white elsewhere.
     @location(5) vcolor: vec4<f32>,
     // Distance from this vertex to the waterline in yards (UV1.y), for the shore foam.
@@ -510,21 +492,6 @@ struct LiquidVsOut {
     @location(11) flow: vec2<f32>,
     // The surface height the vertex rose by, yards ([`pv_surface_height`]); 0 where it is off.
     @location(12) height: f32,
-}
-
-// Sun sheen (`secondary`): the Blinn highlight `light_spec.rgb · (N·H)^shininess`.
-fn sun_sheen(world_normal: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let n = normalize(world_normal);
-    let to_light = -normalize(wow_light.light_sun.xyz);
-    // Local viewer, per vertex: the reference sets `GL_LIGHT_MODEL_LOCAL_VIEWER = 1` at `0x59cf89`.
-    let to_view = normalize(view.world_position.xyz - world_pos);
-    let half_v = normalize(to_light + to_view);
-    let ndoth = max(dot(n, half_v), 0.0);
-    // No `N·L > 0` specular gate: the sun stays between +20° and +37° (`DayNight::SetDirection`),
-    // so N·L on the flat up normal is always > 0. Shininess is water's own (6.0, `[0x8102e8]`) and
-    // material specular is white (`SetRenderState(3, 0xffffffff)`). The reference's specular light
-    // colour (`CGLight+0x48` to `glLightfv(GL_SPECULAR)`) is not pinned; row 9 stands in for it.
-    return wow_light.light_spec.rgb * pow(ndoth, max(w.kind.w, 1.0));
 }
 
 // The authored sheet's clock (flip, scroll) and the magma grade's; the stylised water runs on
@@ -562,22 +529,19 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
     if (fog_color.w <= 0.5) {
         return rgb;
     }
-    let eye_z = -(view.view_from_world * vec4<f32>(world_pos, 1.0)).z;
-    // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl); classic is bit-identical.
-    return fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, eye_z, world_pos, view.world_position,
+    // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
+    return fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, world_pos, view.world_position,
         true, wow_light.monkey);
 }
 
-// ── The stylised look (`waterStyle` = 1) ────────────────────────────────────────────────────────
+// ── The water ──────────────────────────────────────────────────────────────────────────────────
 //
-// **Not the reference, and it does not pretend to be.** Everything above this line reproduces what
-// 1.12 draws; this is an alternative the player picks in Options → Graphics → Water Style, ported
-// from the `water-test` sandbox's "Basic" preset. It replaces the *treatment* of the surface, not
+// Ported from the `water-test` sandbox's "Basic" preset. It replaces the *treatment* of the surface, not
 // the world's own water data: the zone's `Light.dbc` swatch still supplies both colours, the same
 // depth `V` still drives colour and opacity, the same lighting, the same fog — every input the
 // world already decides is kept, and only what is done with them changes.
 //
-// What it does that `ocean0_s.bls` does not:
+// What it does that the 1.12 client's `ocean0_s.bls` did not:
 //
 //   * **An animated surface normal.** Three layers of the generated slope map at unrelated scales
 //     and drift directions. Three rather than two matters: two scrolling copies of one texture beat
@@ -906,10 +870,9 @@ const WAKE_BODY_DEPTH: f32 = 0.22;
 /// The stylised lava look, in three numbers: how dark the crust goes, how hot the molten goes, and
 /// how large the plates are in yards.
 ///
-/// **Lava is the one liquid with no reflection to give it structure**, and on the faithful lane it
-/// needs none — the reference draws magma as its animated sheet, fogged, and that sheet is the whole
-/// surface. Ported unchanged onto the stylised lane it is the only liquid there that reads as a
-/// scrolling texture rather than as a material, because every other kind got a normal, a Fresnel mix
+/// **Lava is the one liquid with no reflection to give it structure.** The 1.12 client draws magma
+/// as its animated sheet, fogged, and that sheet is the whole surface; left at that it is the only
+/// liquid that reads as a scrolling texture rather than as a material, because every other kind got a normal, a Fresnel mix
 /// and a reflection and magma got nothing.
 ///
 /// What it wants instead of a reflection is **temperature**. Real lava is a dark basalt skin broken
@@ -1564,9 +1527,11 @@ fn wu_post_ray(uv: vec2<f32>, u: UnderLanes) -> vec3<f32> {
     return normalize(u.cam_fwd.xyz + s.x * u.cam_right.xyz - s.y * u.cam_up.xyz);
 }
 
-/// The GL linear fog's surviving share at eye Z `ez` between `start` and `end` (1.12's law).
-fn wu_fog_share(ez: f32, start: f32, end: f32) -> f32 {
-    return clamp((end - ez) / max(end - start, 0.001), 0.0, 1.0);
+/// The scene fog's surviving share at radial distance `d` (yd) between `start` and `end`: the
+/// shared law (`fog_hook.wgsl`). No height row: it is zero without `LightFogBand.dbc`, and this
+/// lane goes with FFXGlow (LEFTOVERS rows 12 and 20).
+fn wu_fog_share(d: f32, start: f32, end: f32) -> f32 {
+    return fog_hook::fog_modern_survival(vec2<f32>(start, end), d, 0.0, vec4<f32>(0.0));
 }
 
 /// A colour `c_g` the world fogged at share `f` toward `fog_g` (gamma), the fog taken back off.
@@ -1985,8 +1950,8 @@ fn wu_post(
     let starts_dry = wl && p0.y > line;
     // What the pixel shows is the nearer of the two; the world fogged it at its eye Z.
     let t_vis = min(t_d, t_c);
-    let ez = min(t_vis, WU_FAR) * cosf;
-    let f_wet = wu_fog_share(ez, u.fog_span.x, u.fog_span.y);
+    let d_vis = min(t_vis, WU_FAR);
+    let f_wet = wu_fog_share(d_vis, u.fog_span.x, u.fog_span.y);
     var c_g = sg;
     if (starts_dry) {
         if (t_vis >= WU_FAR && rd.y > 0.0) {
@@ -2000,7 +1965,7 @@ fn wu_post(
             let y = dot(clear, WU_LUMA);
             let hue = mix(u.fog_dry.rgb / max(dot(u.fog_dry.rgb, WU_LUMA), 1e-3), vec3<f32>(1.0), 0.5);
             let est = mix(clear, min(y * hue, vec3<f32>(1.0)), lost);
-            c_g = mix(u.fog_dry.rgb, est, wu_fog_share(ez, u.fog_span.z, u.fog_span.w));
+            c_g = mix(u.fog_dry.rgb, est, wu_fog_share(d_vis, u.fog_span.z, u.fog_span.w));
         }
     } else {
         // The water segment: from the eye to what the pixel shows, or to the surface's underside on
@@ -2075,7 +2040,7 @@ fn wu_post(
 // ── The stylised region ────────────────────────────────────────────────────────────────────────
 //
 // Everything from here to `stylised_water`'s end compiles only into the stylised water pipelines
-// (`LiquidKey::composite`, the `WATER_STYLISED` def): the reference and magma pipelines never see it,
+// (`LiquidKey::composite`, the `WATER_STYLISED` def): the magma pipeline never sees it,
 // so nothing in it can drop their draws by naming a symbol their defs leave out.
 
 #ifdef WATER_SCENE_DEPTH
@@ -4551,18 +4516,11 @@ fn floor_occ_plane(uv_look: vec2<f32>) -> FloorOcc {
 // eye Z. The in-scatter, the glints and foam are fogged at the surface's, and so is the reflected
 // sky: the dome is drawn unfogged, and its light crosses the fog from the surface to the eye.
 
-/// The eye Z of the point `p`, yards: the planar depth 1.12's fog coordinate is.
-fn water_eye_z(p: vec3<f32>) -> f32 {
-    return -(view.view_from_world * vec4<f32>(p, 1.0)).z;
-}
-
-/// [`apply_fog`]'s GL_LINEAR law: the share of a colour that stays at eye Z `eye_z` under the
-/// fog's start and end `fog_span`.
-fn fog_law(eye_z: f32, fog_span: vec2<f32>) -> f32 {
-    // MONKEY (p0 fog hook): the shared linear law, so the stylised terms and `apply_fog` cannot
-    // drift apart on it. They are still not the same fog under the **Modern** model
-    // (`fogModel 1`), which `apply_fog` applies and these terms do not — see docs/WATER_PORT.md.
-    return fog_hook::fog_linear(eye_z, fog_span);
+/// [`apply_fog`]'s survival: the share of a colour at `p` that stays, seen from `eye`, under the
+/// fog span `fog_span`. The shared law (fog_hook.wgsl), so these terms and `apply_fog` cannot
+/// drift apart.
+fn fog_law(p: vec3<f32>, eye: vec3<f32>, fog_span: vec2<f32>) -> f32 {
+    return fog_hook::fog_modern_survival(fog_span, length(p - eye), p.y, wow_light.monkey.fog_a);
 }
 
 /// The fog on a surface point: `g` its colour (gamma), `f` the share of the surface that stays.
@@ -4575,11 +4533,7 @@ struct WaterFog {
 /// under the room gate; `f` 1 with the fog off.
 ///
 /// MONKEY (p0 fog hook): through `fog_sample`, the same call `apply_fog` makes, so the water's
-/// own terms fog **by the model the rest of the scene is using** — colour and survival both.
-/// They took the 1.12 linear law before, which is the same thing at `fogModel 0` and a visibly
-/// different haze at `fogModel 1` (which every graphics preset above the lowest turns on): the
-/// water and its reflections sat in one fog while the world behind them sat in another. grom,
-/// 2026-11-09: *"if that means updating his fog to ours then so be it"*.
+/// own terms fog by the law the rest of the scene uses — colour and survival both.
 fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
     var colour = wow_light.fog_color;
     var span = wow_light.fog_params.xy;
@@ -4590,8 +4544,8 @@ fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
     if (colour.w <= 0.5) {
         return WaterFog(colour.rgb, 1.0);
     }
-    let f = fog_hook::fog_sample(colour.rgb, span, water_eye_z(world_pos), world_pos,
-        view.world_position.xyz, true, wow_light.monkey);
+    let f = fog_hook::fog_sample(colour.rgb, span, world_pos, view.world_position.xyz, true,
+        wow_light.monkey);
     return WaterFog(f.rgb, f.w);
 }
 
@@ -4645,13 +4599,13 @@ fn probe_fog_shares(dir: vec3<f32>, d_geom: f32, capture: vec3<f32>, p: vec3<f32
     }
     let span = wow_light.fog_params.xy;
     if (d_geom > 9000.0) {
-        return vec2<f32>(1.0, fog_law(water_eye_z(p), span));
+        return vec2<f32>(1.0, fog_law(p, view.world_position.xyz, span));
     }
     let hit = capture + dir * d_geom;
     let image = vec3<f32>(hit.x, 2.0 * p.y - hit.y, hit.z);
     return vec2<f32>(
-        fog_law(d_geom * max(abs(dir.x), max(abs(dir.y), abs(dir.z))), span),
-        fog_law(water_eye_z(image), span),
+        fog_law(hit, capture, span),
+        fog_law(image, view.world_position.xyz, span),
     );
 }
 
@@ -4713,7 +4667,8 @@ fn floor_tone(
     let fog = wow_light.fog_color;
     if (fog.w > 0.5 && occ.rho_c < 0.999 && water_reflect.look.body.refr.w > 0.5) {
         let d = FLOOR_CONTACT_REACH * sqrt(max(occ.rho_c, 0.0) / (1.0 - occ.rho_c));
-        let f_image = fog_law(water_eye_z(world_pos - to_view * d), wow_light.fog_params.xy);
+        let f_image = fog_law(world_pos - to_view * d, view.world_position.xyz,
+            wow_light.fog_params.xy);
         lit = mix(fog.rgb, lit, f_image);
     }
     return mix(water_dec(lit), probe_l, saturate(probe_k));
@@ -9527,7 +9482,7 @@ fn vertex(in: LiquidVertex) -> LiquidVsOut {
     out.height = 0.0;
 #ifdef WATER_PREVIEW
     // The surface height: on stylised ADT water (never magma, slime or a WMO's), near the eye.
-    if (pv_surface_height_on() && w.path.y > 0.5 && w.path.x < 0.5 && w.kind.x < 0.5) {
+    if (pv_surface_height_on() && w.path.x < 0.5 && w.kind.x < 0.5) {
         let reach = 1.0 - smoothstep(
             PV_HEIGHT_NEAR,
             PV_HEIGHT_FAR,
@@ -9557,7 +9512,6 @@ fn vertex(in: LiquidVertex) -> LiquidVsOut {
         }
     }
 #endif
-    out.secondary_vtx = sun_sheen(out.world_normal, out.world_position.xyz);
     // ADT surfaces carry no `MeshTag`, so they take the scene fog.
     out.room_fog = mesh_functions::get_tag(in.instance_index) & 0x40000000u;
     return out;
@@ -9625,18 +9579,15 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // Magma/slime: the sheet is the opaque body, unmodulated (the ADT vertex has no colour, the WMO
     // one is `0xffffffff`) and unlit (lighting off on both paths), but fogged.
     if (w.kind.x > 0.5) {
-        // The stylised lane grades magma into crust and seam ([`stylised_lava`]); slime keeps the
-        // sheet, having no heat to render, and the faithful lane keeps it for both. Fog applies to
-        // all four cases — see the module note on why skipping it was wrong.
+        // Magma is graded into crust and seam ([`stylised_lava`]); slime keeps the sheet, having no
+        // heat to render. Fog applies to both.
         //
         // **`select`, not an `if`, and that is a correctness fix rather than a style choice.**
         // `detail` above is a `textureSampleBias`, which needs implicit derivatives, and wrapping
-        // the code after it in a branch was enough to cost it a mip level: the FAITHFUL lane's lava
-        // came back duller and greyer (−76 red, +9 green, +13 blue over the magma silhouette — the
-        // signature of a blurrier mip, not of a grade), on a path where none of this code runs.
-        // Caught by capturing `WOW_WATER_STYLE=0` before and after and diffing; it would have been
-        // invisible in any stylised shot. A `select` has no control flow for the sample to be
-        // reachable-from differently, so the derivatives stay put.
+        // the code after it in a branch was enough to cost it a mip level (the lava came back
+        // duller and greyer: the signature of a blurrier mip, not of a grade). A `select` has no
+        // control flow for the sample to be reachable-from differently, so the derivatives stay
+        // put.
         //
         // The cost of evaluating the grade on surfaces that discard it is two `textureSampleLevel`
         // taps on magma and slime fragments only, which is a rounding error next to being wrong.
@@ -9673,7 +9624,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         );
         // The forge sheet is graded on both water styles: the grade is the fit to the pour, and
         // the pour draws the same on both.
-        let full = select(body, graded, own || (w.path.y > 0.5 && w.path.z > 0.5));
+        let full = select(body, graded, own || w.path.z > 0.5);
         // MONKEY (post): distant magma keeps some authored body and crosses 1.0 for bloom.
         let fogged = apply_fog(full, in.world_position.xyz, in.room_fog);
         // The forge sheet takes no boost. The knee in `emissive_boost` is a 4x slope above 0.6,
@@ -9699,151 +9650,82 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         deep = wow_light.water_ocean[1];
     }
 
-    // ---- The stylised look ------------------------------------------------------------------
+    // ---- The water ------------------------------------------------------------------------
     //
-    // It replaces all three water arms at once, and it runs HERE — after the world's own swatch and
-    // depth are resolved, before any of the reference's three combines — because those two are the
-    // only world inputs it takes.
-    //
-    // Each arm keeps its own colour source, so what changes is the treatment and never the
-    // palette: the ADT ramp lerps the zone swatch by depth; a WMO exterior canal takes the deep
-    // river band flat, having no bathymetry to lerp over; and a WMO interior pool keeps its
-    // authored `MOMT.diffColor` body, unlit, because that arm has no normal to light with and its
-    // rooms are not lit by the scene's sun. The other two are lit by the sky and the lighting sun
-    // under the terrain's shadow ([`body_irradiance`]), at the terrain's open-sky luminance.
+    // Each surface keeps its own colour source: the ADT ramp lerps the zone swatch by depth; a WMO
+    // exterior canal takes the deep river band flat, having no bathymetry to lerp over; and a WMO
+    // interior pool keeps its authored `MOMT.diffColor` body, unlit, because it has no normal to
+    // light with. The other two are lit by the sky and the lighting sun under the terrain's shadow
+    // ([`body_irradiance`]), at the terrain's open-sky luminance.
 #ifdef WATER_STYLISED
-    if (w.path.y > 0.5) {
-        var body_shallow = shallow;
-        var body_deep = deep;
-        if (w.path.x > 1.5) {
-            body_shallow = vec4<f32>(in.vcolor.rgb, shallow.w);
-            body_deep = vec4<f32>(in.vcolor.rgb, deep.w);
-        } else if (w.path.x > 0.5) {
-            body_shallow = deep;
-        }
-        // What stands behind this water pixel, from the complete linear depth (`liquid::hiz`): the
-        // static world, entity-path models and units included.
-        let sb = scene_behind(in.world_position.xyz, in.clip_position.xy);
-        // Every term reads the surface at its mean level; only the column behind it (above) and
-        // the depth test see the risen surface ([`pv_surface_height`]). The mean point is where this
-        // pixel's ray meets the mean level, not the risen point let down: across a crest's
-        // silhouette the risen points jump, and every footprint the terms take from screen
-        // derivatives would flash along the crest; the ray's point on the level moves smoothly.
-        var wp_mean = in.world_position.xyz;
-        if (in.height != 0.0) {
-            let eye = view.world_position.xyz;
-            let ray = in.world_position.xyz - eye;
-            let t = (in.world_position.y - in.height - eye.y) / ray.y;
-            wp_mean = select(
-                in.world_position.xyz - vec3<f32>(0.0, in.height, 0.0),
-                eye + ray * t,
-                abs(ray.y) > 1e-3 && t > 0.0 && t < 4.0,
-            );
-        }
-        // The body's stops lie on the zone's own line from swatch row 0 toward row 63 (without the
-        // ocean's ×0.9 tail): the deep stop at the deep ceiling, the mid stop at half of it, so the
-        // three bands keep equal spans. A WMO exterior's pair is its deep river row twice, an
-        // interior's its pool colour twice.
-        let ocean = w.kind.y > 0.5;
-        let r0 = swatch_row(body_shallow, body_deep, 0.0, ocean).rgb;
-        let r63 = swatch_row(body_shallow, body_deep, 63.0, false).rgb;
-        let dc = water_reflect.look.body.spare.y;
-        let auth_floor = water_reflect.look.body.spare.w;
-        let depth_f = saturate(depth * (1.0 + water_reflect.look.grade.w));
-        let sig = select(water_reflect.look.body.sig_river, water_reflect.look.body.sig_ocean, ocean);
-        let sig_ramp = select(water_reflect.look.body.e_sky_foam.w, water_reflect.look.body.e_sun_foam.w, ocean);
-        let unlit = w.path.x > 1.5;
-        let bi = BodyIn(
-            r0,
-            mix(r0, r63, 0.5 * dc),
-            mix(r0, r63, dc),
-            sig.xyz,
-            sig.w,
-            sig_ramp,
-            select(water_reflect.look.body.look.w * w.anim.x, 0.0, unlit),
-            depth * select(REF_RIVER_V_YD, REF_OCEAN_V_YD, ocean),
-            select(1.0, saturate(depth_f / max(dc, 1e-3)), w.path.x < 0.5),
-            select(0.0, auth_floor * (1.0 - pow(swatch_at(shallow, deep, depth_f, ocean).w, 2.2)), w.path.x < 0.5),
-            unlit,
-            w.path.x < 0.5,
-        );
-        return stylised_water(
-            wp_mean,
-            in.clip_position.xy,
-            sb,
-            in.shore,
-            in.shore_offset,
-            in.surface_normal,
-            in.planar,
-            in.flow,
-            bi,
-            in.room_fog,
-        );
-    }
-#endif
-
-    // ---- The WMO water arms: opacity is the per-vertex authored byte through the zone's linear
-    // alpha ramp, carried in `in.depth`.
-    let vtx_alpha = mix(shallow.w, deep.w, depth);
+    var body_shallow = shallow;
+    var body_deep = deep;
     if (w.path.x > 1.5) {
-        // ---- WMO interior (`0x6b6420`): fixed-function whatever the CVars (`[0xc9607c]` unread),
-        // lighting off (`0x0e = 0`), fog on (`0x0f = 1`), combine preset `(0x1f, 3)`:
-        //     rgb = clamp(Cf + Ct)      alpha = clamp(Af + At)
-        // Cf is the pool's raw `MOMT.diffColor`; the vertex has no normal, so no sun and no sheen.
-        // Preset 3 is `GL_ADD` through `GL_COMBINE` on both channels (`COMBINE_ALPHA` at
-        // `0x85c2fc`), so the ripple adds to the pool's opacity rather than multiplying it.
-        let body = clamp(in.vcolor.rgb + detail.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(
-            apply_fog(body, in.world_position.xyz, in.room_fog),
-            clamp(vtx_alpha + detail.a, 0.0, 1.0),
+        body_shallow = vec4<f32>(in.vcolor.rgb, shallow.w);
+        body_deep = vec4<f32>(in.vcolor.rgb, deep.w);
+    } else if (w.path.x > 0.5) {
+        body_shallow = deep;
+    }
+    // What stands behind this water pixel, from the complete linear depth (`liquid::hiz`): the
+    // static world, entity-path models and units included.
+    let sb = scene_behind(in.world_position.xyz, in.clip_position.xy);
+    // Every term reads the surface at its mean level; only the column behind it (above) and
+    // the depth test see the risen surface ([`pv_surface_height`]). The mean point is where this
+    // pixel's ray meets the mean level, not the risen point let down: across a crest's
+    // silhouette the risen points jump, and every footprint the terms take from screen
+    // derivatives would flash along the crest; the ray's point on the level moves smoothly.
+    var wp_mean = in.world_position.xyz;
+    if (in.height != 0.0) {
+        let eye = view.world_position.xyz;
+        let ray = in.world_position.xyz - eye;
+        let t = (in.world_position.y - in.height - eye.y) / ray.y;
+        wp_mean = select(
+            in.world_position.xyz - vec3<f32>(0.0, in.height, 0.0),
+            eye + ray * t,
+            abs(ray.y) > 1e-3 && t > 0.0 && t < 4.0,
         );
     }
-    if (w.path.x > 0.5) {
-        // ---- WMO exterior (`0x6b6630`): `Shaders\Pixel\MapObjExtWater0.bls` (bound `0x6b6654`),
-        // the shader leg of the `[0xc9607c]` gate:
-        //     rgb = primary.rgb + detail.rgb + secondary·detail.a      alpha = primary.a
-        // No `+0.25`, which is the ADT program's own. Lighting is on (`0x0e` never set), so
-        // primary = band · clamp(ambient + diffuse·max(N·L, 0)), the band one flat colour for
-        // every nibble: the deep river row, `LightIntBand` sub-17 (`water_river[1]`), an immediate
-        // at `0x6b66be`. A DayNight slot is not a sub: `0x6d64d0` moves sub-8 out to `+0x4c`, so
-        // the kernel's slot 16 is sub-17.
-        let n_ext = normalize(in.world_normal);
-        let to_light_ext = -normalize(wow_light.light_sun.xyz);
-        let primary_ext = clamp(
-            wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb
-                * max(dot(n_ext, to_light_ext), 0.0),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        ) * deep.rgb;
-        let rgb_ext = primary_ext + detail.rgb + in.secondary_vtx * detail.a;
-        // Alpha is `fragment.color.primary` alone: the bound program bypasses the texture
-        // environment, so the interior arm's `+ At` does not apply.
-        return vec4<f32>(apply_fog(rgb_ext, in.world_position.xyz, in.room_fog), vtx_alpha);
-    }
-
-    // The ADT arm. `primary`: the lit white vertex.
-    let n = normalize(in.world_normal);
-    let to_light = -normalize(wow_light.light_sun.xyz);
-    let ndotl = max(dot(n, to_light), 0.0);
-    let primary = clamp(
-        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
+    // The body's stops lie on the zone's own line from swatch row 0 toward row 63 (without the
+    // ocean's ×0.9 tail): the deep stop at the deep ceiling, the mid stop at half of it, so the
+    // three bands keep equal spans. A WMO exterior's pair is its deep river row twice, an
+    // interior's its pool colour twice.
+    let ocean = w.kind.y > 0.5;
+    let r0 = swatch_row(body_shallow, body_deep, 0.0, ocean).rgb;
+    let r63 = swatch_row(body_shallow, body_deep, 63.0, false).rgb;
+    let dc = water_reflect.look.body.spare.y;
+    let auth_floor = water_reflect.look.body.spare.w;
+    let depth_f = saturate(depth * (1.0 + water_reflect.look.grade.w));
+    let sig = select(water_reflect.look.body.sig_river, water_reflect.look.body.sig_ocean, ocean);
+    let sig_ramp = select(water_reflect.look.body.e_sky_foam.w, water_reflect.look.body.e_sun_foam.w, ocean);
+    let unlit = w.path.x > 1.5;
+    let bi = BodyIn(
+        r0,
+        mix(r0, r63, 0.5 * dc),
+        mix(r0, r63, dc),
+        sig.xyz,
+        sig.w,
+        sig_ramp,
+        select(water_reflect.look.body.look.w * w.anim.x, 0.0, unlit),
+        depth * select(REF_RIVER_V_YD, REF_OCEAN_V_YD, ocean),
+        select(1.0, saturate(depth_f / max(dc, 1e-3)), w.path.x < 0.5),
+        select(0.0, auth_floor * (1.0 - pow(swatch_at(shallow, deep, depth_f, ocean).w, 2.2)), w.path.x < 0.5),
+        unlit,
+        w.path.x < 0.5,
     );
-
-    let secondary = in.secondary_vtx;
-
-    // colorTex: the stage-0 depth swatch.
-    let swatch = swatch_at(shallow, deep, depth, w.kind.y > 0.5);
-
-    // The `ocean0_s.bls` combine.
-    var rgb = primary * swatch.rgb + detail.rgb + (secondary + vec3<f32>(0.25)) * detail.a;
-
-    // `colorTex.a`, over the same V as the colour: deeper water is more opaque.
-    let alpha = swatch.w;
-
-    rgb = apply_fog(rgb, in.world_position.xyz, in.room_fog);
-
-    // Raw gamma out; alpha blends in gamma space like the reference's bytes.
-    return vec4<f32>(rgb, alpha);
+    return stylised_water(
+        wp_mean,
+        in.clip_position.xy,
+        sb,
+        in.shore,
+        in.shore_offset,
+        in.surface_normal,
+        in.planar,
+        in.flow,
+        bi,
+        in.room_fog,
+    );
+#else
+    // Only magma and slime reach a pipeline without `WATER_STYLISED`, and they returned above.
+    return vec4<f32>(0.0);
+#endif
 }

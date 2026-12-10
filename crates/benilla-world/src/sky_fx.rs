@@ -1,9 +1,9 @@
-//! MONKEY (sky): the sky quality tier and what the Enhanced/High sky reads each frame.
+//! MONKEY (sky): the sky quality tier and what the sky reads each frame.
 //!
-//! `skyQuality` 0 is Classic, the reference's image byte for byte: the dome's piecewise-linear
-//! gradient and the kernel's cloud texels, untouched. 1 (Enhanced) turns on the smooth gradient,
-//! the sun glow and the procedural night sky in `sky.wgsl`; 2 (High) adds the cloud detail and the
-//! sun-lit cloud shading in `cloud.wgsl`. The WGSL lives in `shaders/sky_fx.wgsl`.
+//! The dome always draws the smooth gradient, the sun glow and the procedural night sky
+//! (`sky.wgsl`). `skyQuality` 0 (Standard) draws the kernel's cloud texels as they are; 1 (High)
+//! adds the cloud detail and the sun-lit cloud shading in `cloud.wgsl`. The WGSL lives in
+//! `shaders/sky_fx.wgsl`. (LEFTOVERS row 19: the physical atmosphere replaces the dome in W1.)
 //!
 //! The High cloud detail and sun march (`sky_fx.wgsl`, `cloud.wgsl`, `clouds/layer.rs`):
 //! Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp, Clouds.hpp.
@@ -16,14 +16,14 @@ use bevy::render::{
     Render, RenderApp, RenderSystems,
 };
 
-/// The sky tier: 0 Classic, 1 Enhanced, 2 High. Written by the app from the `skyQuality` cvar;
-/// `$WOW_SKY_QUALITY` pins it for the session (captures).
+/// The sky tier: 0 Standard, 1 High (detailed, sun-lit clouds). Written by the app from the
+/// `skyQuality` cvar; `$WOW_SKY_QUALITY` pins it for the session (captures).
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct SkyQuality(pub u8);
 
 impl SkyQuality {
     /// The highest tier.
-    pub const MAX: u8 = 2;
+    pub const MAX: u8 = 1;
 
     /// The session override, `$WOW_SKY_QUALITY` clamped to the tiers.
     pub fn env_override() -> Option<u8> {
@@ -33,12 +33,8 @@ impl SkyQuality {
             .map(|v| v.min(Self::MAX))
     }
 
-    pub fn enhanced(self) -> bool {
-        self.0 >= 1
-    }
-
     pub fn high(self) -> bool {
-        self.0 >= 2
+        self.0 >= 1
     }
 }
 

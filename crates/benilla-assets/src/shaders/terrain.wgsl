@@ -996,19 +996,11 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         tuned = vec3<f32>(torch_terrain_debug_factor(in.world_position.xyz, n_lit));
     }
 
-    // STEP 5: gamma-space linear fog (q6). Applied AFTER tone/curve (so the diagnostic knobs see
-    // the unfogged lit pixel) and BEFORE the viz bypass + raw output. The fog coordinate is
-    // PLANAR eye-Z (view-space depth along the camera forward axis), NOT radial distance: the
-    // reference VS computes `fogcoord` as a linear function of a single axial coordinate (eye-Z) —
-    // VERIFIED from the host GLSL fog source in two apitraces (WoW.5/WoW.8). Radial `length()` is
-    // ≥ planar everywhere off-axis, so it OVER-fogs the screen edges (worst in short-fog zones like
-    // Duskwood, +0.26–0.32 fog factor at the corners). The per-vertex T&L original and this
-    // per-pixel form land on the same byte under LINEAR fog (the factor interpolates exactly), and
-    // the per-pixel form is what survives Bevy's mesh interpolators without a custom slot.
+    // STEP 5: the scene fog (fog_hook.wgsl), after tone/curve (so the diagnostic knobs see the
+    // unfogged lit pixel) and before the viz bypass + raw output.
     if (wow_light.fog_color.w > 0.5) {
-        let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl); classic is bit-identical.
-        tuned = fog_hook::apply_fog(tuned, wow_light.fog_color.xyz, wow_light.fog_params.xy, eye_z,
+        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
+        tuned = fog_hook::apply_fog(tuned, wow_light.fog_color.xyz, wow_light.fog_params.xy,
             in.world_position.xyz, view.world_position, true, wow_light.monkey);
     }
 

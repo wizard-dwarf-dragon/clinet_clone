@@ -10,9 +10,6 @@ hull_waterline = [480, 730, 1300, 770]    # the boat's hull in the water
 metric = "luma_sd"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "contact_cov"
 label = "rocks_contact"
 box = "rocks_waterline"

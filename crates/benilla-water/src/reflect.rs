@@ -1,10 +1,7 @@
-//! The stylised water's **planar reflection** — a second camera, mirrored through the water plane,
+//! The water's **planar reflection** — a second camera, mirrored through the water plane,
 //! rendering the world into an off-screen image the water samples by screen UV.
 //!
-//! **This belongs to the stylised look and to nothing else.** The 1.12 client has no reflection of
-//! any kind on this path (its water is a depth swatch, an animated sheet and a specular sheen), so
-//! everything here is off, and costs nothing, while `waterStyle` is Reference. What it reproduces is
-//! the shape the *reference's own Ultra water* has — a real mirrored-camera capture, which is the
+//! What it reproduces is the shape the *reference's own Ultra water* has — a real mirrored-camera capture, which is the
 //! only mechanical difference between High and Ultra in the 4.3.4 renderer this project's sibling
 //! sandbox reverse-engineered.
 //!
@@ -50,7 +47,6 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 use super::floor_share::FloorOnScreen;
 use super::WaterChunkInfo;
-use super::WaterStyle;
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_world::liquid::{
@@ -225,8 +221,7 @@ pub(crate) struct WaterReflect {
 ///   [`crate::sun::MoonVisibility`]. A separate body rather than a switch on the sun's, because on
 ///   the nights both are up they are up together and in different parts of the sky.
 /// - `16..20` — **the wave simulation's window** (`super::ripple_sim`): `xy` = its lower corner in
-///   Bevy XZ yards, `z` = one over its side length, `w` = strength (0 on the reference lane, where
-///   the client's own painted splash decals are the wake instead).
+///   Bevy XZ yards, `z` = one over its side length, `w` = strength.
 ///
 /// The sun lanes live here rather than in the shared light buffer because that buffer's layout is
 /// mirrored by three shaders and read by every draw in the frame, and this is one consumer's
@@ -1226,7 +1221,7 @@ fn strength_lane() -> f32 {
 }
 
 pub(super) fn drive_reflection(
-    (style, dev): (Res<WaterStyle>, Res<crate::dev_state::DebugState>),
+    dev: Res<crate::dev_state::DebugState>,
     light: Res<crate::lighting::WowLighting>,
     sun_visible: Res<crate::sun::SunVisibility>,
     moon_visible: Res<crate::sun::MoonVisibility>,
@@ -1326,9 +1321,9 @@ pub(super) fn drive_reflection(
         // The mirror's lanes only — see [`WaterReflectData`].
         data.0[..4].copy_from_slice(&[0.0; 4]);
     };
-    // The reference water leaves here: `off` zeroes the mirror's lanes (the shader's "no capture")
+    // `$WOW_NO_REFLECT` leaves here: `off` zeroes the mirror's lanes (the shader's "no capture")
     // and deactivates the camera, so the second view is never queued, culled or drawn.
-    if !style.wants_mirror() || no_reflect() {
+    if no_reflect() {
         off(&mut mirror_cam, &mut data);
         return;
     }
@@ -2180,18 +2175,6 @@ mod tests {
         let mf: Vec3 = mirrored.forward().into();
         assert!((mf.y + f.y).abs() < 1e-5, "{f:?} vs {mf:?}");
         assert!((mf.x - f.x).abs() < 1e-5 && (mf.z - f.z).abs() < 1e-5);
-    }
-
-    /// Improved Water drives the mirrors and the probes; the reference water neither, and the
-    /// checkbox's two values survive the round trip the options page reads them back through.
-    #[test]
-    fn improved_water_is_mirrors_and_probes() {
-        assert!(WaterStyle::Stylised.wants_mirror() && WaterStyle::Stylised.wants_probe());
-        assert!(!WaterStyle::Reference.wants_mirror() && !WaterStyle::Reference.wants_probe());
-        for style in [WaterStyle::Reference, WaterStyle::Stylised] {
-            let back = WaterStyle::from_cvar(style.cvar().parse::<f32>().unwrap());
-            assert_eq!(back, style, "{style:?} did not survive its own CVar string");
-        }
     }
 
     /// **No water on screen, no mirror pass**, once the hold has run out: a mirror camera that

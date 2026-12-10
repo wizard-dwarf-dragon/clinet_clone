@@ -23,9 +23,6 @@ within = [0.6, 1.0]
 metric = "luma_sd"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "contact_cov"
 label = "collar_cov"
 box = "near_bank"

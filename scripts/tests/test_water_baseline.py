@@ -24,9 +24,6 @@ water = [0, 20, 40, 40]
 metric = "luma_sd"
 box = "water"
 [[row]]
-metric = "lum_vs_ref"
-box = "water"
-[[row]]
 metric = "shimmer"
 box = "water"
 [[row]]
@@ -111,7 +108,7 @@ class Vram(unittest.TestCase):
 
 
 class Table(unittest.TestCase):
-    def test_a_run_becomes_both_lanes_the_burst_rows_and_ins4(self):
+    def test_a_run_becomes_the_stills_the_burst_rows_and_ins4(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             regions, stills, bursts = d / "regions", d / "run" / "stills", d / "run" / "bursts"
@@ -119,7 +116,6 @@ class Table(unittest.TestCase):
                 p.mkdir(parents=True)
             (regions / "wg-t.toml").write_text(REGION)
             save(frame(200), stills / "wg-t.png")
-            save(frame(100), stills / "wg-t-ref.png")
             for i in range(3):
                 save(frame(200 + i), bursts / f"wg-t-{i:03d}.png")
             journal = ["t,mean_ms,cpu_ms,main_ms,gpu_ms,gpu_water"]
@@ -137,8 +133,7 @@ class Table(unittest.TestCase):
             rc, _ = run(wb.table, d / "run", d / "out", regions)
             self.assertEqual(rc, 0)
             base = json.loads((d / "out" / "baseline.json").read_text())
-            self.assertEqual(sorted(base), ["wg-t", "wg-t-ref"])
-            self.assertAlmostEqual(base["wg-t"]["lum_vs_ref"]["value"], 2.0, places=2)
+            self.assertEqual(sorted(base), ["wg-t"])
             self.assertEqual(base["wg-t"]["shimmer"]["source"], "bursts")
             self.assertGreater(base["wg-t"]["luma_sd"]["value"], 0)
             self.assertNotIn("source", base["wg-t"]["luma_sd"])
@@ -153,7 +148,6 @@ class Table(unittest.TestCase):
             self.assertEqual((burst["vram_mib"], burst["gtt_mib"]), (4.0, 0.5))
             md = (d / "out" / "table.md").read_text()
             self.assertIn("| shimmer | shimmer |", md)
-            self.assertIn("| lum_vs_ref | lum_vs_ref | 2 | min 1 pass |", md)
             self.assertRegex(md, r"\| pop \| pop \| \S+ \|  info \|")
             self.assertIn("(burst) |", md)
             self.assertIn("| stills/wg-t | 7.5 |", md)

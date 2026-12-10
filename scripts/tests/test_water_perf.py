@@ -79,10 +79,10 @@ class Measure(unittest.TestCase):
             d = pathlib.Path(t)
             rows = "".join(f"{i},6.5,{m},6.0\n" for i, m in enumerate([9.0, 9.0, 4.0, 5.0, 6.0]))
             self.write(d, "water-a", perf_log([5, 5, 1, 1, 1]), "# adapter\n" + HEADER + rows)
-            self.write(d, "water-a-ref", perf_log([5, 5, 1, 1, 1]))
+            self.write(d, "water-c", perf_log([5, 5, 1, 1, 1]))
             self.write(d, "water-b", perf_log([5, 5, 1, 1, 1], fixed=0.156))
             r = wp.measure(d, [])
-            self.assertEqual(sorted(r), ["water-a", "water-a-ref", "water-b"])
+            self.assertEqual(sorted(r), ["water-a", "water-b", "water-c"])
             # main_ms: the journal's last `seconds` rows, the probe's own.
             self.assertAlmostEqual(r["water-a"]["main_ms"], 5.0)
             self.assertTrue(r["water-a"]["clock_ok"])
@@ -92,7 +92,7 @@ class Measure(unittest.TestCase):
                 self.assertEqual(wp.main([str(d)]), 1)
             self.assertIn("clock?", out.getvalue())
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(wp.main([str(d), "water-a", "water-a-ref"]), 0)
+                self.assertEqual(wp.main([str(d), "water-a", "water-c"]), 0)
 
 
 if __name__ == "__main__":

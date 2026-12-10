@@ -5,12 +5,9 @@
     forward_io::VertexOutput,
     mesh_view_bindings::view,
 }
-// MONKEY (sky): the Enhanced/High library (smooth gradient, sun glow, night sky), compiled only
-// into the `SKY_FX` pipeline so Classic keeps the reference's exact code.
-#ifdef SKY_FX
+// MONKEY (sky): the sky library (smooth gradient, sun glow, night sky).
 #import benilla_world::sky_fx
-#endif
-// MONKEY (fog): the Modern fog colour at the horizon.
+// MONKEY (fog): the fog's far colour at the horizon.
 #import benilla::fog_hook
 
 // ---- dome law: begin (shared verbatim by `sky.wgsl`, `liquid.wgsl` and `sky_lut.wgsl`) ------
@@ -102,14 +99,13 @@ fn dome_color(c: DomeColors, dir: vec3<f32>) -> vec3<f32> {
 // the seven (the test compares the law's text across all three).
 struct SkyDome {
     dome: DomeColors,
-    // MONKEY (sky): x = skyQuality (0 Classic), y = reserved, z = night-sky alpha, w = glow
-    // strength.
+    // MONKEY (sky): x, y = reserved, z = night-sky alpha, w = glow strength.
     fx: vec4<f32>,
     // MONKEY (sky): xyz = camera to the visible sun, w unused.
     sun: vec4<f32>,
     // MONKEY (sky): rgb = glow colour (gamma), w unused.
     glow: vec4<f32>,
-    // MONKEY (fog): MonkeyFrame rows B-D (all zero = Classic).
+    // MONKEY (fog): MonkeyFrame rows B-D.
     mf_fog_b: vec4<f32>,
     mf_fog_c: vec4<f32>,
     mf_fog_d: vec4<f32>,
@@ -118,8 +114,7 @@ struct SkyDome {
 // MONKEY (polish): x = the sky clock (s, wrapped at a day), written per frame outside the material.
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<storage, read> sky_clock: vec4<f32>;
 
-#ifdef SKY_FX
-// MONKEY (sky): the four mid rings as the law warps them along `dir`, for the Enhanced gradient.
+// MONKEY (sky): the four mid rings as the law warps them along `dir`, for the smooth gradient.
 // The law keeps them as locals of `dome_color` (the water asks it for a colour and nothing else),
 // so this repeats its warp: the same calls on the same arguments, in the same order.
 struct DomeRings {
@@ -145,69 +140,52 @@ fn dome_rings(c: DomeColors, dir: vec3<f32>) -> DomeRings {
     }
     return r;
 }
-#endif
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Direction from the camera to this dome fragment; the colour is the dome law's along it.
+    // Direction from the camera to this dome fragment.
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
-    let col = dome_color(sky.dome, dir);
 
-    // MONKEY (sky): Enhanced/High. The same stops through a monotone cubic in linear light, then
-    // the sun glow and the night sky added in linear light, back to gamma, dithered.
-#ifdef SKY_FX
-    if (sky.fx.x >= 0.5) {
-        let rings = dome_rings(sky.dome, dir);
-        let elev = degrees(asin(clamp(dir.y, -1.0, 1.0)));
-        let stops = array<vec3<f32>, 6>(
-            sky_fx::srgb_to_linear(sky.dome.fog.rgb),
-            sky_fx::srgb_to_linear(rings.s4),
-            sky_fx::srgb_to_linear(rings.s3),
-            sky_fx::srgb_to_linear(rings.s2c),
-            sky_fx::srgb_to_linear(rings.s1),
-            sky_fx::srgb_to_linear(sky.dome.sky0.rgb),
-        );
-        var lin = sky_fx::smooth_gradient(elev, stops);
-        // MONKEY (fix-sky): the Modern fog horizon goes into the gradient, in linear light, BEFORE
-        // the glow and stars, so the fog wall meets the dome without a seam and the sunset halo is
-        // not erased at 0° (the Classic tail below applies it to `col` instead).
-        if (fog_hook::fog_is_modern(sky.mf_fog_d)) {
-            let far = fog_hook::fog_modern_colour(
-                sky.dome.fog.rgb, dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
-            );
-            let w = 1.0 - smoothstep(0.0, 0.26179939, asin(clamp(dir.y, -1.0, 1.0)));
-            lin = mix(lin, sky_fx::srgb_to_linear(far), w);
-        }
-        // Sun glow: a halo tinted by the sun and fog colours, faded at night and under cloud on the
-        // CPU; below the horizon it thins out over the fog band.
-        if (sky.fx.w > 0.0) {
-            let below = smoothstep(-0.12, 0.02, dir.y);
-            lin += sky_fx::srgb_to_linear(sky.glow.rgb)
-                * (sky.fx.w * below * sky_fx::sun_glow(dir, normalize(sky.sun.xyz)));
-        }
-        // Night sky: stars and the Milky Way, fixed to world directions, thinned toward the
-        // horizon. The cloud dome draws over this, so clouds hide it where they stand.
-        let night = sky.fx.z;
-        // The pixel's size in star-grid units; derivatives stay in uniform control flow.
-        let px = length(fwidth(dir)) * sky_fx::STAR_GRID * 0.5;
-        if (night > 0.0 && dir.y > 0.0) {
-            let band = sky_fx::galaxy_band(dir);
-            let stars = sky_fx::star_field(dir, sky_clock.x, max(px, 1e-4), band)
-                * smoothstep(0.0, 0.2, dir.y);
-            let milky = sky_fx::milky_way(dir, band) * 0.05 * smoothstep(0.03, 0.35, dir.y);
-            lin += (stars * 0.85 + milky) * night;
-        }
-        let out = sky_fx::linear_to_srgb(lin) + vec3<f32>(sky_fx::dither_tri(in.position.xy));
-        // The horizon is already in: skip the Classic-path tail.
-        return vec4<f32>(clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-    }
-#endif
-
-    // Raw gamma out: the reference draws the sky as raw DBC bytes, sRGB off (`0x6d4940`).
-    // MONKEY (fog): Modern eases the low band into the world's far fog colour after the Classic
-    // gradient (Enhanced/High mixes it in above); Classic fog returns `col` unchanged.
-    let rgb = fog_hook::fog_sky_horizon(
-        col, sky.dome.fog.rgb, dir, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
+    // MONKEY (sky): the Light.dbc stops through a monotone cubic in linear light, then the sun
+    // glow and the night sky added in linear light, back to gamma, dithered.
+    let rings = dome_rings(sky.dome, dir);
+    let elev = degrees(asin(clamp(dir.y, -1.0, 1.0)));
+    let stops = array<vec3<f32>, 6>(
+        sky_fx::srgb_to_linear(sky.dome.fog.rgb),
+        sky_fx::srgb_to_linear(rings.s4),
+        sky_fx::srgb_to_linear(rings.s3),
+        sky_fx::srgb_to_linear(rings.s2c),
+        sky_fx::srgb_to_linear(rings.s1),
+        sky_fx::srgb_to_linear(sky.dome.sky0.rgb),
     );
-    return vec4<f32>(rgb, 1.0);
+    var lin = sky_fx::smooth_gradient(elev, stops);
+    // MONKEY (fix-sky): the fog's far colour goes into the gradient, in linear light, BEFORE the
+    // glow and stars, so the fog wall meets the dome without a seam and the sunset halo is not
+    // erased at 0°. It eases into the dome's own gradient by 15° of elevation.
+    let far = fog_hook::fog_modern_colour(
+        sky.dome.fog.rgb, dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
+    );
+    let w = 1.0 - smoothstep(0.0, 0.26179939, asin(clamp(dir.y, -1.0, 1.0)));
+    lin = mix(lin, sky_fx::srgb_to_linear(far), w);
+    // Sun glow: a halo tinted by the sun and fog colours, faded at night and under cloud on the
+    // CPU; below the horizon it thins out over the fog band.
+    if (sky.fx.w > 0.0) {
+        let below = smoothstep(-0.12, 0.02, dir.y);
+        lin += sky_fx::srgb_to_linear(sky.glow.rgb)
+            * (sky.fx.w * below * sky_fx::sun_glow(dir, normalize(sky.sun.xyz)));
+    }
+    // Night sky: stars and the Milky Way, fixed to world directions, thinned toward the horizon.
+    // The cloud dome draws over this, so clouds hide it where they stand.
+    let night = sky.fx.z;
+    // The pixel's size in star-grid units; derivatives stay in uniform control flow.
+    let px = length(fwidth(dir)) * sky_fx::STAR_GRID * 0.5;
+    if (night > 0.0 && dir.y > 0.0) {
+        let band = sky_fx::galaxy_band(dir);
+        let stars = sky_fx::star_field(dir, sky_clock.x, max(px, 1e-4), band)
+            * smoothstep(0.0, 0.2, dir.y);
+        let milky = sky_fx::milky_way(dir, band) * 0.05 * smoothstep(0.03, 0.35, dir.y);
+        lin += (stars * 0.85 + milky) * night;
+    }
+    let out = sky_fx::linear_to_srgb(lin) + vec3<f32>(sky_fx::dither_tri(in.position.xy));
+    return vec4<f32>(clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

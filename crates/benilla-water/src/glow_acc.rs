@@ -18,7 +18,7 @@ use bevy::render::RenderApp;
 use benilla_assets::preview as lever;
 use benilla_world::ffx_glow::FfxWaterGlow;
 
-use super::{WaterPipelineCaps, WaterStyle};
+use super::WaterPipelineCaps;
 use crate::world_view::WaterWorldView;
 
 /// The quarter texels of the largest view served, 7680×4320; one u32 each.
@@ -46,18 +46,17 @@ fn setup_glow_acc(mut commands: Commands, device: Res<RenderDevice>) {
     commands.insert_resource(WaterGlowAcc { buf, armed: false });
 }
 
-/// Arm the glow while its pipeline variant is asked for on Improved Water, and hand FFXGlow the
+/// Arm the glow while its pipeline variant is asked for, and hand FFXGlow the
 /// accumulator with `$WOW_PREVIEW_GLOW_WEIGHT` (2) and `$WOW_PREVIEW_GLOW_CAP` (4.0).
 fn arm_glow(
     caps: Res<WaterPipelineCaps>,
-    style: Res<WaterStyle>,
     acc: Option<ResMut<WaterGlowAcc>>,
     ffx: Option<ResMut<FfxWaterGlow>>,
 ) {
     let (Some(mut acc), Some(mut ffx)) = (acc, ffx) else {
         return;
     };
-    let armed = caps.glow && style.is_stylised();
+    let armed = caps.glow;
     if acc.armed != armed {
         acc.armed = armed;
     }

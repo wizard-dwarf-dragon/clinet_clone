@@ -11,14 +11,12 @@ time.
     scripts/water_metrics.py <dir> [<scene> ...]           # every scene with a region file
     scripts/water_metrics.py <dir> --json out.json         # also write the numbers
     scripts/water_metrics.py <dir> --baseline base.json    # gate each row against a baseline run
-    scripts/water_metrics.py <dir> --lane ref              # the Reference twins, <scene>-ref
     scripts/water_metrics.py --rows                        # the row catalogue
     python3 -m unittest discover -s scripts/tests          # the rows' synthetic fixtures
 
 Files a scene reads from <dir> (only the ones its rows need):
-    <scene>.png                 the Improved still (else the first burst shot)
+    <scene>.png                 the still (else the first burst shot)
     <scene>-000.png, -001 ...   a burst; <scene>.log gives each shot's clock ("burst shot N at T s")
-    <scene>-ref.png             the Reference twin (and <scene>-ref-000.png ... its burst)
     <scene>@<view>.png          a WATER_VIEW debug capture (and <scene>@<view>-000.png ...)
     <scene>~<variant>.png       an A/B variant, e.g. ~noreflect for mirrors off
     <scene>~noliquid.png        the pose with no liquid drawn ($WATER_NOLIQUID: the world's own
@@ -314,12 +312,6 @@ def trunk_wander(img, box, dark=True, smooth=5):
     fit = np.polyval(np.polyfit(y, xs, 1), y) if len(xs) > 1 else xs
     jump = float(np.abs(np.diff(xs)).max()) if len(xs) > 1 else 0.0
     return {"value": float((xs - fit).std()), "max_jump": jump}
-
-
-def lum_vs_ref(img, ref, box):
-    """Mean water luma on the Improved lane over its Reference twin at the same box."""
-    a, b = crop(luma(img), box).mean(), crop(luma(ref), box).mean()
-    return {"value": a / b if b > 0 else math.inf, "improved": a, "reference": b}
 
 
 def luma_ratio(img, num, den):
@@ -1099,7 +1091,7 @@ def horizon_step(img, box, view=None, other=None, rows=12):
     row above across the `rows` water rows under the line and `noise` the median of those water
     rows' own steps, the row noise REF-8 holds the meeting step to (`over_noise`, value − noise;
     BL §8.3). `line` is the median waterline row and `columns` the columns traced. None without
-    both views (the Reference twin reads the Improved lane's: the water's outline is the same)."""
+    both views."""
     if view is None or other is None:
         return {"value": None, "basis": "no water views"}
     prof = _horizon_profile(img, box, view, other, 1, int(rows))
@@ -1244,16 +1236,13 @@ def halo_count(img, box, thr=12.0):
 # applied unless a region row overrides it.
 #
 # needs: what each argument is read from, as (kind, argument, default name, required):
-#   ("still", arg[, required])     the lane's still; optional (False) is skipped when absent or
+#   ("still", arg[, required])     the still; optional (False) is skipped when absent or
 #                                  when the region row sets `arg = false`
-#   ("ref", "ref")                 the Reference twin
-#   ("burst", mode[, "view"])      the lane's burst, or a view's (row parameter `view`), cropped
+#   ("burst", mode[, "view"])      the burst, or a view's (row parameter `view`), cropped
 #                                  to `box` as luma ("luma") or RGB ("rgb"), or whole ("full");
 #                                  with "view" the row must name its view, passed as `view`
 #   ("times",) / ("poses",)        the burst's clock (the log, else `every` steps of 1/60 s) / poses
 #   ("view", arg, view, required)  a WATER_VIEW capture; a row parameter `arg` names another view
-#   ("mask_view", arg, view)       the Improved lane's WATER_VIEW capture on either lane (a mask of
-#                                  the water's outline, the same in both)
 #   ("variant", arg, variant[, required])  an A/B capture <scene>~<variant>.png; one not required
 #                                  is skipped when the region row sets `arg = false`
 
@@ -1266,8 +1255,8 @@ class Row:
 
 STILL = [("still", "img")]
 DEEP_VIEWS = [("view", "transmittance", "transmittance", False), ("view", "fog", "fog", False)]
-# The two views a traced waterline reads, the Improved lane's on either lane.
-WATERLINE_VIEWS = [("mask_view", "view", "fresnel"), ("mask_view", "other", "foam")]
+# The two views a traced waterline reads.
+WATERLINE_VIEWS = [("view", "view", "fresnel", True), ("view", "other", "foam", True)]
 ROWS: dict[str, Row] = {
     "refl_contrast": Row(refl_contrast, STILL, "lower"),
     "ridge_contrast": Row(ridge_contrast, STILL, "higher", {"min": 0.4}),
@@ -1278,7 +1267,6 @@ ROWS: dict[str, Row] = {
     "pulse": Row(pulse, [("burst", "luma"), ("times",)], None),
     "repeat_signature": Row(repeat_signature, STILL, "lower"),
     "trunk_wander": Row(trunk_wander, STILL, "lower"),
-    "lum_vs_ref": Row(lum_vs_ref, STILL + [("ref", "ref")], "higher", {"min": 1.0}),
     "water_bank_ratio": Row(water_bank_ratio, STILL, "lower"),
     "underdeck_ratio": Row(underdeck_ratio, STILL, "lower"),
     "tier_seam": Row(
@@ -1480,18 +1468,16 @@ class Scene:
 BOX_PARAMS = {"box", "object", "sky", "object_refl", "sky_refl", "water", "bank", "deck", "band",
               "water_shade", "water_lit", "bank_shade", "bank_lit", "num", "den"}
 # Region-row keys that are not the function's parameters.
-META = {"metric", "label", "max", "min", "near", "require", "slack", "factor", "lane", "gate",
+META = {"metric", "label", "max", "min", "near", "require", "slack", "factor", "gate",
         "every", "on", "defer", "within"}
 
 
-def run_row(scene: Scene, spec: dict, boxes: dict, lane: str) -> dict:
-    """Measure one region-file row on a scene; `lane` is "" (Improved) or "-ref" (its row may
-    say `lane = "ref"` to read the twin on an Improved run)."""
+def run_row(scene: Scene, spec: dict, boxes: dict) -> dict:
+    """Measure one region-file row on a scene."""
     name = spec["metric"]
     row = ROWS[name]
-    base = "-ref" if spec.get("lane") == "ref" else lane
     on = spec.get("on")
-    still = f"{base}@{on}" if on else base
+    still = f"@{on}" if on else ""
     params = {k: v for k, v in spec.items() if k not in META}
     def named(v):
         if not isinstance(v, str):
@@ -1508,7 +1494,7 @@ def run_row(scene: Scene, spec: dict, boxes: dict, lane: str) -> dict:
     args: dict = {}
     missing: list[str] = []
     # A burst's clock and poses are its own: a view's burst logs them beside its shots.
-    burst_sfx = base
+    burst_sfx = ""
     for need in row.needs:
         kind = need[0]
         if kind == "still":
@@ -1520,17 +1506,13 @@ def run_row(scene: Scene, spec: dict, boxes: dict, lane: str) -> dict:
                 args[arg] = img
             elif required:
                 missing.append(f"{scene.name}{still}.png")
-        elif kind == "ref":
-            args["ref"] = scene.image("-ref")
-            if args["ref"] is None:
-                missing.append(f"{scene.name}-ref.png")
         elif kind == "burst":
             view = params.pop("view", None)
             if need[2:] == ("view",):
                 if view is None:
                     raise ValueError(f"{name} reads a WATER_VIEW burst: the row names its `view`")
                 args["view"] = view
-            sfx = f"{base}@{view}" if view else base
+            sfx = f"@{view}" if view else ""
             burst_sfx = sfx
             shots = scene.burst_paths(sfx)
             if len(shots) < 2:
@@ -1561,27 +1543,19 @@ def run_row(scene: Scene, spec: dict, boxes: dict, lane: str) -> dict:
             view = params.pop(arg, default)
             if view is False:
                 continue
-            img = scene.image(f"{base}@{view}")
-            if img is not None:
-                args[arg] = img
-            elif required:
-                missing.append(f"{scene.name}{base}@{view}.png")
-        elif kind == "mask_view":
-            _, arg, default = need
-            view = params.pop(arg, default)
             img = scene.image(f"@{view}")
             if img is not None:
                 args[arg] = img
-            else:
+            elif required:
                 missing.append(f"{scene.name}@{view}.png")
         elif kind == "variant":
             arg, default, required = need[1], need[2], need[3] if len(need) > 3 else True
             var = params.pop(arg, default)
             if var is False and not required:
                 continue
-            args[arg] = scene.image(f"{base}~{var}")
+            args[arg] = scene.image(f"~{var}")
             if args[arg] is None:
-                missing.append(f"{scene.name}{base}~{var}.png")
+                missing.append(f"{scene.name}~{var}.png")
     if missing:
         return {"value": None, "missing": missing}
     res = row.fn(**args, **params)
@@ -1601,8 +1575,7 @@ def load_regions(path: pathlib.Path) -> dict:
     return r
 
 
-def measure(directory: pathlib.Path, regions_dir: pathlib.Path, scenes: list[str],
-            lane: str = "") -> dict:
+def measure(directory: pathlib.Path, regions_dir: pathlib.Path, scenes: list[str]) -> dict:
     """{scene: {row label: result}} for the scenes given, or every region file with captures."""
     names = scenes or sorted(p.stem for p in regions_dir.glob("*.toml"))
     results: dict = {}
@@ -1613,9 +1586,9 @@ def measure(directory: pathlib.Path, regions_dir: pathlib.Path, scenes: list[str
             continue
         reg = load_regions(rp)
         scene = Scene(directory, reg.get("scene", name))
-        if scene.image(lane) is None:
+        if scene.image("") is None:
             if scenes:
-                print(f"{name}: no capture {scene.name}{lane}.png in {directory}", file=sys.stderr)
+                print(f"{name}: no capture {scene.name}.png in {directory}", file=sys.stderr)
             continue
         rows: dict = {}
         for spec in reg["row"]:
@@ -1625,7 +1598,7 @@ def measure(directory: pathlib.Path, regions_dir: pathlib.Path, scenes: list[str
                 label = f"{spec.get('label', spec['metric'])}#{n}"
                 n += 1
             try:
-                res = run_row(scene, spec, reg["box"], lane)
+                res = run_row(scene, spec, reg["box"])
             except (KeyError, ValueError, TypeError) as e:
                 res = {"value": None, "error": str(e)}
             gate = {k: spec[k] for k in ("max", "min", "near") if k in spec}
@@ -1644,7 +1617,7 @@ def measure(directory: pathlib.Path, regions_dir: pathlib.Path, scenes: list[str
                 res["defer"] = spec["defer"]
             res["pass"] = judge(res.get("value"), gate, res)
             rows[label] = res
-        results[f"{scene.name}{lane}"] = rows
+        results[scene.name] = rows
     return results
 
 
@@ -1716,7 +1689,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("scenes", nargs="*",
                     help="scene names (default: every region file with captures)")
     ap.add_argument("--regions", type=pathlib.Path, default=REGIONS, help="region-file directory")
-    ap.add_argument("--lane", choices=["improved", "ref"], default="improved")
     ap.add_argument("--json", type=pathlib.Path, help="write the results as JSON")
     ap.add_argument("--baseline", type=pathlib.Path,
                     help="a --json file of an earlier run to gate against")
@@ -1730,7 +1702,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.dir is None:
         ap.error("a capture directory is required")
-    results = measure(a.dir, a.regions, a.scenes, "-ref" if a.lane == "ref" else "")
+    results = measure(a.dir, a.regions, a.scenes)
     base = json.loads(a.baseline.read_text()) if a.baseline else None
     failures = report(results, base)
     if a.json:

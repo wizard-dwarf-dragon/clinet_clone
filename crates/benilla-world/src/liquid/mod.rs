@@ -2,27 +2,11 @@
 //! camera eye is in it (`query`, indexed by `spatial`), and the underwater drift cloud (`drift`).
 //! The MCLQ parse and flat mesh are `benilla_formats::liquid`; the shading is `liquid.wgsl`.
 //!
-//! The reference has three liquid renderers, each with its own arm in the shader: ADT MCLQ, WMO
-//! MLIQ water (`0x6b62e0` category 0, exterior `0x6b6630` or interior `0x6b6420` by the group's
-//! `MOGP.flags & 0x48`: one texture stage, no depth ramp, alpha from a per-vertex authored byte)
-//! and magma/slime.
-//!
-//! The ADT combiner is the asset `Shaders\Pixel\ocean0_s.bls` in `patch.MPQ`:
-//! `rgb = primary·colorTex.rgb + detailTex.rgb + (secondary + 0.25)·detailTex.a`,
-//! `alpha = colorTex.a`. `primary` is the lit vertex colour `clamp(ambient + N·L·sun)`;
-//! `detailTex` is the animated `lake_a`/`ocean_h` frame, near-black RGB and a ripple alpha.
-//! `colorTex` is a 64-row swatch, RGB between the zone's raw `Light.dbc` water rows (IntBand 16/17
-//! river/lake, 14/15 ocean) and alpha between its `LightParams` shallow and deep alphas, filled by
-//! `0x68a830` as `row(i) = c0 + floor(i·(c1−c0)/64)`, so it never reaches the deep endpoint. The
-//! ocean's last row alone is darkened by an HSV `V ×= 0.9` and forced opaque; about 80% of ocean
-//! vertices sample it. The dirty flags `[0xc8117c]`/`[0xc81b70]` clear every world frame
-//! (`0x680b90`/`0x680b97`, refill `0x58acd0`), so colour and opacity track the zone and the clock.
-//!
-//! One per-vertex depth `V` indexes colour and alpha alike: `min(byte/42, 1)` on river/lake
-//! (`0xc81768`, read at `0x68d818` by `0x68d790`), `min(byte/255, 1)` on ocean (`0xc7fcd8`, read
-//! at `0x68d718` by `0x68d690`), both tables built by `0x68c4c0`. `0xc7fbc0`'s `1.6·(i/63)^8` is no
-//! water alpha: it fills the sky glare texture `[0xc7fbb8]` (`0x68c250` via `0x68c4a0`), whose one
-//! liquid binding, `0x685257`, sits in a branch that never runs (`[0xc800ec]` is only ever 0).
+//! Three surfaces draw: ADT MCLQ, WMO MLIQ water (`MOGP.flags & 0x48` picks exterior or interior;
+//! one texture stage, alpha from a per-vertex authored byte) and magma/slime. Water's colour comes
+//! from the zone's `Light.dbc` water rows (IntBand 16/17 river/lake, 14/15 ocean) and `LightParams`
+//! shallow/deep alphas; one per-vertex depth `V` indexes both: `min(byte/42, 1)` on river/lake,
+//! `min(byte/255, 1)` on ocean. (LEFTOVERS row 20: the swatches become absorption in step W3.)
 
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
@@ -52,87 +36,10 @@ pub use hooks::{
 };
 
 // The submodules are private: this list is everything the rest of the client may name.
-/// **Which water look the client draws** — the `waterStyle` CVar's knob, and the only setting in
-/// this subsystem that is a matter of taste rather than of fidelity.
-///
-/// [`WaterStyle::Reference`] is the default and is what every other line under `liquid/` is about:
-/// the 1.12 client's own combine, its swatch, its sheet, its opacity. [`WaterStyle::Stylised`] is
-/// benilla's own — an animated surface normal, a specular glitter path, a Fresnel sky mix and shore
-/// foam, ported from the `water-test` sandbox and described in `liquid.wgsl`'s `stylised_water`. It
-/// keeps the zone's colours, depth and lighting and changes only what is done with them, so it
-/// follows the world's day/night and its zones exactly as the faithful path does.
-///
-/// The switch rewrites lanes and reloads nothing: [`surface::apply_water_style`] rewrites `path.y`
-/// (and `path.w`, [`WaterPipelineCaps::bits`]) on the handful of shared liquid materials when this
-/// resource changes. The lanes are the materials' pipeline key (`LiquidKey`), so a flip moves every
-/// liquid onto the other lane's pipelines; the world camera's view key stays the same on both
-/// lanes (`benilla_water::depth`).
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WaterStyle {
-    /// The 1.12 client's water, which is what the rest of this subsystem implements.
-    Reference,
-    /// benilla's Improved Water: the stylised surface, planar mirrors over flat water and fixed
-    /// cube probes over falls and small pools (the `benilla-water` plugin), with the
-    /// screen-space march a debug option.
-    Stylised,
-}
-
-/// `$WOW_WATER_STYLE=1` boots into Improved Water — the lever for the world viewer, which has no
-/// CVar host, and for captures. Session-only: `cvars` marks the row env-overridden so a run cannot
-/// pin itself into `config.toml`.
-impl Default for WaterStyle {
-    fn default() -> Self {
-        match std::env::var("WOW_WATER_STYLE").as_deref() {
-            Ok("0") | Err(_) => Self::Reference,
-            Ok(_) => Self::Stylised,
-        }
-    }
-}
-
-impl WaterStyle {
-    /// The CVar's parse: 0 is the reference water, anything else Improved Water.
-    pub fn from_cvar(v: f32) -> Self {
-        if v != 0.0 {
-            Self::Stylised
-        } else {
-            Self::Reference
-        }
-    }
-
-    /// Is this benilla's own look, as opposed to the 1.12 client's?
-    pub fn is_stylised(self) -> bool {
-        self == Self::Stylised
-    }
-
-    /// Does this look drive the planar reflection cameras?
-    pub fn wants_mirror(self) -> bool {
-        self.is_stylised()
-    }
-
-    /// Does this look drive the cube probes?
-    pub fn wants_probe(self) -> bool {
-        self.is_stylised()
-    }
-
-    /// What `GetCVar("waterStyle")` answers for this state.
-    pub fn cvar(self) -> &'static str {
-        match self {
-            Self::Reference => "0",
-            Self::Stylised => "1",
-        }
-    }
-
-    /// The shader lane (`LiquidParams.path.y`).
-    pub fn shader_flag(self) -> f32 {
-        f32::from(self.is_stylised())
-    }
-}
-
-/// **How much Improved Water spends** — the `waterQuality` CVar's knob, benilla's own like
-/// [`WaterStyle`]: the reference has one water and no quality dial for it. It reaches the stylised
-/// pipelines as their key's tier (`LiquidKey::tier`, one `WATER_TIER_*` def each), so a switch
-/// moves the materials onto that tier's pipeline, one of the keys the pipeline warm pass compiles
-/// (`LiquidKey::shipped`); the reference lane, magma and slime never read it.
+/// **How much the water spends** — the `waterQuality` CVar's knob, benilla's own. It reaches the
+/// water pipelines as their key's tier (`LiquidKey::tier`, one `WATER_TIER_*` def each), so a
+/// switch moves the materials onto that tier's pipeline, one of the keys the pipeline warm pass
+/// compiles (`LiquidKey::shipped`); magma and slime never read it.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WaterQuality {
     Low,
@@ -142,8 +49,7 @@ pub enum WaterQuality {
 }
 
 /// `$WOW_WATER_QUALITY=<0|1|2>` (or `low`, `medium`, `high`) boots at that tier — the lever the
-/// golden water scenes pin Medium with; anything else is Medium. Session-only, like
-/// `$WOW_WATER_STYLE`.
+/// golden water scenes pin Medium with; anything else is Medium. Session-only.
 impl Default for WaterQuality {
     fn default() -> Self {
         std::env::var("WOW_WATER_QUALITY")
@@ -209,16 +115,6 @@ pub(crate) use surface::{
 };
 pub use surface::{warm_liquid_mesh, LiquidSurface, RippleMap, WaterMapRef};
 
-/// Present when a plugin draws Improved Water (`benilla-water`); without it that option draws the
-/// reference, since the stylised lane alone has no reflection tiers to read.
-#[derive(Resource)]
-pub struct ImprovedWaterPresent;
-
-/// Hold [`WaterStyle::Reference`] while no plugin draws Improved Water.
-fn hold_reference_without_plugin(mut style: ResMut<WaterStyle>) {
-    style.set_if_neq(WaterStyle::Reference);
-}
-
 /// `WOW_FORCE_SUB=<frames>`: hold the camera-eye verdict submerged for the first `<frames>` frames,
 /// then release it, so the wet-to-dry crossing lands on a known frame with no water or server.
 fn forced_submersion_frames() -> u32 {
@@ -259,20 +155,12 @@ impl Plugin for LiquidPlugin {
             .init_resource::<Underwater>()
             .init_resource::<SubmergedEye>()
             .init_resource::<WaterIndex>()
-            .init_resource::<WaterStyle>()
             .init_resource::<WaterQuality>()
             .init_resource::<WaterPipelineCaps>()
             .init_resource::<RippleAniso>()
             .init_resource::<ProbeMarks>()
             // PreUpdate: a surface streamed by last frame's commands is indexed before anyone asks.
             .add_systems(PreUpdate, maintain_water_index)
-            .add_systems(
-                PreUpdate,
-                hold_reference_without_plugin.run_if(
-                    not(resource_exists::<ImprovedWaterPresent>)
-                        .and(resource_changed::<WaterStyle>),
-                ),
-            )
             // The pass images: a water plugin's, published in `WaterPassSet`, or placeholders.
             .add_systems(
                 Startup,
@@ -285,8 +173,8 @@ impl Plugin for LiquidPlugin {
                     .after(WaterPassSet),
             )
             .add_systems(Update, hooks::stamp_world_camera_layers)
-            // The Improved Water's fine ring, for its surface height. After the frame's script
-            // calls, whose `waterStyle` and `waterQuality` callbacks write what it reads.
+            // The water's fine ring, for its surface height. After the frame's script calls,
+            // whose `waterQuality` callback writes what it reads.
             .add_systems(
                 Update,
                 surface::swap_fine_liquids.after(crate::schedule::WorldStage::Present),
@@ -299,18 +187,12 @@ impl Plugin for LiquidPlugin {
                     query::detect_submersion
                         .after(crate::wmo_portal::WmoPvsSet)
                         .in_set(SubmersionVerdict),
-                    // The look toggle and the pipeline variants: change-gated, so the steady state
-                    // schedules nothing and a flip touches the shared materials once. It runs on
-                    // the frame the CVar lands and on the first frame after startup, which is what
-                    // carries a persisted `waterStyle` from `config.toml` onto materials built
-                    // before it was read.
-                    // After the frame's script calls, whose `waterStyle` callback writes it.
-                    surface::apply_water_style
+                    // The pipeline variants: change-gated, so the steady state schedules nothing
+                    // and a change touches the shared materials once. After the frame's script
+                    // calls, whose `waterQuality` callback writes the tier.
+                    surface::apply_water_caps
                         .after(crate::schedule::WorldStage::Present)
-                        .run_if(
-                            resource_changed::<WaterStyle>
-                                .or(resource_changed::<WaterPipelineCaps>),
-                        ),
+                        .run_if(resource_changed::<WaterPipelineCaps>),
                     // The ripple map's anisotropy: a change re-uploads the map and rebuilds every
                     // liquid bind group, so it runs on a tier change and once the map exists.
                     surface::apply_ripple_aniso
@@ -346,8 +228,8 @@ impl Plugin for LiquidPlugin {
 }
 
 /// Name, at startup, every per-stage binding limit the liquid pipelines exceed on this device.
-/// There is one liquid layout for both looks, so over a limit every liquid pipeline fails, the
-/// reference water's with the rest, and its draws drop with only a pipeline error in the log.
+/// There is one liquid layout for every pipeline, so over a limit every liquid pipeline fails, and
+/// its draws drop with only a pipeline error in the log.
 ///
 /// A liquid pipeline binds the two view groups, the mesh group (`model_only`: no skin, morph or
 /// lightmap) and the material group, which `StandardMaterial` and `LiquidExt` share because

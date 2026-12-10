@@ -1,6 +1,6 @@
 //! MONKEY (p0 MonkeyFrame): the graphics programme's per-frame parameter block.
 //!
-//! One resource, [`MonkeyFrame`], that any system may write (fog model, wind, wetness, benders).
+//! One resource, [`MonkeyFrame`], that any system may write (fog, wind, wetness, benders).
 //! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 16 rows
 //! appended to the shared light buffer right after the point-light table, so the offsets of every
 //! row before it never move. The WGSL mirror is `benilla::monkey_frame::MonkeyFrame`
@@ -17,7 +17,7 @@
 //! | 0 `fog_a` | height_fog_density, height_fog_height, height_fog_falloff | curve_blend |
 //! | 1 `fog_b` | sun_fog_rgb | sun_fog_strength |
 //! | 2 `fog_c` | end_fog_rgb | end_fog_distance |
-//! | 3 `fog_d` | fog_model (0 classic; Modern = the scene fog end, yd, ≥ 1), sun_fog_angle, sun dir oct.x | sun dir oct.y |
+//! | 3 `fog_d` | the scene fog end (yd), sun_fog_angle, sun dir oct.x | sun dir oct.y |
 //! | 4 `wind_a` | dir_x, dir_y, base_heading (rad) | gust |
 //! | 5 `wind_b` | travel (yd, wrapped), sway_strength, grass_strength | tree_strength |
 //! | 6 `wet_a` | rain_rate, wetness, ripple_time_s | snow |
@@ -49,22 +49,11 @@ pub const MONKEY_FRAME_ROWS: usize = 21;
 /// How many benders (grass/foliage pushers: the player and nearby units) the block carries.
 pub const MAX_BENDERS: usize = 8;
 
-/// The fog model selector, `fog_d.x`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FogModel {
-    /// Today's linear 1.12 fog, byte-identical.
-    #[default]
-    Classic,
-    /// The FOG lane's modern model (height / sun / end-colour / curve fog).
-    Modern,
-}
-
 /// The per-frame programme parameters. Write the fields your lane owns through
 /// `ResMut<MonkeyFrame>`; leave the rest alone. See the module docs for the packed layout.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MonkeyFrame {
     // ── FOG lane (rows 0-3) ──
-    pub fog_model: FogModel,
     pub height_fog_density: f32,
     /// World Y (Bevy space, yd) of the height-fog plane.
     pub height_fog_height: f32,
@@ -77,8 +66,8 @@ pub struct MonkeyFrame {
     pub sun_fog_angle: f32,
     /// MONKEY (fog): the sun direction (Bevy space), octahedral-encoded (`fog_model::oct_encode`).
     pub sun_fog_dir: [f32; 2],
-    /// MONKEY (fog): the scene fog end (yd) the Modern law applies to; packed as `fog_d.x`, so an
-    /// interior WMO span (a different end) stays classic.
+    /// MONKEY (fog): the scene fog end (yd); packed as `fog_d.x`, so the shader knows the scene's
+    /// span from an interior WMO's (a different end), which keeps its own colour.
     pub fog_scene_end: f32,
     /// Gamma 0..1.
     pub end_fog_rgb: [f32; 3],
@@ -150,11 +139,6 @@ impl MonkeyFrame {
     /// The packed rows. `time_of_day` (0..1) and `night` (0..1) are the packer's own inputs.
     pub fn pack(&self, time_of_day: f32, night: f32) -> [[f32; 4]; MONKEY_FRAME_ROWS] {
         let mut rows = [[0.0f32; 4]; MONKEY_FRAME_ROWS];
-        // MONKEY (fog): Modern packs the scene fog end (never below 1) as its flag.
-        let model = match self.fog_model {
-            FogModel::Classic => 0.0,
-            FogModel::Modern => self.fog_scene_end.max(1.0),
-        };
         rows[0] = [
             self.height_fog_density,
             self.height_fog_height,
@@ -166,7 +150,7 @@ impl MonkeyFrame {
         let e = self.end_fog_rgb;
         rows[2] = [e[0], e[1], e[2], self.end_fog_distance];
         rows[3] = [
-            model,
+            self.fog_scene_end,
             self.sun_fog_angle,
             self.sun_fog_dir[0],
             self.sun_fog_dir[1],
@@ -231,7 +215,6 @@ mod tests {
     #[test]
     fn fields_land_in_their_documented_rows() {
         let f = MonkeyFrame {
-            fog_model: FogModel::Modern,
             height_fog_density: 1.0,
             height_fog_height: 2.0,
             height_fog_falloff: 3.0,

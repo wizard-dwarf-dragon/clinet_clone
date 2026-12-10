@@ -15,7 +15,6 @@
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
 
-use super::WaterStyle;
 use crate::view::WorldCamera;
 
 /// Make the world camera's depth bindable while the stylised look is on: `liquid::hiz` seeds the
@@ -24,13 +23,7 @@ use crate::view::WorldCamera;
 /// removed: it costs nothing a look without the water's passes can notice, and taking it away
 /// would re-create the texture for nothing on every flip. Written only when missing, so change
 /// detection on the camera stays quiet.
-fn bindable_view_depth(
-    style: Res<WaterStyle>,
-    mut cameras: Query<&mut Camera3d, With<WorldCamera>>,
-) {
-    if !style.is_stylised() {
-        return;
-    }
+fn bindable_view_depth(mut cameras: Query<&mut Camera3d, With<WorldCamera>>) {
     for mut camera_3d in &mut cameras {
         let usages = TextureUsages::from(camera_3d.depth_texture_usages);
         if !usages.contains(TextureUsages::TEXTURE_BINDING) {
@@ -41,7 +34,6 @@ fn bindable_view_depth(
 
 pub(super) fn register(app: &mut App) {
     // Every frame, but it is a query over one camera and a comparison; the write happens once.
-    // After the frame's script calls, whose `waterStyle` callback writes the style.
     app.add_systems(
         Update,
         bindable_view_depth.after(benilla_world::schedule::WorldStage::Present),

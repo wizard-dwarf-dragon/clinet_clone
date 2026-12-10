@@ -23,7 +23,7 @@
 //! Fog integration: the extinction per yard is the fog lane's own density (dawn mist, weather)
 //! scaled by how short the zone's authored fog end is; the in-scatter colour leans toward the
 //! zone fog colour. Interiors (the camera in a WMO room) take no shafts. The Graphics Preset turns
-//! it off on Classic/Low, Medium on Medium, High on High/Ultra (`volumetricLight`), with a
+//! it off on Low, Medium on Medium, High on High/Ultra (`volumetricLight`), with a
 //! `volumetricLightStrength` multiplier.
 //!
 //! No temporal accumulation: the jitter is fixed per pixel and removed by the blur, so a still

@@ -5,7 +5,7 @@
 //!
 //! One liquid layout and one shader file serve every pipeline, and naga validates the whole
 //! composed module, called or not: a helper outside the `WATER_STYLISED` region that names a
-//! symbol inside it fails the reference and magma pipelines, whose draws then drop with nothing
+//! symbol inside it fails the magma and slime pipeline, whose draws then drop with nothing
 //! but a pipeline error in the log. This finds that without a GPU.
 //!
 //! The Bevy modules come from the registry sources of the resolved `bevy_*` packages; where they
@@ -21,7 +21,7 @@ use std::path::Path;
 use benilla_assets::materials::LiquidKey;
 
 /// Every key the tripwire covers: the union of [`LiquidKey::shipped`] over its arguments, and each
-/// stylised one with each combination of the debug variants' bits, which the debug panel and the
+/// water one with each combination of the debug variants' bits, which the debug panel and the
 /// environment allow at once.
 fn covered_keys() -> Vec<LiquidKey> {
     let mut keys = Vec::new();
@@ -37,11 +37,10 @@ fn covered_keys() -> Vec<LiquidKey> {
         .filter(|k| k.composite())
         .flat_map(|k| {
             [LiquidKey::VIEW].map(|bits| {
-                let (y, w) = k.path_lanes();
-                let caps = (w as u16) | (bits >> LiquidKey::CAPS_SHIFT);
+                let caps = (k.path_w() as u16) | (bits >> LiquidKey::CAPS_SHIFT);
                 LiquidKey::from_lanes(
                     bevy::math::Vec4::ZERO,
-                    bevy::math::Vec4::new(0.0, y, 0.0, f32::from(caps)),
+                    bevy::math::Vec4::new(0.0, 0.0, 0.0, f32::from(caps)),
                 )
             })
         })
@@ -68,9 +67,8 @@ fn liquid_wgsl_compiles_for_every_liquid_pipeline() {
     let keys = covered_keys();
     assert_eq!(
         keys.len(),
-        22 + 20,
-        "22 shipped keys and the debug view of each of the stylised 20 (the screen-space \
-         march's variants are gone with it)"
+        21 + 20,
+        "21 shipped keys (magma/slime and 20 water) and the debug view of each water one"
     );
     let mut by_defs: HashMap<Vec<&str>, Vec<LiquidKey>> = HashMap::new();
     for key in keys {

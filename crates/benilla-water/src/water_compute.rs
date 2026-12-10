@@ -53,7 +53,7 @@ use super::look::WaterLook;
 use super::reflect::{WaterReflectBuffer, WaterReflectData};
 use super::scene_color::{WaterSceneColor, WaterSceneColorLabel};
 use super::world_view::{WaterScreenRect, WaterWorldView};
-use super::{WaterPassImages, WaterStyle};
+use super::WaterPassImages;
 
 /// The view pixels per occlusion texel along each axis, by tier: 8 on Low (an eighth of the
 /// resolution), 4 above it (a quarter).
@@ -113,17 +113,16 @@ fn occl_images(size: UVec2) -> (Image, Image) {
     )
 }
 
-/// Keep the occlusion images at the view's size over the tier's scale, and armed only for the
-/// stylised look with the floor occlusion on.
+/// Keep the occlusion images at the view's size over the tier's scale, and armed only with the
+/// floor occlusion on.
 fn drive_floor_occ(
-    style: Res<WaterStyle>,
     quality: Res<WaterQuality>,
     look: Res<WaterLook>,
     mut occ: ResMut<FloorOcc>,
     mut images: ResMut<Assets<Image>>,
     cameras: Query<&Camera, With<crate::view::WorldCamera>>,
 ) {
-    occ.armed = style.is_stylised() && look.floor_occlusion;
+    occ.armed = look.floor_occlusion;
     occ.tier = quality.tier();
     let Ok(camera) = cameras.single() else {
         return;
@@ -258,8 +257,8 @@ pub(crate) struct ComputeFrame {
     tier: u8,
 }
 
-/// This frame's dispatches: the sky floor's cube while the stylised look is armed and water on
-/// screen can show the floor, whatever its occlusion (every stylised fragment reads the cube for
+/// This frame's dispatches: the sky floor's cube while the depth pyramid exists and water on
+/// screen can show the floor, whatever its occlusion (every water fragment reads the cube for
 /// the floor's share); the floor's march over the planes while that floor is occluded too, the
 /// pass armed and a mirror plane active, which is the plane pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,10 +268,10 @@ struct Gates {
     plane: bool,
 }
 
-/// [`Gates`] from the look's and the occlusion's arming, water on screen, what that water's floor
+/// [`Gates`] from the pyramid's presence, the occlusion's arming, water on screen, what that water's floor
 /// wants ([`FloorOnScreen`]) and whether a mirror plane is active.
 fn compute_gates(
-    look_armed: bool,
+    hiz: bool,
     occl_armed: bool,
     water: bool,
     floor: FloorOnScreen,
@@ -280,7 +279,7 @@ fn compute_gates(
 ) -> Gates {
     let march = occl_armed && water && floor.occluded && plane;
     Gates {
-        lut: look_armed && water && floor.sky,
+        lut: hiz && water && floor.sky,
         march,
         plane: march,
     }
@@ -306,7 +305,7 @@ fn prepare_water_compute(
     };
     let plane = |row: u32| data.0[row as usize * 4 + 1] > 0.0;
     let gates = compute_gates(
-        hiz.is_some_and(|h| h.armed),
+        hiz.is_some(),
         occ.armed,
         rect.visible,
         floor.map_or_else(FloorOnScreen::default, |f| *f),
@@ -551,7 +550,7 @@ mod tests {
     fn the_sky_cube_is_built_wherever_the_floor_shows() {
         let floor = |sky, occluded| FloorOnScreen { sky, occluded };
         let gates = |lut, march, plane| Gates { lut, march, plane };
-        // (look armed, occlusion armed, water, floor, plane) -> (cube, march, plane pass)
+        // (pyramid, occlusion armed, water, floor, plane) -> (cube, march, plane pass)
         for (args, want) in [
             (
                 (true, true, true, floor(true, true), true),

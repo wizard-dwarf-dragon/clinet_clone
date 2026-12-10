@@ -1355,7 +1355,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
             L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, world_shadow);
     }
-    // Planar eye-Z fog; other fog modes belong to blends never admitted here. The interior triple
+    // The scene fog (fog_hook.wgsl); other fog modes belong to blends never admitted here. The interior triple
     // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under
     // `[0xca7f00]` (`0x6b5190` for surfaces, `0x6b62e0` for the group's doodads).
     var fog_color = wow_light.fog_color;
@@ -1365,8 +1365,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         fog_span = wow_light.wmo_fog_params.xy;
     }
     if (fog_color.w > 0.5 && (in.word & WORD_FOG_OFF) == 0u) {
-        // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl); classic is bit-identical.
-        rgb = fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, eye_z, in.world_position.xyz,
+        rgb = fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, in.world_position.xyz,
             view.world_position, true, wow_light.monkey);
     }
     // MONKEY (post): SIDN/window light crosses 1.0 only at night and when bloom is armed; the

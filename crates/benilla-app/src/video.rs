@@ -122,13 +122,9 @@ pub(crate) fn boot_windowed_size() -> UVec2 {
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct VideoConfig {
     pub(crate) vsync: bool,
-    /// Water tier: 0 Classic, 1 Enhanced (default), 2 High with opt-in mirror reflections.
+    /// Water tier: 0 Low, 1 Medium, 2 High (default), 3 + planar mirrors.
     /// Published to the water renderer by `dynamic_interior::bridge`.
     pub(crate) water_quality: u8,
-    /// `waterStyle`: `0` the reference's water, `1` benilla's Improved Water
-    /// ([`benilla_world::liquid::WaterStyle`]). The knob reaches the look through
-    /// [`crate::dynamic_interior::bridge`], like every other live graphics dial here.
-    pub(crate) water_style: u8,
     // MONKEY (volumetric fog): live camera raymarch tier: 0 Off, 1 Low, 2 High.
     pub(crate) volumetric_fog: u8,
     /// GFX (froxel volumetrics): how hard tier 3 darkens haze that stands in shadow. 1 is the
@@ -140,7 +136,7 @@ pub(crate) struct VideoConfig {
     pub(crate) sun_shafts: bool,
     // MONKEY (post): zone/day-night LUT grading at the world-to-UI boundary.
     pub(crate) color_grading: bool,
-    // MONKEY (sky): the sky tier: 0 Classic, 1 Enhanced, 2 High (`sky_quality::bridge`).
+    // MONKEY (sky): the sky tier: 0 Standard, 1 High (`sky_quality::bridge`).
     pub(crate) sky_quality: u8,
     // MONKEY (ao): screen-space contact shadows: 0 Off, 1 Low, 2 High.
     // GFX (ssilvb): 3 Indirect Light — the same lane with a visibility bitmask that also
@@ -358,7 +354,6 @@ impl Default for VideoConfig {
             spell_light_gain: 0.25,
             // GFX (water): High — the scenery reflection, measured free (`cvars::REGISTERED`).
             water_quality: 2,
-            water_style: 1,
             // MONKEY (volumetric fog): default to the inexpensive atmosphere.
             volumetric_fog: 1,
             volumetric_fog_shadow: 1.0,
@@ -367,7 +362,7 @@ impl Default for VideoConfig {
             // MONKEY (post): part of the shipped High graphics preset.
             sun_shafts: true,
             color_grading: true,
-            // MONKEY (sky): Classic until a preset or the player picks a tier.
+            // MONKEY (sky): Standard until a preset or the player picks a tier.
             sky_quality: 0,
             // MONKEY (ao): opt-in; the future Graphics preset sets High = 2.
             ambient_occlusion: 0,
@@ -492,7 +487,6 @@ pub(crate) fn on_cvar(
         // MONKEY (lampfog): the two atmospheric tiers bring the defaults weld to 34 pairs.
         // GFX (planar water): 3 is Ultra, the planar mirror (`liquid::reflect::MIRROR_TIER`).
         "waterquality" => cfg.water_quality = v.clamp(0.0, 3.0) as u8,
-        "waterstyle" => cfg.water_style = v.clamp(0.0, 1.0) as u8,
         // MONKEY (volumetric fog): constrain UI/console writes to supported tiers.
         "volumetricfog" => {
             cfg.volumetric_fog = v.clamp(0.0, f32::from(crate::froxel::FROXEL_TIER)) as u8
@@ -503,8 +497,8 @@ pub(crate) fn on_cvar(
         // MONKEY (post): the shafts lane is binary.
         "sunshafts" => cfg.sun_shafts = v != 0.0,
         "colorgrading" => cfg.color_grading = v != 0.0,
-        // MONKEY (sky): the sky tier, clamped to Classic..High.
-        "skyquality" => cfg.sky_quality = v.clamp(0.0, 2.0) as u8,
+        // MONKEY (sky): the sky tier, clamped to Standard..High.
+        "skyquality" => cfg.sky_quality = v.clamp(0.0, 1.0) as u8,
         // MONKEY (ao) / GFX (ssilvb): constrain UI/console writes to supported tiers.
         "ambientocclusion" => {
             cfg.ambient_occlusion = v.clamp(0.0, f32::from(crate::ssao::GI_TIER)) as u8

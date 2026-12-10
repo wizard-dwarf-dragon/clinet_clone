@@ -53,8 +53,8 @@ pub struct CloudExt {
     pub(crate) clock: Buffer,
 }
 
-/// MONKEY (sky): the pipeline key: High compiles `SKY_FX_CLOUDS` into `cloud.wgsl`; below High
-/// the reference's code runs with nothing added.
+/// MONKEY (sky): the pipeline key: High compiles `SKY_FX_CLOUDS` into `cloud.wgsl`; the Standard
+/// tier draws the kernel's texels with nothing added.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CloudFxKey {
     high: bool,
@@ -63,7 +63,7 @@ pub struct CloudFxKey {
 impl From<&CloudExt> for CloudFxKey {
     fn from(e: &CloudExt) -> Self {
         Self {
-            high: e.fx.x >= 1.5,
+            high: e.fx.x >= 0.5,
         }
     }
 }
@@ -208,7 +208,7 @@ pub(super) fn setup_cloud_layer(
         },
         extension: CloudExt {
             texels: image.clone(),
-            // MONKEY (sky): Classic until `update_cloud_fx` reads the tier.
+            // MONKEY (sky): the Standard tier until `update_cloud_fx` reads it.
             fx: Vec4::ZERO,
             lit: Vec4::ZERO,
             clock: clock.0.clone(),
@@ -329,7 +329,7 @@ pub(super) fn update_cloud_fx(
         let q = |v: f32| benilla_assets::quantize(v, 4096.0);
         let sun = light.cloud_colors[0];
         (
-            Vec4::new(f32::from(quality.0), 0.0, q(d.x), q(d.y)),
+            Vec4::new(1.0, 0.0, q(d.x), q(d.y)),
             Vec4::new(q(sun[0]), q(sun[1]), q(sun[2]), q(strength.clamp(0.0, 1.0))),
         )
     } else {

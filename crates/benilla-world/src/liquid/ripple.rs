@@ -1,11 +1,6 @@
-//! The stylised water's ripple map — a generated, seamlessly tiling slope texture.
-//!
-//! **This is not the reference's water and does not pretend to be.** Everything else under
-//! `liquid/` reproduces what the 1.12 client does, byte by byte where the bytes are known; this
-//! file exists to feed the *alternative* look the `waterStyle` CVar selects (see
-//! [`super::WaterStyle`]), and its numbers answer to the eye rather than to `WoW.exe`. The
-//! reference's own animated sheet (`lake_a`/`ocean_h`) is untouched and still drives the faithful
-//! path — the two share a material and a draw, and nothing here can reach the reference look.
+//! The water's ripple map — a generated, seamlessly tiling slope texture. Its numbers answer to
+//! the eye rather than to `WoW.exe`; the authored animated sheet (`lake_a`/`ocean_h`) is read
+//! beside it as painted detail.
 //!
 //! The map holds the *slope* of a smooth noise height field in R/G and the height itself in B:
 //!

@@ -50,8 +50,10 @@ const NEAR: f32 = crate::view::NEARCLIP_DEFAULT;
 /// Vertical FOV in radians (70°), wider than the client camera's [`crate::view::CAM_FOVY`].
 const FOVY: f32 = 1.221_730_5;
 
-/// Builds and runs the world viewer; `build` is the launcher shim's compile-time git stamp.
-pub fn run(build: BuildId) -> AppExit {
+/// Builds and runs the world viewer; `build` is the launcher shim's compile-time git stamp and
+/// `water` the water's passes (`benilla_water`, a crate above this one), added beside the engine
+/// as the client adds them.
+pub fn run(build: BuildId, water: impl Plugin) -> AppExit {
     let mut app = App::new();
     app.insert_resource(build);
 
@@ -122,6 +124,7 @@ pub fn run(build: BuildId) -> AppExit {
 
     // The cut line: the engine's whole plugin group, the same one the client adds.
     app.add_plugins(crate::world_plugins::WorldPlugins);
+    app.add_plugins(water);
     stubs(&mut app);
 
     app.add_plugins(plugin);

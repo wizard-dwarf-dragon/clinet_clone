@@ -70,7 +70,7 @@ const GROUPS: &[(&str, &[Knob])] = &[
             "waterQuality",
             water_quality,
             Choice(&[0, 1, 2]),
-            "0 Classic, 1 Enhanced, 2 High; High adds mirror reflections and costs the most."
+            "0 Low, 1 Medium, 2 High; High adds mirror reflections and costs the most."
         )],
     ),
     ("Light reach", INTERIOR),

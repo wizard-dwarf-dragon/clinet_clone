@@ -40,7 +40,6 @@ use super::hiz::WaterHizConsumers;
 use super::look::WaterLook;
 use super::reflect::{WaterReflectData, PLANE_TOLERANCE};
 use super::world_view::WaterScreenRect;
-use super::WaterStyle;
 use crate::dev_state::DebugState;
 use crate::view::WorldCamera;
 
@@ -269,7 +268,6 @@ fn pyramid_readers(floor: bool) -> WaterHizConsumers {
 /// fragment the eye is above, wherever visible water lies below the eye. `RUST_LOG=benilla_water::floor_share=debug` logs each change.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn drive_floor_readers(
-    style: Res<WaterStyle>,
     look: Res<WaterLook>,
     dev: Res<DebugState>,
     rect: Res<WaterScreenRect>,
@@ -288,7 +286,7 @@ pub(crate) fn drive_floor_readers(
     mut floor: ResMut<FloorOnScreen>,
     mut consumers: ResMut<WaterHizConsumers>,
 ) {
-    let shown = style.is_stylised() && rect.visible;
+    let shown = rect.visible;
     // A debug view wants the floor wherever water is; the grading wherever the eye is above it.
     let forced = dev.water.view != 0;
     let graded = look.grade_strength > 0.0;

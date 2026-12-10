@@ -27,6 +27,3 @@ box = "deep"
 [[row]]
 metric = "stair_step"
 box = "sandbar"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"

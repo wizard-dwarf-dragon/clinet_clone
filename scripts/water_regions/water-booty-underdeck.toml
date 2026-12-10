@@ -16,9 +16,6 @@ box = "pilings"
 [[row]]
 metric = "luma_sd"
 box = "water"
-[[row]]
-metric = "lum_vs_ref"
-box = "water"
 # P1-32: no refracted read pulls the posts into the water under the deck.
 # Views from Medium or High: Low does not refract, and the row reads n/a there.
 [[row]]

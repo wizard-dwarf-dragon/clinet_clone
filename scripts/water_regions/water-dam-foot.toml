@@ -13,7 +13,4 @@ box = "pool"
 metric = "luma_sd"
 box = "pool"
 [[row]]
-metric = "lum_vs_ref"
-box = "pool"
-[[row]]
 metric = "tier_seam"

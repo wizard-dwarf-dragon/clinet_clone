@@ -30,7 +30,6 @@ use benilla_world::liquid::MIRROR2_LANES;
 use super::reflect::{WaterReflect, WaterReflectData};
 use super::water_compute::WaterComputeLabel;
 use super::world_view::WaterWorldView;
-use super::WaterStyle;
 
 /// The chain's levels at most.
 const CHAIN_LEVELS: u32 = 5;
@@ -65,10 +64,9 @@ struct MirrorChainFrame {
     on: [bool; 2],
 }
 
-/// Publish the chains for the frame: a mirror's chain is built while `rough` runs on the stylised
-/// look and that mirror's strength lane is on.
+/// Publish the chains for the frame: a mirror's chain is built while `rough` runs and that
+/// mirror's strength lane is on.
 fn drive_mirror_chain(
-    style: Res<WaterStyle>,
     reflect: Option<Res<WaterReflect>>,
     data: Option<Res<WaterReflectData>>,
     mut frame: ResMut<MirrorChainFrame>,
@@ -76,7 +74,7 @@ fn drive_mirror_chain(
     let (Some(reflect), Some(data)) = (reflect, data) else {
         return;
     };
-    let armed = lever::on(lever::ROUGH) && style.is_stylised();
+    let armed = lever::on(lever::ROUGH);
     frame.cap = [reflect.image.clone(), reflect.image2.clone()];
     frame.chain = [reflect.chain.clone(), reflect.chain2.clone()];
     frame.on = [
