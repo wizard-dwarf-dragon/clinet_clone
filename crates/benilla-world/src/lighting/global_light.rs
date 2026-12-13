@@ -1019,9 +1019,8 @@ fn build_light_data(
             entry.3 = entry.3.map(|c| c * w);
         }
     }
-    // MONKEY (ext light k8): 255, not 256 — index 255 is the shaders' `EXT_SEL_EMPTY` sentinel now
-    // that a draw unit's selection packs eight 8-bit ranks. See [`MAX_LIVE_POINT_LIGHTS`]. The sort
-    // above is nearest-camera-first, so the entry this drops is the farthest of the set.
+    // The live cap, [`MAX_LIVE_POINT_LIGHTS`] (CLAUDE.md LEFTOVERS row 26). The sort above is
+    // nearest-camera-first, so the entries this drops are the farthest of the set.
     pts.truncate(MAX_LIVE_POINT_LIGHTS);
     // GFX (light fade): ramp in whatever has just arrived, whichever rule admitted it. Advanced
     // here, after the truncate, so the ramp only ever runs for lights that are actually packed —
@@ -1717,19 +1716,15 @@ mod tests {
         assert_eq!(m2_light_reach(16.0), 24.0, "the ladder has no upper hole");
     }
 
-    /// MONKEY (ext light k8): the LIVE cap is one short of the SLOT cap, and the blob did not grow.
-    ///
-    /// The two numbers are easy to confuse and the failure mode of confusing them is invisible: a
-    /// light seated at index 255 packs identically to `EXT_SEL_EMPTY` in all three shaders, so the
-    /// draw units that selected it would read "end of list" and quietly drop every rank after it —
-    /// a dark patch with nothing in any log. The second assertion is the other half of the deal
-    /// that bought those bits: widening the selection had to cost the buffer NOTHING, because
-    /// `LightStd430` is mirrored by three shaders plus the portrait booth's frozen studio blob.
+    /// The LIVE cap is one short of the SLOT cap, and the blob keeps its size: `LightStd430` is
+    /// mirrored by the shaders and the portrait booth's studio blob. No shader reads a sentinel
+    /// any more; the cap stays at 255 until GPU light binning replaces it (CLAUDE.md LEFTOVERS
+    /// row 26).
     #[test]
-    fn the_live_point_cap_leaves_the_sentinel_index_free() {
+    fn the_live_point_cap_is_one_short_of_the_slots() {
         assert_eq!(
             MAX_LIVE_POINT_LIGHTS, 255,
-            "255 is EXT_SEL_EMPTY in the three shaders"
+            "the admitted set is unchanged until binning"
         );
         assert_eq!(MAX_LIVE_POINT_LIGHTS, MAX_POINT_LIGHTS - 1);
         // 21 header rows + 2 x 256 point rows, 16 B each.
