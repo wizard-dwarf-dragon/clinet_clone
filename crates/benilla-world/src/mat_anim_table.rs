@@ -14,6 +14,8 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::renderer::RenderQueue;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::lighting::{OffWorldLightBuffers, OffWorldRegion};
+
 /// Slots in the table, row 0 included. A batch whose loop differs by sequence takes a row per
 /// placement (about 145 within half a second of entering Upper Blackrock Spire), and exhaustion
 /// is silent: the batch freezes at its seed. 2048 costs 32 KB per `wow_light`-layout buffer.
@@ -29,13 +31,10 @@ pub(crate) fn region_bytes() -> u64 {
     (MAX_MAT_ANIM_SLOTS * 16) as u64
 }
 
-/// Off-world `wow_light`-layout buffers that also carry the region, by key. A lane whose materials
-/// bind their own light buffer (the UI model tiles) reads `matanim[slot]` from it, so the table is
-/// uploaded there too. The portrait booths are not on it: their zeroed region is the seed pose.
-#[derive(Resource, Clone, Default, ExtractResource)]
-pub struct MatAnimMirrors(
-    pub std::collections::HashMap<&'static str, bevy::render::render_resource::Buffer>,
-);
+// Off-world buffers take this region by registering [`OffWorldRegion::MatAnim`] in
+// [`OffWorldLightBuffers`]: a lane whose materials bind their own light buffer (the UI model tiles,
+// the glue scene) reads `matanim[slot]` from it. The portrait booths are not on it: their zeroed
+// region is the seed pose.
 
 /// The live delta table, `Arc`-shared for a cheap extract and generation-stamped so an unchanged
 /// table uploads nothing.
@@ -116,31 +115,32 @@ pub fn affine_row(q: [f32; 4], scale: [f32; 2]) -> [f32; 4] {
 fn upload_mat_anim(
     queue: Res<RenderQueue>,
     shared: Option<Res<crate::lighting::SharedLightBuffer>>,
-    mirrors: Option<Res<MatAnimMirrors>>,
+    views: Option<Res<OffWorldLightBuffers>>,
     table: Option<Res<MatAnimTable>>,
-    mut last: Local<Option<u64>>,
+    mut last: Local<Option<(u64, u64)>>,
 ) {
     let Some(table) = table else { return };
-    // The gate folds in the mirror count, so a mirror registered after the last write gets rows.
-    let mirrors = mirrors
-        .map(|m| m.0.values().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    let gate = table.generation ^ ((mirrors.len() as u64) << 40);
+    // The registry's generation is in the gate, so a buffer that joins later still gets rows.
+    let gate = (
+        table.generation,
+        views.as_ref().map_or(0, |v| v.generation()),
+    );
     if *last == Some(gate) {
         return;
     }
     *last = Some(gate);
     let rows = bytemuck::cast_slice(table.rows.as_slice());
-    for buffer in shared.iter().map(|s| &s.0).chain(mirrors.iter()) {
+    let off_world = views
+        .iter()
+        .flat_map(|v| v.buffers(OffWorldRegion::MatAnim));
+    for buffer in shared.iter().map(|s| &s.0).chain(off_world) {
         queue.write_buffer(buffer, region_offset(), rows);
     }
 }
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<MatAnimTable>()
-        .init_resource::<MatAnimMirrors>()
-        .add_plugins(ExtractResourcePlugin::<MatAnimTable>::default())
-        .add_plugins(ExtractResourcePlugin::<MatAnimMirrors>::default());
+        .add_plugins(ExtractResourcePlugin::<MatAnimTable>::default());
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             Render,

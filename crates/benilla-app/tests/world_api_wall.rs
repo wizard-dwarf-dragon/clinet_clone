@@ -112,14 +112,15 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("ffx_glow::FfxGlow", "record"),
     ("ffx_glow::GlueFfx", "record"),
     ("final_pass::FinalPassTarget", "record"),
-    ("instance_tint::InstanceTintMirrors", "record"),
     ("instance_tint::InstanceTints", "record"),
     ("interact::PickMesh", "record"),
     ("interact::WorldObject", "record"),
     ("interact::WorldPick", "record"),
     ("interact::cast_pick_ray", "record"),
     ("lighting::LightBlob", "record"),
-    ("lighting::SceneLawMirrors", "record"),
+    ("lighting::OffWorldLightBuffers", "record"),
+    ("lighting::OffWorldRegion", "record"),
+    ("lighting::OffWorldRegions", "record"),
     ("lighting::WorldTime", "record"),
     ("lighting::WowLighting", "record"),
     ("liquid::ProbeMarks", "record"),
@@ -127,7 +128,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("liquid::WATER_RENDER_LAYER", "record"),
     ("liquid::WaterQuality", "record"),
     ("mac_quit::MacQuitPlugin", "record"),
-    ("mat_anim_table::MatAnimMirrors", "record"),
     ("mat_anim_table::MatAnimTable", "record"),
     ("mat_anim_table::affine_row", "record"),
     ("mesh_tag::HIGHLIGHT_BIT", "record"),
@@ -261,7 +261,6 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("ribbons::RibbonSeq", "CLOSE/absorb"),
     ("ribbons::RibbonTrail", "CLOSE/invert"),
     ("ribbons::spawn_ribbon", "CLOSE/absorb"),
-    ("rig_palette::RigPaletteMirrors", "CLOSE/absorb"),
     ("rig_palette::RigPart", "CLOSE/absorb"),
     ("rig_palette::RigStarved", "CLOSE/invert"),
     ("rig_palette::rig_cost_enabled", "CLOSE/absorb"),
@@ -309,7 +308,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
 /// into `video` and `char_select`, so a cluster closes only once its gameplay edge is cut. What
 /// would make this test lie is the other move — publishing engine internals as API to turn the
 /// number green.
-const LEAK_CEILING: usize = 163;
+const LEAK_CEILING: usize = 152;
 
 /// How far under [`LEAK_CEILING`] the count may sit before the test asks for the ceiling to be
 /// lowered: one closure does not fail the gate, a whole stage of work cannot go unrecorded.

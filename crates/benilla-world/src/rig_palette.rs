@@ -16,6 +16,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::renderer::RenderQueue;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::lighting::{OffWorldLightBuffers, OffWorldRegion};
 use crate::mesh_tag::MAX_RIG_SLOTS;
 use crate::vis_chain::VisChainOnly;
 
@@ -77,7 +78,7 @@ pub struct RigPalettes {
     slot_high: usize,
     /// Free bone ranges `(base, len)`, kept sorted by base and coalesced on free.
     free_ranges: Vec<(u32, u32)>,
-    /// Per slot: the rows also reach the booth mirror buffers ([`RigPaletteMirrors`]).
+    /// Per slot: the rows also reach the booth mirror buffers ([`OffWorldRegion::RigPalette`]).
     mirrored: Vec<bool>,
     /// Bone ranges rewritten since the last publish; `.2` = the owning slot was mirrored.
     dirty: Vec<(u32, u32, bool)>,
@@ -444,7 +445,7 @@ impl RigPalettes {
         self.dirty.push((base, len, mirrored));
     }
 
-    /// Flag a booth rig's rows to also reach the mirror buffers ([`RigPaletteMirrors`]).
+    /// Flag a booth rig's rows to also reach the mirror buffers ([`OffWorldRegion::RigPalette`]).
     pub fn mark_mirrored(&mut self, slot: u16) {
         if let Some(m) = self.mirrored.get_mut(slot as usize) {
             *m = true;
@@ -750,12 +751,6 @@ fn publish_rig_palettes(mut palettes: ResMut<RigPalettes>, mut out: ResMut<RigPa
     out.origin_mirror_generation = p.origin_mirror_generation;
 }
 
-/// The glue and portrait booths' studio light buffers, which mirror the palette regions.
-#[derive(Resource, Clone, Default, ExtractResource)]
-pub struct RigPaletteMirrors(
-    pub std::collections::HashMap<&'static str, bevy::render::render_resource::Buffer>,
-);
-
 /// What the last upload put on the GPU; `dirty` is the published `Arc`'s pointer.
 #[derive(Default)]
 struct UploadedGenerations {
@@ -763,6 +758,8 @@ struct UploadedGenerations {
     dirty: u64,
     origin: Option<u64>,
     origin_mirror: Option<u64>,
+    /// The off-world registry's generation: a change re-sends the whole tables to every view.
+    views: Option<u64>,
 }
 
 /// Render world (`PrepareResources`): write the dirty rows, and on change the slot and origin
@@ -770,7 +767,7 @@ struct UploadedGenerations {
 fn upload_rig_palettes(
     queue: Res<RenderQueue>,
     shared: Option<Res<crate::lighting::SharedLightBuffer>>,
-    mirrors: Option<Res<RigPaletteMirrors>>,
+    views: Option<Res<OffWorldLightBuffers>>,
     data: Option<Res<RigPaletteExtract>>,
     mut last: Local<UploadedGenerations>,
 ) {
@@ -781,8 +778,13 @@ fn upload_rig_palettes(
     let dirty_new = last.dirty != dirty_ptr && !data.dirty.is_empty();
     // The 32 KB origin table is written whole; the mirrors gate on their own generation.
     let origin_new = last.origin != Some(data.origin_generation) && !data.origins.is_empty();
-    let origin_mirror_new =
-        last.origin_mirror != Some(data.origin_mirror_generation) && !data.origins.is_empty();
+    // A view that joined or replaced its buffer takes the whole slot and origin tables at once.
+    let views_generation = views.as_ref().map(|v| v.generation());
+    let views_new = last.views != views_generation;
+    let table_new = table_new || views_new;
+    let origin_mirror_new = (last.origin_mirror != Some(data.origin_mirror_generation)
+        || views_new)
+        && !data.origins.is_empty();
     if !table_new && !dirty_new && !origin_new && !origin_mirror_new {
         return;
     }
@@ -791,6 +793,7 @@ fn upload_rig_palettes(
         dirty: dirty_ptr,
         origin: Some(data.origin_generation),
         origin_mirror: Some(data.origin_mirror_generation),
+        views: views_generation,
     };
     let cost_t0 = rig_cost_enabled().then(std::time::Instant::now);
     let mut cost_calls = 0u32;
@@ -804,11 +807,12 @@ fn upload_rig_palettes(
             .map(|&(b, l, _)| (b, l))
             .collect(),
     );
-    // Every target takes the slot table; the booth mirrors take only the mirrored ranges.
-    let targets = shared
-        .iter()
-        .map(|s| (&s.0, false))
-        .chain(mirrors.iter().flat_map(|m| m.0.values().map(|b| (b, true))));
+    // Every target takes the slot table; the off-world views take only the mirrored ranges.
+    let targets = shared.iter().map(|s| (&s.0, false)).chain(
+        views
+            .iter()
+            .flat_map(|v| v.buffers(OffWorldRegion::RigPalette).map(|b| (b, true))),
+    );
     for (buffer, mirror_only) in targets {
         if table_new && !data.table.is_empty() {
             queue.write_buffer(
@@ -959,9 +963,7 @@ fn census_rig_palettes(
 pub fn plugin(app: &mut App) {
     app.init_resource::<RigPalettes>()
         .init_resource::<RigPaletteExtract>()
-        .init_resource::<RigPaletteMirrors>()
         .add_plugins(ExtractResourcePlugin::<RigPaletteExtract>::default())
-        .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
         .add_systems(Update, census_rig_palettes)
         .add_systems(
             PostUpdate,

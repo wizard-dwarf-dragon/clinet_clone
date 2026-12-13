@@ -1483,6 +1483,12 @@ pub(crate) fn spawn_warm_booth(
     (cam, layer)
 }
 
+/// What the portrait and body-pane booths take from the world's uploads.
+const BOOTH_REGIONS: benilla_world::lighting::OffWorldRegions = {
+    use benilla_world::lighting::{OffWorldRegion as R, OffWorldRegions};
+    OffWorldRegions::of(&[R::RigPalette, R::SceneLaw])
+};
+
 /// Startup: one booth per slot, with its image, a model root, and a camera rendering that slot's
 /// layer before the world camera.
 fn setup_booths(
@@ -1491,8 +1497,7 @@ fn setup_booths(
     mut portraits: ResMut<PortraitImages>,
     mut booths: ResMut<Booths>,
     mut booth_light: ResMut<BoothLight>,
-    mut mirrors: ResMut<benilla_world::rig_palette::RigPaletteMirrors>,
-    mut law_mirrors: ResMut<benilla_world::lighting::SceneLawMirrors>,
+    mut off_world: ResMut<benilla_world::lighting::OffWorldLightBuffers>,
     device: Res<bevy::render::renderer::RenderDevice>,
     queue: Res<bevy::render::renderer::RenderQueue>,
 ) {
@@ -1506,16 +1511,15 @@ fn setup_booths(
     booth_light.studio.buffer = Some(light_buffer("wow_portrait_light", studio_light()));
     // The body panes' own light, the reference `<PlayerModel>` widget's.
     booth_light.pane.buffer = Some(light_buffer("wow_model_pane_light", model_pane_light()));
-    // Booth rigs skin from the palette regions of these buffers: register both as mirrors so
-    // the palette upload keeps their regions live, and so they take the world's surface and law
-    // rows.
+    // Booth rigs skin from the palette regions of these buffers, and the booths take the world's
+    // surface and law rows. No tint (a portrait is baked untinted) and no mat-anim (a bake
+    // photographs one instant: the zeroed region is the seed pose).
     for (key, buf) in [
         ("portrait", &booth_light.studio.buffer),
         ("pane", &booth_light.pane.buffer),
     ] {
         if let Some(b) = buf {
-            mirrors.0.insert(key, b.clone());
-            law_mirrors.0.insert(key, b.clone());
+            off_world.register(key, b, BOOTH_REGIONS);
         }
     }
 

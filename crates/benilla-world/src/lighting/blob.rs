@@ -3,10 +3,9 @@
 //! the model shaders' std430 struct. Producers state values and never a row index, so a layout
 //! change cannot strand them. Every off-world scene is lit by the world's own law: a sun, a sky
 //! from the ambient, and point lights in the ordinary light table. Its buffer joins
-//! [`SceneLawMirrors`] so it takes the world's surface and law rows (normal maps, relief, gains).
+//! [`super::OffWorldLightBuffers`] so it takes the world's surface and law rows (normal maps, relief, gains).
 
 use bevy::prelude::*;
-use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
@@ -96,7 +95,8 @@ impl LightBlob {
     }
 
     /// Writes the header rows and the point table in one write. The MonkeyFrame block after the
-    /// table is [`SceneLawMirrors`]' to write.
+    /// table's surface/law rows come from the world's upload
+    /// ([`super::OffWorldRegion::SceneLaw`]).
     pub fn write(&self, queue: &RenderQueue, buffer: &Buffer) {
         let mut head = self.rows.to_vec();
         head.extend_from_slice(&self.points);
@@ -104,13 +104,6 @@ impl LightBlob {
     }
 }
 
-/// Off-world light buffers, by key, that take the world's MonkeyFrame rows 17..=20 every time
-/// they change: how surfaces answer light (normal maps, relief) and the law's gains (`modern`,
-/// whose `.z` marks a buffer lit by the linear law). An off-world scene keeps its own light but
-/// the world's materials and law, so a setting changes it as it changes the world. The scene's
-/// own state (wind, wetness, moon, benders) is not mirrored: those rows stay zero, "off".
-#[derive(Resource, Clone, Default, ExtractResource)]
-pub struct SceneLawMirrors(pub std::collections::HashMap<&'static str, Buffer>);
 #[cfg(test)]
 mod tests {
     use super::*;

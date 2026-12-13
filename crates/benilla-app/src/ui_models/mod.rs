@@ -26,7 +26,7 @@ use benilla_ui::script::{ModelPaneFrame, UiScript};
 use benilla_ui::widget::{FrameHandle, ModelFileFacts, ModelFog, ModelLight, SequenceFacts};
 use benilla_world::doodad_anim::spawn_anim_host;
 use benilla_world::lighting::LightBlob;
-use benilla_world::mat_anim_table::{affine_row, MatAnimMirrors, MatAnimTable};
+use benilla_world::mat_anim_table::{affine_row, MatAnimTable};
 use benilla_world::model_forms::ModelForms;
 use benilla_world::model_render::M2BatchMaterials;
 use benilla_world::particles::buffer::EffectLightOverride;
@@ -34,7 +34,7 @@ use benilla_world::particles::{
     spawn_emitter, EmitClock, EmitterFrames, OwnerLoss, ParticleEmitter,
 };
 use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
-use benilla_world::rig_palette::{RigPaletteMirrors, RigPalettes, RigPart, RigSkin};
+use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
 
 use crate::portrait::{
     booth_view_shape, material_variant, new_target_image_sized, pane_projection, StageRig,
@@ -172,17 +172,14 @@ struct TileLight {
 /// A point light's candidacy range, unbounded: the reference's 4-nearest gather has none.
 const POINT_RANGE: f32 = 1.0e6;
 
-/// The mirror lists every pool buffer joins: the skin palettes and mat-anim rows its tiles read,
-/// and the world's surface and law rows.
-#[derive(bevy::ecs::system::SystemParam)]
-struct PoolMirrors<'w> {
-    palettes: ResMut<'w, RigPaletteMirrors>,
-    anim: ResMut<'w, MatAnimMirrors>,
-    law: ResMut<'w, benilla_world::lighting::SceneLawMirrors>,
-}
+/// What every pool buffer takes from the world's uploads: the skin palettes and mat-anim rows its
+/// tiles read, and the world's surface and law rows. No tint region: a zeroed one is "no tint".
+const POOL_REGIONS: benilla_world::lighting::OffWorldRegions = {
+    use benilla_world::lighting::{OffWorldRegion as R, OffWorldRegions};
+    OffWorldRegions::of(&[R::RigPalette, R::MatAnim, R::SceneLaw])
+};
 
-/// The light pool's mirror keys, one per slot. A key is only ever added: the mat-anim upload
-/// gates on the mirror count, so a set that grew and shrank in one frame could skip an upload.
+/// The light pool's registry keys, one per slot.
 const LIGHT_MIRROR_KEYS: [&str; UI_MODEL_CAM_LAYERS] = [
     "ui_models",
     "ui_models_1",
@@ -210,7 +207,7 @@ impl TileRig {
         scene: TileScene,
         device: &RenderDevice,
         queue: &RenderQueue,
-        mirrors: &mut PoolMirrors,
+        off_world: &mut benilla_world::lighting::OffWorldLightBuffers,
     ) -> usize {
         if let Some(i) = self.lights.iter().position(|l| l.scene == scene) {
             return i;
@@ -223,9 +220,7 @@ impl TileRig {
         let blob = scene.blob();
         let buffer = blob.create(device, "wow_ui_model_light");
         blob.write(queue, &buffer);
-        mirrors.palettes.0.insert(key, buffer.clone());
-        mirrors.anim.0.insert(key, buffer.clone());
-        mirrors.law.0.insert(key, buffer.clone());
+        off_world.register(key, &buffer, POOL_REGIONS);
         self.lights.push(TileLight {
             scene,
             buffer,
@@ -473,7 +468,7 @@ fn setup_tiles(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut mirrors: PoolMirrors,
+    mut off_world: ResMut<benilla_world::lighting::OffWorldLightBuffers>,
 ) {
     let layer = RenderLayers::layer(UI_MODELS_LAYER);
     let mut rig = TileRig {
@@ -481,8 +476,8 @@ fn setup_tiles(
         lights: Vec::new(),
     };
     // Slot 0, the `<Model>` ctor's scene (`0x76c8e0`). A twin binds its own light buffer, whose
-    // palette and mat-anim rows the tiles read, so every pool buffer joins the mirror lists.
-    rig.slot_for(TileScene::default_scene(), &device, &queue, &mut mirrors);
+    // palette and mat-anim rows the tiles read, so every pool buffer joins the off-world registry.
+    rig.slot_for(TileScene::default_scene(), &device, &queue, &mut off_world);
     let light_buf = rig.lights[0].buffer.clone();
     commands.spawn((
         Name::new("ui model tiles camera"),
@@ -599,10 +594,10 @@ struct TileRender<'w> {
     rig: ResMut<'w, TileRig>,
     /// The shared mat-anim table, where the tiles' materials own rows.
     table: ResMut<'w, MatAnimTable>,
-    /// The light pool grows lazily, so the per-frame pass needs the device, queue and mirror lists.
+    /// The light pool grows lazily, so the per-frame pass needs the device, queue and registry.
     device: Res<'w, RenderDevice>,
     queue: Res<'w, RenderQueue>,
-    mirrors: PoolMirrors<'w>,
+    off_world: ResMut<'w, benilla_world::lighting::OffWorldLightBuffers>,
 }
 
 /// The VM edge ([`TileState::adopt_vm`]), ordered ahead of the extract: clearing the bridge in
@@ -748,7 +743,7 @@ fn sync_tiles(
                 },
                 &render.device,
                 &render.queue,
-                &mut render.mirrors,
+                &mut render.off_world,
             )
         })
         .collect();

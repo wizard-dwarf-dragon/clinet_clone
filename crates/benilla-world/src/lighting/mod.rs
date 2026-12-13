@@ -25,8 +25,10 @@ mod relief; // GFX (height blend): the terrain relief row of MonkeyFrame (row 18
 pub use relief::{
     HeightBlend, Parallax, ParallaxShade, HEIGHT_BLEND_SOFTNESS, PARALLAX_DEPTH, PARALLAX_FADE_END,
 };
+mod off_world; // the one registry of off-world light buffers and the regions each takes
+pub use off_world::{OffWorldLightBuffers, OffWorldRegion, OffWorldRegions};
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
-pub use blob::{LightBlob, SceneLawMirrors};
+pub use blob::LightBlob;
 // The two sun directions, read by the water's body optics (`benilla_water`).
 pub use daynight::{celestial_sun_direction, sun_direction};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame

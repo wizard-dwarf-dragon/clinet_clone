@@ -597,6 +597,15 @@ pub(super) fn sync_glue_ffx(
 
 /// Drive the background scene ([`CreateScene`]): load and spawn the race's `UI_*` model, size the
 /// target to the window, seat the character, and hold the booth camera on the scene's camera 0.
+/// What the glue scene's light buffer takes from the world's uploads: all of it. Its rigs skin
+/// from the palette region; its character's modulate colour is the tint region (the char-select
+/// ghost); its materials sample `matanim[slot]`; and it takes the world's surface and law rows
+/// (normal maps, relief, the law's gains).
+const GLUE_SCENE_REGIONS: benilla_world::lighting::OffWorldRegions = {
+    use benilla_world::lighting::{OffWorldRegion as R, OffWorldRegions};
+    OffWorldRegions::of(&[R::RigPalette, R::InstanceTint, R::MatAnim, R::SceneLaw])
+};
+
 #[allow(clippy::type_complexity)]
 pub(super) fn sync_glue_scene(
     mut commands: Commands,
@@ -616,30 +625,24 @@ pub(super) fn sync_glue_scene(
     // One tuple for the 16-SystemParam ceiling.
     particle_assets: (
         ResMut<benilla_world::rig_palette::RigPalettes>,
-        ResMut<benilla_world::rig_palette::RigPaletteMirrors>,
+        ResMut<benilla_world::lighting::OffWorldLightBuffers>,
         ResMut<benilla_world::model_forms::ModelForms>,
         ResMut<Assets<Mesh>>,
-        ResMut<benilla_world::instance_tint::InstanceTintMirrors>,
         ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
         ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
         ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-        ResMut<benilla_world::mat_anim_table::MatAnimMirrors>,
-        ResMut<benilla_world::lighting::SceneLawMirrors>,
     ),
     // The swap gate's inputs ([`PendingSwap`]).
     swap: (Res<GluePreviewBake>, Res<Time<bevy::time::Real>>),
 ) {
     let (
         mut palettes,
-        mut mirrors,
+        mut off_world,
         mut forms,
         mut mesh_assets,
-        mut tint_mirrors,
         mut uv_reg,
         mut tint_reg,
         mut anim_table,
-        mut anim_mirrors,
-        mut law_mirrors,
     ) = particle_assets;
     let (bake, real) = swap;
     let Some(booth) = booths.0.get(GLUE_SLOT) else {
@@ -792,15 +795,7 @@ pub(super) fn sync_glue_scene(
             .light
             .get_or_insert_with(|| blob.create(&device, "wow_create_scene_light"))
             .clone();
-        // The scene's rigs skin from this buffer's palette region.
-        mirrors.0.insert("glue_scene", light.clone());
-        // The per-instance tint region: the glue character's modulate colour is read from here.
-        tint_mirrors.0.insert("glue_scene", light.clone());
-        // The mat-anim delta table: the scene's materials sample `matanim[slot]` from this buffer.
-        // The portrait booths stay off it ([`MatAnimMirrors`]): a bake photographs one instant.
-        anim_mirrors.0.insert("glue_scene", light.clone());
-        // The world's surface and law rows (normal maps, relief, the law's gains).
-        law_mirrors.0.insert("glue_scene", light.clone());
+        off_world.register("glue_scene", &light, GLUE_SCENE_REGIONS);
         blob.write(&queue, &light);
         scene.fog = fog;
         scene.ghost = ghost;

@@ -23,6 +23,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::renderer::RenderQueue;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::lighting::{OffWorldLightBuffers, OffWorldRegion};
 use crate::mesh_tag::MAX_RIG_SLOTS;
 
 /// Bytes per slot in the tint region: one packed `0xFFRRGGBB` word.
@@ -48,16 +49,12 @@ pub fn pack(rgb: [u8; 3]) -> u32 {
     0xff00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
 }
 
-/// Off-world `wow_light`-layout buffers that also carry the tint region, by key; deliberately not
-/// [`crate::rig_palette::RigPaletteMirrors`]' list. Portraits stay off it: the reference bakes one
-/// from a fresh CM2 with colour (1,1,1) and alpha 1 (`0x524f60`, ctor `0x70ea60`, set again at
-/// `0x525261` via `0x47a230`), so a ghost's portrait is untinted, and ours carry the world unit's
-/// rig slot. The glue scene is on it: its character is the instance the reference tints
-/// (`0x472939` into `0x710cf0`, the char-select ghost) and has a slot of its own.
-#[derive(Resource, Clone, Default, ExtractResource)]
-pub struct InstanceTintMirrors(
-    pub std::collections::HashMap<&'static str, bevy::render::render_resource::Buffer>,
-);
+// Off-world buffers take this region by registering [`OffWorldRegion::InstanceTint`] in
+// [`crate::lighting::OffWorldLightBuffers`]. Portraits stay off it: the reference bakes one
+// from a fresh CM2 with colour (1,1,1) and alpha 1 (`0x524f60`, ctor `0x70ea60`, set again at
+// `0x525261` via `0x47a230`), so a ghost's portrait is untinted, and ours carry the world unit's
+// rig slot. The glue scene is on it: its character is the instance the reference tints
+// (`0x472939` into `0x710cf0`, the char-select ghost) and has a slot of its own.
 
 /// The per-slot tint table, indexed by the `MeshTag` rig slot; `Arc`-shared for a cheap extract
 /// and generation-stamped so an untinted world uploads nothing.
@@ -105,31 +102,32 @@ impl InstanceTints {
 fn upload_instance_tints(
     queue: Res<RenderQueue>,
     shared: Option<Res<crate::lighting::SharedLightBuffer>>,
-    mirrors: Option<Res<InstanceTintMirrors>>,
+    views: Option<Res<OffWorldLightBuffers>>,
     tints: Option<Res<InstanceTints>>,
-    mut last: Local<Option<u64>>,
+    mut last: Local<Option<(u64, u64)>>,
 ) {
     let Some(tints) = tints else { return };
-    // The mirror count is in the gate, so a mirror registered after the last write still fills.
-    let mirrors = mirrors
-        .map(|m| m.0.values().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    let gate = tints.generation ^ ((mirrors.len() as u64) << 40);
+    // The registry's generation is in the gate, so a buffer that joins later still fills.
+    let gate = (
+        tints.generation,
+        views.as_ref().map_or(0, |v| v.generation()),
+    );
     if *last == Some(gate) {
         return;
     }
     *last = Some(gate);
     let words = bytemuck::cast_slice(tints.slots.as_slice());
-    for buffer in shared.iter().map(|s| &s.0).chain(mirrors.iter()) {
+    let off_world = views
+        .iter()
+        .flat_map(|v| v.buffers(OffWorldRegion::InstanceTint));
+    for buffer in shared.iter().map(|s| &s.0).chain(off_world) {
         queue.write_buffer(buffer, region_offset(), words);
     }
 }
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<InstanceTints>()
-        .init_resource::<InstanceTintMirrors>()
-        .add_plugins(ExtractResourcePlugin::<InstanceTints>::default())
-        .add_plugins(ExtractResourcePlugin::<InstanceTintMirrors>::default());
+        .add_plugins(ExtractResourcePlugin::<InstanceTints>::default());
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             Render,

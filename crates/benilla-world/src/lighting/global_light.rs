@@ -461,6 +461,7 @@ pub struct SharedLightBuffer(pub Buffer);
 
 /// Registers the light pack, the probe publish, their extracts and the render-world uploads.
 pub(super) fn register(app: &mut App) {
+    super::off_world::plugin(app);
     app.init_resource::<WowLightData>()
         // MONKEY (lampfog): CPU mirror of only the live point rows; not extracted or GPU-bound.
         .init_resource::<ResolvedPointLights>()
@@ -497,9 +498,6 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<super::MonkeyFrame>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
-        // MODERN (lighting): the off-world buffers that take the world's surface and law rows.
-        .init_resource::<super::SceneLawMirrors>()
-        .add_plugins(ExtractResourcePlugin::<super::SceneLawMirrors>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
@@ -1203,30 +1201,30 @@ fn upload_light(
     queue.write_buffer(&buffer.0, 0, bytemuck::bytes_of(&data.0));
 }
 
-/// The MonkeyFrame rows an off-world scene takes from the world ([`super::SceneLawMirrors`]):
+/// The MonkeyFrame rows an off-world scene takes from the world ([`super::OffWorldRegion::SceneLaw`]):
 /// 17 `surf`, 18 `relief`, 19 `relief_b`, 20 `modern`.
 const SCENE_LAW_ROWS: std::ops::RangeInclusive<usize> = 17..=20;
 
-/// Render-world: copy [`SCENE_LAW_ROWS`] into every mirrored off-world buffer when they change,
-/// or when a buffer joins (the gate folds in the mirror count).
+/// Render-world: copy [`SCENE_LAW_ROWS`] into every off-world buffer that takes them when they
+/// change, or when the registry changes (a buffer joins or is replaced).
 fn upload_scene_law_mirrors(
     queue: Res<RenderQueue>,
     data: Option<Res<WowLightData>>,
-    mirrors: Option<Res<super::SceneLawMirrors>>,
-    mut last: Local<Option<([[f32; 4]; 4], usize)>>,
+    views: Option<Res<super::OffWorldLightBuffers>>,
+    mut last: Local<Option<([[f32; 4]; 4], u64)>>,
 ) {
-    let (Some(data), Some(mirrors)) = (data, mirrors) else {
+    let (Some(data), Some(views)) = (data, views) else {
         return;
     };
     let mut rows = [[0.0f32; 4]; 4];
     rows.copy_from_slice(&data.0.monkey[SCENE_LAW_ROWS]);
-    let gate = (rows, mirrors.0.len());
+    let gate = (rows, views.generation());
     if *last == Some(gate) {
         return;
     }
     *last = Some(gate);
     let offset = (std::mem::offset_of!(LightStd430, monkey) + 16 * SCENE_LAW_ROWS.start()) as u64;
-    for buffer in mirrors.0.values() {
+    for buffer in views.buffers(super::OffWorldRegion::SceneLaw) {
         queue.write_buffer(buffer, offset, bytemuck::cast_slice(&rows));
     }
 }
