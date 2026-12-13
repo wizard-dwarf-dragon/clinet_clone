@@ -1614,7 +1614,7 @@ mod tests {
                 "e_sun: vec4<f32>",
                 "look: vec4<f32>",
                 "refr: vec4<f32>",
-                "shadow: vec4<f32>",
+                "reserved: vec4<f32>",
                 "spare: vec4<f32>",
                 "e_sky_foam: vec4<f32>",
                 "e_sun_foam: vec4<f32>",

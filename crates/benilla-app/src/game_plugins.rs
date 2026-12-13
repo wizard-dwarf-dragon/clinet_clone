@@ -726,7 +726,9 @@ pub(crate) mod schedule_tests {
     // the scene-depth resolve) went with it; the Improved Water plugin's run in `Update`.
     // 2026-12-10, 470 -> 417: the 1.12 blob shadow's `PostUpdate` systems are gone (leftover
     // removal; the earlier shadow lanes' own count dropped with them).
-    const POST_UPDATE_CEILING: usize = 417;
+    // 2026-12-13, 417 -> 383: L2b's deleted lanes (entity shade, the interior bake law) and the
+    // model twin syncs ordered by `ModelTwinSync`.
+    const POST_UPDATE_CEILING: usize = 383;
     /// particle `EffectQuads` are most of it. The water cameras and the ripple window against the rig
     /// and pose writers are `Transform` on disjoint lanes. The water's surface summary
     /// (`floor_share::summarise_surfaces`) reads the liquid surfaces' `Mesh3d` against the zfill
@@ -1028,7 +1030,9 @@ pub(crate) mod schedule_tests {
     /// `entities::evict_display_caches`, a `NameCache` writer that only drops display rows; the
     /// pet's family record read a frame either side of it is the same one, and the feed's own
     /// memo repushes whatever moved on the next frame.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_994;
+    /// 2026-12-13, 4994 -> 4926: L2b's deleted lanes (entity shade, prop probes, the interior
+    /// bake law).
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_926;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

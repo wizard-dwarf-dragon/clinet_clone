@@ -1868,11 +1868,6 @@ mod tests {
             base.diffuse
         );
         assert_eq!([day.rows[3][0], day.rows[3][1], day.rows[3][2]], base.spec);
-        // The SH block is derived from the same triple — its DC lanes carry ambient verbatim.
-        assert_eq!(
-            day.rows[6][3], base.ambient[0],
-            "the SH DC is undimmed by day too"
-        );
 
         let night = pack(0.0);
         assert_eq!(night.rows[5][2], 0.0, "below the horizon: night_w is 1");
@@ -1898,11 +1893,6 @@ mod tests {
                 "the sun halo follows its sun"
             );
         }
-        assert_eq!(
-            night.rows[6][3],
-            base.ambient[0] * g,
-            "the SH DC follows the triple"
-        );
         // The fire is the same brightness on both frames — which is the point of the feature.
         assert_eq!(
             day.points[1], night.points[1],

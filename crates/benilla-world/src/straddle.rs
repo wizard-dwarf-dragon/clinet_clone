@@ -443,7 +443,9 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            sync_straddle_twins.after(crate::zfill::sync_zfill_twins),
+            sync_straddle_twins
+                .in_set(crate::model_render::ModelTwinSync)
+                .after(crate::zfill::sync_zfill_twins),
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(

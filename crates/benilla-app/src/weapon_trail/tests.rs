@@ -492,6 +492,8 @@ fn a_hidden_weapon_draws_nothing() {
 #[test]
 fn the_trail_takes_the_scene_ambient() {
     const SKY: [f32; 3] = [0.224, 0.259, 0.290];
+    // `kit_324`'s trail colour, the `0x64f82929` word's RGB bytes.
+    const KIT_RGB: [f32; 3] = [248.0 / 255.0, 41.0 / 255.0, 41.0 / 255.0];
     let mut app = App::new();
     app.init_resource::<Time>()
         .init_resource::<Assets<Image>>()
@@ -530,9 +532,9 @@ fn the_trail_takes_the_scene_ambient() {
     let quads = app.world().resource::<EffectQuads>();
     let draw = quads.draws.first().expect("one draw");
     let v = quads.verts[draw.range.start as usize];
-    for k in 0..3 {
+    for ((c, kit), sky) in v.color.iter().zip(KIT_RGB).zip(SKY) {
         assert!(
-            (v.color[k] / (248.0 / 255.0) - SKY[k]).abs() < 1e-5,
+            (c - kit * sky).abs() < 1e-5,
             "the scene ambient: {:?}",
             v.color
         );

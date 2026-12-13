@@ -999,6 +999,13 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 
 /// The model-render lane's registrations.
 pub fn plugin(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        ModelTwinSync
+            .before(bevy::asset::AssetEventSystems)
+            .before(bevy::transform::TransformSystems::Propagate)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
     // Before `ModelVisSet`, so the authority's pick sees this frame's side, and after the fade
     // resolve. The self feather is unordered: it composes the same marker and can lag one frame
     // as the eye crosses the surface.
@@ -1126,6 +1133,15 @@ pub struct EntityPathWhy(pub &'static str);
 /// The model-`Visibility` authority's set; the first-person self hide runs after it and wins.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelVisSet;
+
+/// `PostUpdate` systems that spawn drawable twins of model parts (the depth-prime and straddle
+/// twins). They run before `AssetEventSystems`, so Bevy's specialization check (after it) sees a
+/// new twin in its spawn frame, and before transform propagation and the visibility check. An
+/// entity with a mesh and a material spawned between that check and the visibility check is
+/// visible without a specialization tick, and `specialize_material_meshes` panics on it. Any
+/// `PostUpdate` system that spawns an entity with a mesh and a material belongs in this set.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelTwinSync;
 
 #[cfg(test)]
 mod tests {
