@@ -1161,7 +1161,7 @@ fn uv_batch(
     let moves = (0..slots).any(|s| fx_period(sub, s) > 0.0);
 
     // Two frozen states: the identity, which a material built with `play_uv = false` seeds
-    // (`sun_scale.zw = (0, 0)`, the authored UVs), and the first key, which `model_material`
+    // (`uv_offset = (0, 0)`, the authored UVs), and the first key, which `model_material`
     // seeds when handed the loop. Rotation and scale stay at the identity in both: a shared
     // material carries only the translation seed.
     let seed = sub.uv_anim.as_ref().map_or([0.0, 0.0], |a| a.sample(0.0));

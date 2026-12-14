@@ -257,7 +257,7 @@ struct UvPart {
     /// Held so the clone lives exactly as long as the tile.
     #[allow(dead_code)]
     material: Handle<WowModelMaterial>,
-    /// The translation row's slot and its seed (`sun_scale.zw`, the loop's sample at 0).
+    /// The translation row's slot and its seed (`uv_offset`, the loop's sample at 0).
     trans: Option<(u16, [f32; 2])>,
     /// The affine row's slot: rotation and scale ([`affine_row`]).
     affine: Option<u16>,
@@ -337,7 +337,7 @@ struct Tile {
     clips: HashMap<u16, (AnimationNodeIndex, usize)>,
     /// The id the player has armed, re-armed only on change.
     armed: Option<u16>,
-    /// The mat-anim row its materials read their cell clip from (`anim_slots.w`); `None` when the
+    /// The mat-anim row its materials read their cell clip from (`anim_rows.w`); `None` when the
     /// table was full, and the tile draws unclipped.
     clip_slot: Option<u16>,
     alpha_parts: Vec<AlphaPart>,
@@ -1173,7 +1173,7 @@ fn sync_tiles(
             (cell.origin.x + cell.size.x) as f32,
             (cell.origin.y + cell.size.y) as f32,
         );
-        // The mesh half of the clip: the tile's row, read through `anim_slots.w`.
+        // The mesh half of the clip: the tile's row, read through `anim_rows.w`.
         if let Some(slot) = tile.clip_slot {
             render.table.set(slot, clip.to_array());
         }
@@ -1524,7 +1524,7 @@ fn build_tile(
     let built = forms.slices(handle);
     let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
 
-    // The cell-clip row, `anim_slots.w` on every material: the clip is per pane and a twin per
+    // The cell-clip row, `anim_rows.w` on every material: the clip is per pane and a twin per
     // (material, light), so every batch draws through a clone of its own.
     let clip_slot = render.table.alloc();
     // Materials first, so a `None` return leaves no half-built tree.
@@ -1563,19 +1563,19 @@ fn build_tile(
             || sub.uv_scale_seq.is_some();
         {
             let mut own = render.mats.materials().get(&twin).cloned()?;
-            own.extension.anim_slots.w = clip_slot.map_or(0.0, f32::from);
-            let seed = [own.extension.sun_scale.z, own.extension.sun_scale.w];
+            own.extension.anim_rows.w = clip_slot.map_or(0, u32::from);
+            let seed = [own.extension.uv_offset.x, own.extension.uv_offset.y];
             let trans = (animated && (sub.uv_anim.is_some() || sub.uv_seq.is_some()))
                 .then(|| render.table.alloc())
                 .flatten()
                 .map(|slot| {
-                    own.extension.anim_slots.x = f32::from(slot);
+                    own.extension.anim_rows.x = u32::from(slot);
                     (slot, seed)
                 });
             let affine = (animated && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some()))
                 .then(|| render.table.alloc())
                 .flatten()
-                .inspect(|&slot| own.extension.anim_slots.z = f32::from(slot));
+                .inspect(|&slot| own.extension.anim_rows.z = u32::from(slot));
             let handle = render.mats.materials().add(own);
             if animated {
                 uv_parts.push(UvPart {

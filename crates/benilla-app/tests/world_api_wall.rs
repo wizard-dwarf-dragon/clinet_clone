@@ -245,7 +245,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("model_render::FarSideTwins", "CLOSE/invert"),
     ("model_render::ModelVisSet", "CLOSE/absorb"),
     ("model_render::far_resolved", "CLOSE/invert"),
-    ("model_render::replace_fog_policy", "CLOSE/absorb"),
+    ("model_render::set_fog_colour", "CLOSE/absorb"),
     ("modkeys::DEV_CHORD", "CLOSE/move-engine"),
     ("modkeys::dev_chord", "CLOSE/move-engine"),
     ("particles::EmitClock", "CLOSE/absorb"),

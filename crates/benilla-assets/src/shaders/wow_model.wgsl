@@ -34,6 +34,7 @@
 // and the per-model rows (rig tables, palettes, mat-anim, waterlines) on the same buffer.
 #import benilla::scene
 #import benilla::model_regions
+#import benilla::surface_bits as sb
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -41,31 +42,26 @@ struct WowFragOut {
     @location(0) color: vec4<f32>,
 }
 
-// Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs).
-//   clutter_fade: x = plateau-end view depth (yd, 0.75·far), y = ramp-zero view depth (the ~70 yd
-//     detail-doodad horizon `[0x867958]`), z = the batch marker bits, w = clutter
-//   model_flags: x = WMO, y = fade blend twin, z = an authored indoor surface (a WMO interior
-//     group or an interior MODD prop), w = unlit (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on an
-//     exterior-group batch)
+// Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs): the
+// adapter's translation of a general `MaterialData` (benilla-render, step M3).
 struct ModelParams {
-    clutter_fade: vec4<f32>,
-    model_flags: vec4<f32>,
-    // x reserved, y = the WMO batch order, zw = the UV-scroll seed.
-    sun_scale: vec4<f32>,
-    // xyz = the animated M2Color tint (identity when static); w = the WMO interior batch class
-    // (0 exterior, 1 INT, 2 TRANS), which weights the SIDN glow.
-    tint: vec4<f32>,
-    // WMO glass, 0 on M2: xyz = the MOMT SIDN (0x10) emissive (gamma /255), w reserved.
-    sidn: vec4<f32>,
-    // Rows of `model_regions::mat_anim`, 0 = identity: x = UV scroll, y = tint, z = texture-transform
-    // affine, w = the UI tile's cell clip.
-    anim_slots: vec4<f32>,
-    // MONKEY (skybox): stage 1 of a two-texture batch: x = 0 none / 1 Mod / 2 Mod2x, z/w = the
-    // matanim rows of its translation and affine.
-    stage1: vec4<f32>,
-    // GFX (normal maps): x = a normal map is bound; strength and fade are `monkey.surf`.
-    // GFX (parallax): y = the batch marches its normal map's alpha (`model_render::marches`).
-    normal_k: vec4<f32>,
+    // x = the surface bits (`benilla::surface_bits`, the adapter's one table), y = the fog colour
+    // (0 scene, 1 black, 2 white, 3 grey, 4 off), z = the second layer (0 none, 1 modulate,
+    // 2 modulate 2x), w = the coplanar layer (the clip-z nudge; 0 = none).
+    surface: vec4<u32>,
+    // xy = the distance fade: plateau-end and fully-faded view depth (yd); ground cover only.
+    distance_fade: vec4<f32>,
+    // xy = the texture offset at t = 0, the seed the UV-scroll row is added to.
+    uv_offset: vec4<f32>,
+    // rgb = the colour tint at t = 0 (white when none), the seed the tint row is added to.
+    color_tint: vec4<f32>,
+    // rgb = the night glow (gamma, /255), weighted by the emission mask bits.
+    emission: vec4<f32>,
+    // Rows of `model_regions::mat_anim`, 0 = identity: x = UV scroll, y = tint, z = texture-
+    // transform affine, w = the UI tile's cell clip.
+    anim_rows: vec4<u32>,
+    // MONKEY (skybox): the second layer's matanim rows: x = translation, y = affine.
+    second_layer_rows: vec4<u32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
 // MONKEY (skybox): stage 1's texture, the fallback image off `WOW_STAGE1`.
@@ -270,7 +266,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     // MONKEY (wind): clutter UV_B is `(height-from-base, per-tuft phase)` authored by clutter.rs;
     // UV_0 and vertex colour alpha retain their texture/cutout meanings.
 #ifdef VERTEX_UVS_B
-    if (m.clutter_fade.w > 0.5) {
+    if (sb::has(m.surface.x, sb::GROUND_COVER)) {
         let world = p_cam + view.world_position;
         p_cam += wind_hook::grass_offset(
             world, vertex.uv_b.x, vertex.uv_b.y, view.world_position, scene::settings()
@@ -278,10 +274,10 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     }
 #endif
     // MONKEY (wind): a retained tree inside its fade band renders here with the same anchor/field
-    // maths, to avoid a pop. MONKEY (fix-wind): the leaf-batch marker is material bit 14
-    // (`model_render::FOLIAGE_WIND_MARKER`), never a MeshTag bit (bit 18 aliases the lane weight
-    // and the interior probe slot, so doorway units and interior props swayed).
-    if ((u32(m.clutter_fade.z) & 16384u) != 0u && m.clutter_fade.w <= 0.5) {
+    // maths, to avoid a pop. MONKEY (fix-wind): the leaf-batch marker is the material's
+    // `WIND_TREE` bit, never a MeshTag bit (bit 18 aliases the lane weight and the interior probe
+    // slot, so doorway units and interior props swayed).
+    if (sb::has(m.surface.x, sb::WIND_TREE) && !sb::has(m.surface.x, sb::GROUND_COVER)) {
         let world = p_cam + view.world_position;
         p_cam += wind_hook::tree_offset(
             world, frame_origin, view.world_position, scene::settings()
@@ -294,13 +290,13 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
         view.view_from_world[2].xyz,
     );
     out.position = view.clip_from_view * vec4<f32>(view_rot * p_cam, 1.0);
-    // WMO batch order (`sun_scale.y`, 0 off WMO): the reference layers coplanar batches by MOBA
+    // The coplanar layer (`surface.w`; a WMO's batch order, 0 off WMO): the reference layers coplanar batches by MOBA
     // draw order under depth-write + LEQUAL; Bevy reorders draws, so a later batch must win the
     // reverse-Z GreaterEqual test. Scaling clip z by (1 + n·2⁻²³) raises z/w by n ULPs. Uniform
     // data, not a `DepthBiasState`, which would make every batch index its own pipeline.
-    out.position.z *= 1.0 + m.sun_scale.y * 1.1920929e-7;
+    out.position.z *= 1.0 + f32(m.surface.w) * 1.1920929e-7;
 #ifdef WOW_SKY_DEPTH
-    // The WMO-skybox lane (`clutter_fade.z` bit 13): clip z = 0 is reverse-Z infinitely far, so
+    // The draw-at-infinity lane (`AT_INFINITY`, a WMO skybox): clip z = 0 is reverse-Z infinitely far, so
     // the world always draws over the sky shell (`benilla_world::sky_order`).
     out.position.z = 0.0;
 #endif
@@ -316,13 +312,13 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv;
-    // Env-mapped batches (`clutter_fade.z` bit 12; `texture_unit_lookup[texCoordSet] > 2` at
+    // Env-mapped batches (`UV_SPHERE`; `texture_unit_lookup[texCoordSet] > 2` at
     // `0x70b8bd`) generate their texcoord per vertex as `Model2.bls` does: in view space
     // R = normalize(P − 2(P·N)N), uv = R.xy·0.5 + 0.5 (`0x70b8d0`). The reference view basis
     // (`0x5c3e70`) and Bevy's −Z-forward one differ only in z, so R.xy needs no fixup.
 #ifdef VERTEX_POSITIONS
 #ifdef VERTEX_NORMALS
-    if ((u32(m.clutter_fade.z) & 4096u) != 0u) {
+    if (sb::has(m.surface.x, sb::UV_SPHERE)) {
         let p_view = view_rot * p_cam;
         let n_view = normalize(view_rot * out.world_normal);
         let refl = normalize(p_view - 2.0 * dot(p_view, n_view) * n_view);
@@ -363,9 +359,9 @@ fn nm_cam_offset(frag: vec4<f32>) -> vec3<f32> {
 fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The UI model tile's cell clip: the reference gives each `<Model>` pane its widget rect as the
     // viewport; our panes share an atlas, so the tile passes its cell as a mat-anim row
-    // (`anim_slots.w`, `[min.x, min.y, max.x, max.y]` in atlas texels) and this is the scissor.
-    if (m.anim_slots.w > 0.5) {
-        let r = model_regions::mat_anim(u32(m.anim_slots.w));
+    // (`anim_rows.w`, `[min.x, min.y, max.x, max.y]` in atlas texels) and this is the scissor.
+    if (m.anim_rows.w != 0u) {
+        let r = model_regions::mat_anim(m.anim_rows.w);
         if (in.position.x < r.x || in.position.y < r.y
             || in.position.x > r.z || in.position.y > r.w) {
             discard;
@@ -381,11 +377,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
 #ifdef WOW_WATER_CLIP
     // The straddle split: a translucent model crossing its water plane draws on each side of the
-    // water pass (the far copy has `clutter_fade.z` bit 11) and each copy keeps its half, the
+    // water pass (the far copy has `FAR_SIDE`) and each copy keeps its half, the
     // reference's `M2UseClipPlanes` plane at the waterline. In sync with `straddle::keeps`.
     let water_clip = model_regions::water_clip((mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu);
     if (water_clip.y != 0.0) {
-        let far_copy = (u32(m.clutter_fade.z) & 2048u) != 0u;
+        let far_copy = sb::has(m.surface.x, sb::FAR_SIDE);
         let keep_side = select(water_clip.y, -water_clip.y, far_copy);
         if (keep_side * (in.world_position.y - water_clip.x) < 0.0) {
             discard;
@@ -393,7 +389,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
 #endif
     // Rebuild Bevy's `VertexOutput` with the M2 texture transform (in sync with
-    // `tex_anim::uv_transform`): uv' = R((uv + t − p) ⊙ s) + p, p = (½, ½), t = `sun_scale.zw`
+    // `tex_anim::uv_transform`): uv' = R((uv + t − p) ⊙ s) + p, p = (½, ½), t = `uv_offset.xy`
     // plus its mat-anim delta, R and s from the affine row `[cos − 1, sin, sx − 1, sy − 1]`.
     var vo: VertexOutput;
     vo.position = in.position;
@@ -402,11 +398,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #ifdef VERTEX_UVS_A
     // An env-mapped coordinate takes no UV animation: the reference excludes an env stage from
     // `textureTransform`.
-    if ((u32(m.clutter_fade.z) & 4096u) != 0u) {
+    if (sb::has(m.surface.x, sb::UV_SPHERE)) {
         vo.uv = in.uv;
     } else {
-        let uv_t = in.uv + m.sun_scale.zw + model_regions::mat_anim(u32(m.anim_slots.x)).xy;
-        let affine = model_regions::mat_anim(u32(m.anim_slots.z));
+        let uv_t = in.uv + m.uv_offset.xy + model_regions::mat_anim(m.anim_rows.x).xy;
+        let affine = model_regions::mat_anim(m.anim_rows.z);
         let d = (uv_t - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0 + affine.z, 1.0 + affine.w);
         let c = 1.0 + affine.x;
         vo.uv = vec2<f32>(0.5 + d.x * c - d.y * affine.y, 0.5 + d.x * affine.y + d.y * c);
@@ -426,12 +422,12 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // GFX (parallax): march the view ray into the batch's relief (its normal map's alpha, the
     // DepthMaps depth) and re-sample the colour where it lands, as static_gx does for the same
     // scenery once it settles there (fading placements, the batches it declines, game objects).
-    // The CPU marks only batches that can (`normal_k.y`: an opaque, lit, repeating world texture
+    // The CPU marks only batches that can (`RELIEF`: an opaque, lit, repeating world texture
     // with a map; never creatures, characters or items, whose skins are atlases). `par_on` is
     // uniform (a material flag and the frame's depth), so the colour and the normal map take
     // explicit gradients of the UNSHIFTED footprint inside it and keep Bevy's implicit sample
     // outside it: `parallax 0` and every unmarked batch draw exactly as before.
-    let par_on = m.normal_k.y > 0.5 && scene::settings().relief.z > 0.0;
+    let par_on = sb::has(m.surface.x, sb::RELIEF) && scene::settings().relief.z > 0.0;
     // The UV the normal map reads; the sun share and the crevice term (1 = none).
     var uv_n = vec2<f32>(0.0);
     var par_sun = 1.0;
@@ -472,8 +468,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         );
 #ifdef VERTEX_COLORS
         base_color = vo.color * pbr_bindings::material.base_color * texel;
-        // A WMO's output alpha is the texel's alone (see below).
-        if (m.model_flags.x > 0.5) {
+        // Baked-light vertex colours (a WMO's MOCV): the output alpha is the texel's alone (below).
+        if (sb::has(m.surface.x, sb::BAKED_LIGHT)) {
             base_color.a = texel.a;
         }
 #else
@@ -483,7 +479,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         // The sun march runs outdoors only, and leaves with the sun at night like the realtime
         // shadow it joins.
         let shade = scene::settings().relief_b;
-        if (shade.x > 0.0 && m.model_flags.z < 0.5) {
+        // TEMPORARY gate (LEFTOVERS row 30, M3b): INDOORS skips the march.
+        if (shade.x > 0.0 && !sb::has(m.surface.x, sb::INDOORS)) {
             let ps = parallax_hook::parallax_self_shadow_flat(
                 normal_texture, pbr_bindings::base_color_sampler, hit, gx, gy, ray, shade.x,
             );
@@ -501,7 +498,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // output alpha is tex.a alone. Bevy folds the vertex alpha into base_color, so re-sample the
     // texel alpha: dividing the fold back out loses everything where MOCV.a ≈ 0.
 #ifdef VERTEX_COLORS
-    if (m.model_flags.x > 0.5 && !par_on) {
+    if (sb::has(m.surface.x, sb::BAKED_LIGHT) && !par_on) {
 #ifdef VERTEX_UVS_A
         base_color.a = textureSampleBias(
             pbr_bindings::base_color_texture,
@@ -521,7 +518,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // wgpu has no sampler LOD bias and the sampler is shared with unbiased batches, so it goes on
     // this sample. Clutter's tint is white and it has no vertex colour (`* vo.color` is for
     // batches that do).
-    if (m.clutter_fade.w > 0.5) {
+    if (sb::has(m.surface.x, sb::GROUND_COVER)) {
 #ifdef VERTEX_UVS_A
         var biased = textureSampleBias(
             pbr_bindings::base_color_texture,
@@ -539,9 +536,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // camera-space texgen (`0x6b2b80`), so the boundary is a view plane, not a sphere; the ramp is
     // a bilinear read of the 64-texel table `4·(63 − col)` (`0x6b2320`). It multiplies the alpha
     // the cutout tests (ALPHAREF `detailDoodadAlpha` = 128).
-    if (m.clutter_fade.w > 0.5) {
+    if (sb::has(m.surface.x, sb::GROUND_COVER)) {
         let z_eye = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let u = (z_eye - m.clutter_fade.x) / max(m.clutter_fade.y - m.clutter_fade.x, 0.001);
+        let u = (z_eye - m.distance_fade.x) / max(m.distance_fade.y - m.distance_fade.x, 0.001);
         let ramp = clamp((254.0 - 256.0 * u) / 255.0, 0.0, 252.0 / 255.0);
         base_color.a = base_color.a * ramp;
     }
@@ -551,13 +548,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #ifdef WOW_STAGE1
 #ifdef VERTEX_UVS_B
     {
-        let t1 = model_regions::mat_anim(u32(m.stage1.z));
-        let a1 = model_regions::mat_anim(u32(m.stage1.w));
+        let t1 = model_regions::mat_anim(m.second_layer_rows.x);
+        let a1 = model_regions::mat_anim(m.second_layer_rows.y);
         let d1 = (in.uv_b + t1.xy - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0 + a1.z, 1.0 + a1.w);
         let c1 = 1.0 + a1.x;
         let uv1 = vec2<f32>(0.5 + d1.x * c1 - d1.y * a1.y, 0.5 + d1.x * a1.y + d1.y * c1);
         let s1 = textureSampleBias(stage1_texture, stage1_sampler, uv1, view.mip_bias);
-        let k1 = select(1.0, 2.0, m.stage1.x > 1.5);
+        let k1 = select(1.0, 2.0, m.surface.z == 2u);
         base_color = vec4<f32>(base_color.rgb * s1.rgb * k1, base_color.a * s1.a);
     }
 #endif
@@ -590,8 +587,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     );
     // The blend twin re-applies its source's cutout: the reference scales ALPHAREF with the fade,
     // so the cutoff stays tex.a < 224/255 on the unfaded alpha. Only for a source batch that
-    // alpha-tests (bit 10): ALPHAREF keys on the stored blend mode.
-    if ((u32(m.clutter_fade.z) & 1024u) != 0u && base_color.a < VANILLA_ALPHA_KEY) {
+    // alpha-tests (`TWIN_CUTOUT`): ALPHAREF keys on the stored blend mode.
+    if (sb::has(m.surface.x, sb::TWIN_CUTOUT) && base_color.a < VANILLA_ALPHA_KEY) {
         discard;
     }
     // The depth-prime twin (`M2UseZFill`) masks colour writes, so only the discards above shape its
@@ -599,11 +596,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // '_tmp'").
     let faded_alpha = base_color.a * obj_fade;
     // An unlit batch emits (`light_hook::emitted`); every other batch takes the linear law.
-    let is_emissive = m.model_flags.w > 0.5;
+    let is_emissive = sb::has(m.surface.x, sb::UNLIT);
     let base = alpha_discard(pbr_input.material, base_color);
 
     // --- Lighting --------------------------------------------------------------------------------
-    let is_clutter = m.clutter_fade.w > 0.5;
+    let is_clutter = sb::has(m.surface.x, sb::GROUND_COVER);
     let L = scene::to_sun();
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     let n_unbent = wow_normalize(pbr_input.world_normal);
@@ -615,7 +612,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #ifdef VERTEX_UVS_A
     // `surf.x` = 0 (the `normalMaps` cvar off) skips it entirely.
     let surf = scene::settings().surf;
-    if (m.normal_k.x > 0.5 && surf.x > 0.0) {
+    if (sb::has(m.surface.x, sb::NORMAL_MAP) && surf.x > 0.0) {
         // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
         // tangent frame from screen derivatives, since no mesh carries tangents.
         let n_front = select(-n_m2, n_m2, is_front);
@@ -677,8 +674,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
     // face); a face is lit on its own side, so undo it.
     let n_lit = select(-n_m2, n_m2, is_front);
-    let is_wmo = m.model_flags.x > 0.5;
-    let is_interior = m.model_flags.z > 0.5;
+    // Baked-light vertex colours: a WMO surface (the only content that authors them).
+    let is_wmo = sb::has(m.surface.x, sb::BAKED_LIGHT);
+    // TEMPORARY (LEFTOVERS rows 9, 17, 22): an authored indoor surface.
+    let is_interior = sb::has(m.surface.x, sb::INDOORS);
     // MONKEY (shadow hook): the realtime terms of the one sun/moon map
     // (`shadow_hook::realtime_shadow_moonlit`): x the sun's visibility, y the night sky's, z the
     // moonlight's; 1 (inert) by day for the moon, with the feature off, and past the map.
@@ -732,8 +731,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     player_moon_lit = terms_frag.z;
 #endif
 
-    // `m.tint` plus its mat-anim delta is the animated M2Color tint.
-    let anim_tint = m.tint.rgb + model_regions::mat_anim(u32(m.anim_slots.y)).xyz;
+    // The colour tint plus its mat-anim delta is the animated M2Color tint.
+    let anim_tint = m.color_tint.rgb + model_regions::mat_anim(m.anim_rows.y).xyz;
     let albedo = base.rgb * anim_tint;
     // The hover/target highlight (tag bit 31): the scene's ambient added as extra light, lit or
     // unlit. Sampled live: a unit's tag has no slot to hold a colour, and the ambient moves slowly.
@@ -765,17 +764,17 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         var sidn_w = 1.0;
 #ifdef VERTEX_COLORS
         if (is_wmo) {
-            albedo_g = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0)) * m.tint.rgb;
+            albedo_g = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0)) * m.color_tint.rgb;
             filter_g = vec3<f32>(1.0);
-            if (is_interior && m.tint.w > 1.5) {
+            if (sb::has(m.surface.x, sb::EMIT_VERTEX_ALPHA)) {
                 sidn_w = in.color.a;
             }
         }
 #endif
-        if (is_interior && is_wmo && m.tint.w > 0.5 && m.tint.w < 1.5) {
+        if (sb::has(m.surface.x, sb::EMIT_NONE)) {
             sidn_w = 0.0;
         }
-        let sidn_e = m.sidn.rgb * (scene::night() * sidn_w);
+        let sidn_e = m.emission.rgb * (scene::night() * sidn_w);
         // How indoors this fragment is: 1 for an authored indoor surface (an interior WMO group,
         // an interior MODD prop); for an entity the classifier's verdict, tag bit 14 with the
         // crossfade weight it ramps over ~half a second as the anchor crosses a portal (bits
@@ -808,8 +807,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the
     // animated M2Color nor the body tint reaches it. Its alpha still does, through the lerp below.
-    let is_mod = (u32(m.clutter_fade.z) & 128u) != 0u;
-    let is_mod2x = (u32(m.clutter_fade.z) & 256u) != 0u;
+    let is_mod = sb::has(m.surface.x, sb::MODULATE);
+    let is_mod2x = sb::has(m.surface.x, sb::MODULATE_2X);
     if ((is_mod || is_mod2x) && !is_wmo) {
         rgb = base.rgb;
     }
@@ -817,7 +816,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // MONKEY (wet): rain on sky-exposed WMO/M2 surfaces (wet_hook.wgsl); interior, unlit,
     // Mod/Mod2x, additive and dry = untouched.
     let wet_dry = is_interior || interior_fogged || is_emissive || is_mod || is_mod2x
-        || (u32(m.clutter_fade.z) & 4u) != 0u;
+        || sb::has(m.surface.x, sb::ADDITIVE);
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
     let wet_open = scene::rain_open(in.world_position.xyz);
     let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
@@ -829,13 +828,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             L, scene::sun_color(), scene::fog().color, player_shadow);
     }
 
-    // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`
-    // bits 4-6, the M2 state setter `0x70baf0`): 0 scene, 1 black (additive), 2 white (Mod),
-    // 3 grey (Mod2x), 4 unfogged (render flag 0x02). Tag bit 30, not the static `model_flags.z`,
+    // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch fog colour (`surface.y`,
+    // the M2 state setter `0x70baf0`): 0 scene, 1 black (additive), 2 white (Mod),
+    // 3 grey (Mod2x), 4 unfogged (render flag 0x02). Tag bit 30, not the static `INDOORS` bit,
     // selects the interior triple: WMO content by the per-group `[0xca7f00]` gate on the pushes
     // `0x6b5190`/`0x6b62e0`, an entity M2 by its node's classification (`0x71c110`, `[node+0xc]`).
     let fog = scene::fog_for(interior_fogged);
-    let fog_policy = (u32(m.clutter_fade.z) >> 4u) & 7u;
+    let fog_policy = m.surface.y;
     if (fog.on && fog_policy != 4u) {
         var fog_rgb = fog.color;
         if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
@@ -848,13 +847,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 
 
     var out: WowFragOut;
-    // Output alpha is tex × fade. Opaque intent (`clutter_fade.z` bit 3) pins it to 1: a no-op
+    // Output alpha is tex × fade. The opaque guard (`OPAQUE_GUARD`) pins it to 1: a no-op
     // under correct pipeline state, and a guard for macOS/Metal with an extra camera, where an
     // opaque draw can bind a blending pipeline and show the BLP's garbage alpha.
-    let opaque_intent = (u32(m.clutter_fade.z) & 8u) != 0u;
-    // Additive (`clutter_fade.z` bit 2, the bit `specialize` keys the (ONE, ONE) blend on): the
+    let opaque_intent = sb::has(m.surface.x, sb::OPAQUE_GUARD);
+    // Additive (`ADDITIVE`, the bit `specialize` keys the (ONE, ONE) blend on): the
     // alpha weight folds into the colour here, in gamma, as the reference weights its source.
-    let is_additive = (u32(m.clutter_fade.z) & 4u) != 0u;
+    let is_additive = sb::has(m.surface.x, sb::ADDITIVE);
     var out_rgb = rgb;
     if (is_additive) {
         out_rgb = out_rgb * faded_alpha;

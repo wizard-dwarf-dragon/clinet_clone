@@ -346,7 +346,7 @@ pub(crate) struct AffineLoops {
 
 impl SkyMatLane {
     /// Allocate the rows for a batch and write their slots into every material it draws with
-    /// (`anim_slots.x` UV, `.y` tint, `.z` affine). A full table leaves the batch at its seed.
+    /// (`anim_rows.x` UV, `.y` tint, `.z` affine). A full table leaves the batch at its seed.
     pub(crate) fn register(
         sub: &benilla_formats::RenderSubmesh,
         uv: Option<Arc<benilla_formats::UvAnim>>,
@@ -385,11 +385,11 @@ impl SkyMatLane {
                     .first()
                     .and_then(|handle| {
                         crate::model_render::lazy::with_material_mut(materials, handle.id(), |m| {
-                            [m.extension.sun_scale.z, m.extension.sun_scale.w]
+                            [m.extension.uv_offset.x, m.extension.uv_offset.y]
                         })
                     })
                     .unwrap_or([0.0, 0.0]);
-                write(materials, &|m| m.extension.anim_slots.x = f32::from(slot));
+                write(materials, &|m| m.extension.anim_rows.x = u32::from(slot));
                 lane.uv = Some((slot, seed, uv));
             }
         }
@@ -397,7 +397,7 @@ impl SkyMatLane {
         let scale = sub.uv_scale_seq.as_ref().and_then(|s| s.seq(None)).cloned();
         if rot.is_some() || scale.is_some() {
             if let Some(slot) = table.alloc() {
-                write(materials, &|m| m.extension.anim_slots.z = f32::from(slot));
+                write(materials, &|m| m.extension.anim_rows.z = u32::from(slot));
                 lane.affine = Some((slot, AffineLoops { rot, scale }));
             }
         }
@@ -407,11 +407,15 @@ impl SkyMatLane {
                     .first()
                     .and_then(|handle| {
                         crate::model_render::lazy::with_material_mut(materials, handle.id(), |m| {
-                            [m.extension.tint.x, m.extension.tint.y, m.extension.tint.z]
+                            [
+                                m.extension.color_tint.x,
+                                m.extension.color_tint.y,
+                                m.extension.color_tint.z,
+                            ]
                         })
                     })
                     .unwrap_or([1.0, 1.0, 1.0]);
-                write(materials, &|m| m.extension.anim_slots.y = f32::from(slot));
+                write(materials, &|m| m.extension.anim_rows.y = u32::from(slot));
                 lane.tint = Some((slot, seed, tint));
             }
         }
@@ -419,13 +423,17 @@ impl SkyMatLane {
         if let Some(st) = &sub.stage1 {
             if let Some(uv) = st.uv_anim.clone() {
                 if let Some(slot) = table.alloc() {
-                    write(materials, &|m| m.extension.stage1.z = f32::from(slot));
+                    write(materials, &|m| {
+                        m.extension.second_layer_rows.x = u32::from(slot)
+                    });
                     lane.stage1_uv = Some((slot, uv));
                 }
             }
             if st.uv_rot.is_some() || st.uv_scale.is_some() {
                 if let Some(slot) = table.alloc() {
-                    write(materials, &|m| m.extension.stage1.w = f32::from(slot));
+                    write(materials, &|m| {
+                        m.extension.second_layer_rows.y = u32::from(slot)
+                    });
                     lane.stage1_affine = Some((
                         slot,
                         AffineLoops {

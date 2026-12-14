@@ -109,7 +109,7 @@ impl EffectFog {
         }
     }
 
-    /// The `0x70baf0` fog policy a model material packs in `clutter_fade.z` bits 4..7.
+    /// The `0x70baf0` fog policy a model material carries as its fog colour number (`surface.y`).
     pub fn from_model_policy(policy: u32) -> Self {
         match policy {
             1 => EffectFog::Black,

@@ -554,11 +554,38 @@ impl WorldAssets {
     ) -> Handle<WowModelMaterial> {
         // Ground clutter passes its own cutoff (128/255); everything else takes the M2 alpha key.
         let cutoff = alpha_cutoff.unwrap_or(VANILLA_ALPHA_KEY_REF);
-        // Ground-clutter fade: near is 0.75 of far, the client's ratio.
-        let clutter_fade = match fade_far {
-            Some(far) => Vec4::new(far * 0.75, far, 0.0, 1.0),
-            None => Vec4::ZERO,
+        // The surface in general terms (M3). Ground clutter is ground cover: it sways as grass
+        // and fades by distance, near = 0.75 of far (the client's ratio).
+        let record = benilla_render::MaterialData {
+            blend: match blend {
+                ModelBlend::Opaque => benilla_render::Blend::Opaque,
+                ModelBlend::AlphaTest => benilla_render::Blend::Cutout,
+                ModelBlend::Blend => benilla_render::Blend::Blended,
+                ModelBlend::Mod => benilla_render::Blend::Modulate,
+                ModelBlend::Mod2x => benilla_render::Blend::Modulate2x,
+            },
+            two_sided,
+            vertex_colors: if is_wmo {
+                benilla_render::VertexColors::BakedLight
+            } else {
+                benilla_render::VertexColors::Tint
+            },
+            distance_fade: fade_far.map_or([0.0; 2], |far| [far * 0.75, far]),
+            wind: if fade_far.is_some() {
+                benilla_render::Wind::Grass
+            } else {
+                benilla_render::Wind::None
+            },
+            ..Default::default()
         };
+        // No opaque guard here, as before M3; the depth and fog stay the defaults.
+        let lanes = WowModelExt::lanes_of(
+            &record,
+            crate::materials::ModelDraw {
+                fade_twin: is_fade_variant,
+                ..Default::default()
+            },
+        );
         let resolved = texture.and_then(|t| {
             self.texture(t, wrap, images)
                 .map(|h| (normalize_path(t), h))
@@ -613,24 +640,15 @@ impl WorldAssets {
         let handle = materials.add(WowModelMaterial {
             base,
             extension: WowModelExt {
-                clutter_fade,
-                // x = WMO (FFP N·L × MOCV), y = the fade blend twin (no caller passes it here).
-                model_flags: Vec4::new(
-                    if is_wmo { 1.0 } else { 0.0 },
-                    if is_fade_variant { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
-                ),
-                // Clutter takes the entity family; no selector of its own.
-                sun_scale: Vec4::new(1.0, 0.0, 0.0, 0.0),
-                tint: Vec4::ONE, // clutter has no animated M2Color tint and is not a WMO batch
-                sidn: Vec4::ZERO, // clutter is never SIDN/WINDOW glass (WMO-only)
-                anim_slots: Vec4::ZERO,
-                // MONKEY (skybox): no second stage.
-                stage1: Vec4::ZERO,
+                surface: lanes.surface,
+                distance_fade: lanes.distance_fade,
+                uv_offset: lanes.uv_offset,
+                color_tint: lanes.color_tint,
+                emission: lanes.emission,
+                anim_rows: UVec4::ZERO,
+                second_layer_rows: UVec4::ZERO,
                 stage1_texture: None,
                 scene_light: self.shared_light.clone(),
-                normal_k: Vec4::ZERO,
                 normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: self.torch.depth.clone(),

@@ -10,9 +10,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 
-use super::{model_material, zfill_material, MaterialCache};
+use super::{model_material, zfill_material, BatchLoops, MaterialCache};
 use crate::lighting::SharedLightBuffer;
 use crate::static_gx::TorchShared;
+use crate::wow_material::WowBatch;
 
 /// The engine's one `WowModelMaterial` dedup cache, swept by distance and cleared on a map change;
 /// an evicted entry costs a rebuild, never a wrong material, as [`super::MatKey`] is complete.
@@ -108,29 +109,33 @@ impl M2BatchMaterials<'_> {
     ) -> Option<SkyboxBatch> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
+        let path = crate::wow_material::texture_path(texture.as_ref());
+        let material = crate::wow_material::describe(&WowBatch {
+            // An M2, whichever building names it: no MOBA class, no SIDN.
+            wmo: false,
+            interior: false,
+            wmo_class: None,
+            sidn: None,
+            window: false,
+            // Never writes depth, and never skips the test.
+            no_depth_write: true,
+            no_depth_test: false,
+            batch_order: order,
+            // The sky lane, seeded by the loops it plays.
+            sky: true,
+            uv0: uv.map_or([0.0; 2], |a| a.sample(0.0)),
+            tint0: tint.map_or([1.0; 3], |a| a.sample(0.0)),
+            ..WowBatch::of_render(sub, path.as_deref())
+        });
         let mut mk = |fade: bool| {
             model_material(
                 &mut self.cache.0,
                 &mut self.materials,
                 texture.clone(),
-                sub.blend,
-                sub.two_sided,
-                false, // an M2, whichever building names it
-                false,
-                sub.emissive,
-                sub.additive,
+                &material,
                 fade,
-                true,  // never writes depth
-                false, // …and never skips the test
-                sub.fog_policy,
-                sub.env_map,
-                order,
                 // MONKEY (skybox): the loops' `Arc`s, which the material key identifies them by.
-                uv,
-                tint,
-                None, // M2: no MOBA class, no SIDN
-                None,
-                true, // the sky lane
+                BatchLoops { uv, rgb: tint },
                 &light,
                 &torch,
                 None, // one shared sky material — no per-sequence channel to key on
@@ -153,27 +158,23 @@ impl M2BatchMaterials<'_> {
     pub fn sky_fog_cone(&mut self, order: u16) -> Option<Handle<WowModelMaterial>> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
+        let material = crate::wow_material::describe(&WowBatch {
+            blend: ModelBlend::Blend,
+            two_sided: true,
+            emissive: true,       // unlit
+            no_depth_write: true, // never writes depth, and always tests it
+            fog_policy: benilla_formats::FogPolicy::Off,
+            batch_order: order,
+            sky: true, // the sky lane
+            ..Default::default()
+        });
         Some(model_material(
             &mut self.cache.0,
             &mut self.materials,
             None,
-            ModelBlend::Blend,
-            true,
+            &material,
             false,
-            false,
-            true, // unlit
-            false,
-            false,
-            true,  // never writes depth
-            false, // …and always tests it
-            benilla_formats::FogPolicy::Off,
-            false,
-            order,
-            None,
-            None,
-            None,
-            None,
-            true, // the sky lane
+            BatchLoops::default(),
             &light,
             &torch,
             None,
@@ -263,30 +264,25 @@ impl M2BatchMaterials<'_> {
     ) -> Option<BatchVariants> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
+        // A composite sheet: never a WMO batch nor an authored indoor surface (the classifier
+        // tags the body), never unlit or additive, ordinary depth; opaque or alpha-cut, which
+        // the byte table fogs to the scene; no env map (ArmorReflect reaches a character through
+        // its held items' batches); one sheet, no batch order, no texture transform or tint loop.
+        let path = crate::wow_material::texture_path(Some(&texture));
+        let material = crate::wow_material::describe(&WowBatch {
+            texture_path: path.as_deref(),
+            blend,
+            two_sided,
+            ..Default::default()
+        });
         let mut mk = |fade: bool| {
             model_material(
                 &mut self.cache.0,
                 &mut self.materials,
                 Some(texture.clone()),
-                blend,
-                two_sided,
-                false, // a composite sheet is never a WMO batch
-                false, // …nor an authored indoor surface (the classifier tags the body)
-                false, // …never UNLIT
-                false, // …nor additive
+                &material,
                 fade,
-                false, // …nor depth-write/test disabled: body and hair are ordinary geometry
-                false,
-                // Body and hair are opaque or alpha-cut, which the byte table fogs to the scene.
-                benilla_formats::FogPolicy::Scene,
-                // No env map: ArmorReflect reaches a character through its held items' batches.
-                false,
-                0,     // a composite is one sheet, not a batch in an authored order
-                None,  // …with no texture transform
-                None,  // …and no animated M2Color tint
-                None,  // worn/held part: light selection anchors at the instance origin
-                None,  // M2 carries no MOMT SIDN colour
-                false, // a character composite is never a skybox
+                BatchLoops::default(),
                 &light,
                 &torch,
                 None, // a composite sheet carries no animated UV/tint channel at all
@@ -361,30 +357,25 @@ impl M2BatchMaterials<'_> {
         light: &Buffer,
         torch: &TorchBinds,
     ) -> Handle<WowModelMaterial> {
+        // A billboard card culls by the material's `0x04` flag, like any other batch; the
+        // interior bit is the authored one (WMO groups only). The sky lane overrides the batch's
+        // depth state, so only `Self::skybox` builds it.
+        let uv = play_uv.then_some(sub.uv_anim.as_ref()).flatten();
+        let path = crate::wow_material::texture_path(texture.as_ref());
+        let material = crate::wow_material::describe(&WowBatch {
+            batch_order: order,
+            ..WowBatch::of_model(sub, path.as_deref(), uv)
+        });
         model_material(
             &mut self.cache.0,
             &mut self.materials,
             texture,
-            sub.blend,
-            // A billboard card culls by the material's `0x04` flag, like any other batch.
-            sub.two_sided,
-            sub.wmo_batch.is_some(),
-            // The authored interior bit (WMO groups only).
-            sub.interior,
-            sub.emissive,
-            sub.additive,
+            &material,
             fade,
-            sub.no_depth_write,
-            sub.no_depth_test,
-            sub.fog_policy,
-            sub.env_map,
-            order,
-            play_uv.then_some(sub.uv_anim.as_ref()).flatten(),
-            sub.rgb_anim.as_ref(),
-            sub.wmo_batch,
-            sub.sidn,
-            // The sky lane overrides the batch's depth state, so only `Self::skybox` builds it.
-            false,
+            BatchLoops {
+                uv,
+                rgb: sub.rgb_anim.as_ref(),
+            },
             light,
             torch,
             // The ENTITY lane's batches (units, GameObjects, held items): shared per batch, as

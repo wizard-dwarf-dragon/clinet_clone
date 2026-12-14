@@ -126,11 +126,11 @@ fn collect_batches(
         .iter()
         .filter(|(_, obj, _, _)| obj.id == want)
         .map(|(e, _, part, mat)| {
-            // The WMO batch order rides in the material's `sun_scale.y` (`model_render`), the
+            // The WMO batch order rides in the material's coplanar layer (`surface.w`), the
             // number `WOW_PICK` names a batch by.
             let order = materials
                 .get(&mat.0)
-                .map_or(-1, |m| m.extension.sun_scale.y as i32);
+                .map_or(-1, |m| m.extension.surface.w as i32);
             (e, order, format!("{:?}", part.blend), None)
         })
         .collect();

@@ -568,14 +568,20 @@ fn build_skybox(
                     .texture
                     .as_deref()
                     .and_then(|t| world_assets.texture(t, (st.wrap_x, st.wrap_y), &mut images));
-                let mode = if st.mod2x { 2.0 } else { 1.0 };
+                // The second layer's blend, as its record names it.
+                let mode = if st.mod2x {
+                    benilla_render::SecondLayer::Modulate2x
+                } else {
+                    benilla_render::SecondLayer::Modulate
+                };
                 let mut with_stage1 = |h: &Handle<WowModelMaterial>| {
                     let mut m = crate::model_render::lazy::with_material_mut(
                         mats.materials(),
                         h.id(),
                         |m| m.clone(),
                     )?;
-                    m.extension.stage1 = Vec4::new(mode, 0.0, 0.0, 0.0);
+                    m.extension.surface.z = mode as u32;
+                    m.extension.second_layer_rows = UVec4::ZERO;
                     m.extension.stage1_texture = tex1.clone();
                     Some(mats.materials().add(m))
                 };
@@ -706,7 +712,7 @@ fn build_fog_cone(
     let slot = table.alloc();
     if let Some(slot) = slot {
         crate::model_render::lazy::with_material_mut(mats.materials(), material.id(), |m| {
-            m.extension.anim_slots.y = f32::from(slot);
+            m.extension.anim_rows.y = u32::from(slot);
         });
     }
     let entity = commands

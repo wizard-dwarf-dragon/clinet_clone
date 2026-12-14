@@ -160,53 +160,29 @@ pub fn spawn_model_entities(
         let per_seq = sub.uv_seq.is_some() || sub.rgb_seq.is_some();
         let seq_owner = per_seq.then_some(rig_root).flatten();
         // M3: the batch in general terms, which both draw paths take.
-        let texture_path = sub
-            .texture
-            .as_ref()
-            .and_then(|t| t.path())
-            .and_then(|p| p.path().to_str().map(str::to_owned));
+        let texture_path = crate::wow_material::texture_path(sub.texture.as_ref());
         let material = crate::wow_material::describe(&crate::wow_material::WowBatch {
-            texture_path: texture_path.as_deref(),
-            blend: sub.blend,
-            additive: sub.additive,
-            emissive: sub.emissive,
             two_sided,
-            fog_policy: sub.fog_policy,
-            env_map: sub.env_map,
-            no_depth_write: sub.no_depth_write,
-            no_depth_test: sub.no_depth_test,
             wmo: is_wmo,
             interior,
-            wmo_class: sub.wmo_batch,
-            sidn: sub.sidn,
-            window: sub.window,
             batch_order,
-            uv0: sub.uv_anim.as_ref().map_or([0.0; 2], |a| a.sample(0.0)),
-            tint0: sub.rgb_anim.as_ref().map_or([1.0; 3], |a| a.sample(0.0)),
             sky: false, // the world streamer never spawns a skybox
-            foliage_wind: false,
+            ..crate::wow_material::WowBatch::of_model(
+                sub,
+                texture_path.as_deref(),
+                sub.uv_anim.as_ref(),
+            )
         });
         let cutout = model_material(
             mat_cache,
             materials,
             sub.texture.clone(),
-            sub.blend,
-            two_sided,
-            is_wmo,
-            interior,
-            sub.emissive,
-            sub.additive,
+            &material,
             false,
-            sub.no_depth_write,
-            sub.no_depth_test,
-            sub.fog_policy,
-            sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-            batch_order,
-            sub.uv_anim.as_ref(),
-            sub.rgb_anim.as_ref(),
-            sub.wmo_batch,
-            sub.sidn,
-            false, // the world streamer never spawns a skybox
+            crate::model_render::BatchLoops {
+                uv: sub.uv_anim.as_ref(),
+                rgb: sub.rgb_anim.as_ref(),
+            },
             light,
             torch,
             seq_owner,
@@ -226,57 +202,39 @@ pub fn spawn_model_entities(
                 mat_cache,
                 materials,
                 sub.texture.clone(),
-                sub.blend,
-                two_sided,
-                is_wmo,
-                interior,
-                sub.emissive,
-                sub.additive,
+                &material,
                 true,
-                sub.no_depth_write,
-                sub.no_depth_test,
-                sub.fog_policy,
-                sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-                batch_order,
-                sub.uv_anim.as_ref(),
-                sub.rgb_anim.as_ref(),
-                sub.wmo_batch,
-                sub.sidn,
-                false, // the world streamer never spawns a skybox
+                crate::model_render::BatchLoops {
+                    uv: sub.uv_anim.as_ref(),
+                    rgb: sub.rgb_anim.as_ref(),
+                },
                 light,
                 torch,
                 seq_owner,
             )
         };
         // MONKEY (fix-wind): a classified exterior tree/bush leaf batch gets marked copies of both
-        // materials for its fade-band exile (`FOLIAGE_WIND_MARKER`), so only those entity draws
+        // materials for its fade-band exile (`Wind::Tree`), so only those entity draws
         // sway; the plain pair stays on every other path.
         let wind_seed = (!interior
             && !steady_interior_prop
             && crate::static_gx::foliage_wind_batch(&object.label, sub.blend, is_wmo))
         .then(|| {
+            let leaf = benilla_render::MaterialData {
+                wind: benilla_render::Wind::Tree,
+                ..material
+            };
             let mut wind_mat = |fade: bool| {
-                crate::model_render::foliage_model_material(
+                model_material(
                     mat_cache,
                     materials,
                     sub.texture.clone(),
-                    sub.blend,
-                    two_sided,
-                    is_wmo,
-                    interior,
-                    sub.emissive,
-                    sub.additive,
+                    &leaf,
                     fade,
-                    sub.no_depth_write,
-                    sub.no_depth_test,
-                    sub.fog_policy,
-                    sub.env_map,
-                    batch_order,
-                    sub.uv_anim.as_ref(),
-                    sub.rgb_anim.as_ref(),
-                    sub.wmo_batch,
-                    sub.sidn,
-                    false,
+                    crate::model_render::BatchLoops {
+                        uv: sub.uv_anim.as_ref(),
+                        rgb: sub.rgb_anim.as_ref(),
+                    },
                     light,
                     torch,
                     seq_owner,

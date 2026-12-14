@@ -4,6 +4,7 @@
 //! The WGSL is embedded (`embedded://benilla_assets/shaders/…`), not served: a relative path would
 //! resolve against the host binary's `AssetPlugin::file_path` and render nothing elsewhere.
 
+use benilla_render::MaterialData;
 use bevy::image::Image;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
@@ -88,96 +89,151 @@ pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 pub type WowModelMaterial = ExtendedMaterial<StandardMaterial, WowModelExt>;
 
 /// Pipeline-specialization key for [`WowModelExt`]: the depth and blend states Bevy's `AlphaMode`
-/// cannot express. `fade` (`model_flags.y`) is the M2 doodad fade twin and `clutter`
-/// (`clutter_fade.w`) ground clutter; both fade opacity with depth-write on, as the reference does.
+/// cannot express, read from the surface bits ([`crate::surface_bits`]). `fade` is the fade twin
+/// and `clutter` ground cover; both fade opacity with depth-write on, as the reference does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WowModelKey {
     fade: bool,
     clutter: bool,
-    /// Additive glow card (`clutter_fade.z` bit 2).
+    /// Additive glow card.
     additive: bool,
-    /// M2 render flag 0x10, no depth write (`clutter_fade.z` bit 0).
     no_depth_write: bool,
-    /// M2 render flag 0x08, no depth test (`clutter_fade.z` bit 1).
     no_depth_test: bool,
-    /// The multiply blends, Mod and Mod2x (`clutter_fade.z` bits 7/8).
+    /// The multiply blends.
     modulate: bool,
     modulate2x: bool,
-    /// The depth-prime twin (`clutter_fade.z` bit 9, `model_render::zfill_material`).
+    /// The depth-prime twin (`model_render::zfill_material`).
     zfill: bool,
-    /// Far side of the water plane (`clutter_fade.z` bit 11).
+    /// Far side of the water plane.
     far_side: bool,
-    /// The WMO-skybox lane (`clutter_fade.z` bit 13, `model_render::SKY_DEPTH_MARKER`), a key axis
-    /// because only this model's depth is pinned.
+    /// Drawn at infinity (a WMO skybox), a key axis because only this model's depth is pinned.
     sky_depth: bool,
-    /// MONKEY (skybox): a second texture stage (`stage1.x`), the `WOW_STAGE1` shader def.
+    /// MONKEY (skybox): a second texture layer, the `WOW_STAGE1` shader def.
     stage1: bool,
-    // The WMO batch order is deliberately not a key axis (a pipeline per batch index stalls a
-    // city's first sight): the file-order layering (`0x6b4f10`/`0x6b5190`) rides `sun_scale.y`.
+    // The coplanar layer is deliberately not a key axis (a pipeline per batch index stalls a
+    // city's first sight): the file-order layering (`0x6b4f10`/`0x6b5190`) rides `surface.w`.
 }
 
 impl From<&WowModelExt> for WowModelKey {
     fn from(e: &WowModelExt) -> Self {
-        let markers = e.clutter_fade.z as u32;
+        use crate::surface_bits as sb;
+        let has = |bit| e.surface.x & bit != 0;
         Self {
-            fade: e.model_flags.y > 0.5,
-            clutter: e.clutter_fade.w > 0.5,
-            additive: markers & 4 != 0,
-            no_depth_write: markers & 1 != 0,
-            no_depth_test: markers & 2 != 0,
-            modulate: markers & 0x80 != 0,
-            modulate2x: markers & 0x100 != 0,
-            zfill: markers & 0x200 != 0,
-            far_side: markers & 0x800 != 0,
-            sky_depth: markers & 0x2000 != 0,
-            stage1: e.stage1.x > 0.5,
+            fade: has(sb::FADE_TWIN),
+            clutter: has(sb::GROUND_COVER),
+            additive: has(sb::ADDITIVE),
+            no_depth_write: has(sb::NO_DEPTH_WRITE),
+            no_depth_test: has(sb::NO_DEPTH_TEST),
+            modulate: has(sb::MODULATE),
+            modulate2x: has(sb::MODULATE_2X),
+            zfill: has(sb::ZFILL),
+            far_side: has(sb::FAR_SIDE),
+            sky_depth: has(sb::AT_INFINITY),
+            stage1: e.surface.z != 0,
         }
     }
 }
 
+/// The Bevy adapter's own drawing choices for one model material: never in the records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModelDraw {
+    /// The fade blend twin every fade rides.
+    pub fade_twin: bool,
+    /// The fade twin of a cutout source keeps the cutout on its unfaded alpha.
+    pub twin_cutout: bool,
+    /// The depth-prime twin.
+    pub zfill: bool,
+    /// Pin the output alpha to 1 (a guard for Metal, where an opaque draw has bound a blending
+    /// pipeline with an extra camera).
+    pub opaque_guard: bool,
+    /// A normal map is bound.
+    pub normal_map: bool,
+}
+
+impl WowModelExt {
+    /// The adapter's translation of a material record into the model shader's `surface` word: the
+    /// bits (shared and model-only, plus the private ones in `draw`), the fog colour, the second
+    /// layer and the coplanar layer. The relief marches only with a bound normal map.
+    pub fn surface_of(m: &MaterialData, draw: ModelDraw) -> UVec4 {
+        use crate::surface_bits as sb;
+        let bits = sb::shared_bits(m)
+            | sb::model_bits(m)
+            | (u32::from(draw.opaque_guard) * sb::OPAQUE_GUARD)
+            | (u32::from(draw.fade_twin) * sb::FADE_TWIN)
+            | (u32::from(draw.twin_cutout) * sb::TWIN_CUTOUT)
+            | (u32::from(draw.zfill) * sb::ZFILL)
+            | (u32::from(draw.normal_map) * sb::NORMAL_MAP)
+            | (u32::from(draw.normal_map && m.relief) * sb::RELIEF);
+        UVec4::new(
+            bits,
+            m.fog as u32,
+            m.second_layer as u32,
+            u32::from(m.coplanar_layer),
+        )
+    }
+
+    /// A model material's uniforms from its record: [`Self::surface_of`] and the record's plain
+    /// values. Animation rows start at 0 (identity) until a sampler registers the material.
+    pub fn lanes_of(m: &MaterialData, draw: ModelDraw) -> ModelLanes {
+        let [r, g, b] = m.color_tint;
+        let [er, eg, eb] = m.emission;
+        ModelLanes {
+            surface: Self::surface_of(m, draw),
+            distance_fade: Vec4::new(m.distance_fade[0], m.distance_fade[1], 0.0, 0.0),
+            uv_offset: Vec4::new(m.uv_offset[0], m.uv_offset[1], 0.0, 0.0),
+            color_tint: Vec4::new(r, g, b, 0.0),
+            emission: Vec4::new(er, eg, eb, 0.0),
+        }
+    }
+}
+
+/// The record-derived uniforms of a [`WowModelExt`] ([`WowModelExt::lanes_of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelLanes {
+    pub surface: UVec4,
+    pub distance_fade: Vec4,
+    pub uv_offset: Vec4,
+    pub color_tint: Vec4,
+    pub emission: Vec4,
+}
+
 crate::scene_material! { full:
-/// The model material's extension. Every `Vec4` uniform packs into binding 100, one buffer entry,
-/// to stay under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
+/// The model material's extension: the Bevy adapter's translation of a general `MaterialData`
+/// (benilla-render, step M3). Every uniform packs into binding 100, one buffer entry, to stay
+/// under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
 /// `ModelParams` in `wow_model.wgsl` must match the field order.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 #[bind_group_data(WowModelKey)]
 pub struct WowModelExt {
-    /// Clutter fade: `x`, `y` = full-opacity and fully-faded view depth (yd; the ~70 yd horizon),
-    /// `w` = clutter, all zero off clutter; `z` = the batch marker bits.
+    /// `x` = the surface bits ([`crate::surface_bits`]), `y` = the fog colour
+    /// ([`benilla_render::FogColor`] as a number), `z` = the second layer
+    /// ([`benilla_render::SecondLayer`] as a number), `w` = the coplanar layer.
     #[uniform(100)]
-    pub clutter_fade: Vec4,
-    /// `x` = WMO, `y` = the fade blend twin, `z` = interior, `w` = unlit fullbright.
+    pub surface: UVec4,
+    /// `xy` = the distance fade's plateau end and zero (yd); ground cover only.
     #[uniform(100)]
-    pub model_flags: Vec4,
-    /// `x` = the terrain-shade selector, `y` = the WMO batch order (the clip-z layering nudge),
-    /// `zw` = the UV-animation offset.
+    pub distance_fade: Vec4,
+    /// `xy` = the texture offset at t = 0, the seed the UV-scroll row is added to.
     #[uniform(100)]
-    pub sun_scale: Vec4,
-    /// `xyz` = the M2Color tint of a batch whose colour track animates, identity otherwise; `w` =
-    /// the WMO interior batch class (`0x6b5190`): `0` exterior, `1` INT, `2` TRANS.
+    pub uv_offset: Vec4,
+    /// `rgb` = the colour tint at t = 0, the seed the tint row is added to.
     #[uniform(100)]
-    pub tint: Vec4,
-    /// WMO glass, `0` on M2: `xyz` = the MOMT SIDN night emissive (ramp `0x6b4090`), `w` = the MOMT
-    /// WINDOW flag, the brighter interior light (`0x6d37e0`, ambient +16/255).
+    pub color_tint: Vec4,
+    /// `rgb` = the night glow (gamma, /255).
     #[uniform(100)]
-    pub sidn: Vec4,
+    pub emission: Vec4,
     /// Rows of the shared light buffer's `matanim` region, `0` = identity: `x` = UV scroll, `y` =
     /// tint, `z` = the texture-transform affine, `w` = the UI tile's cell clip.
     #[uniform(100)]
-    pub anim_slots: Vec4,
-    /// MONKEY (skybox): a two-texture batch's stage 1: `x` = 0 none, 1 Mod, 2 Mod2x; `z`/`w` = the
-    /// `matanim` rows of its translation and affine, read on UV set B. `0` on every other batch.
+    pub anim_rows: UVec4,
+    /// MONKEY (skybox): the second layer's `matanim` rows: `x` = translation, `y` = affine.
     #[uniform(100)]
-    pub stage1: Vec4,
-    /// GFX (normal maps): `x` = 1 when `normal_texture` is bound; yzw unused (the strength and
-    /// fade are global, `MonkeyFrame` row 17).
-    #[uniform(100)]
-    pub normal_k: Vec4,
+    pub second_layer_rows: UVec4,
     /// GFX (normal maps): the tangent-space normal map (green-down PNG), sampled with the base
-    /// colour sampler; `None` = the fallback image and `normal_k.x` = 0, so the shader skips it.
+    /// colour sampler; `None` = the fallback image and no `NORMAL_MAP` bit, so the shader skips it.
     #[texture(96)]
     pub normal_texture: Option<Handle<Image>>,
-    /// MONKEY (skybox): stage 1's texture; `None` (the fallback image) unless `stage1.x > 0`.
+    /// MONKEY (skybox): the second layer's texture; `None` (the fallback image) unless `surface.z > 0`.
     #[texture(94)]
     #[sampler(95)]
     pub stage1_texture: Option<Handle<Image>>,

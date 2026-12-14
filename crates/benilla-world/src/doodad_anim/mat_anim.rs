@@ -195,7 +195,7 @@ pub enum UvLoop {
 }
 
 /// One registered UV material (the texture-transform translation `0x716216` gates): its loop, its
-/// table slot, and the built `sun_scale.zw` seed its delta rows are measured from, never mutated.
+/// table slot, and the built `uv_offset` seed its delta rows are measured from, never mutated.
 pub struct UvAnimEntry {
     pub anim: UvLoop,
     pub slot: u16,
@@ -209,7 +209,7 @@ pub struct UvAnimEntry {
 struct UvAffine {
     rot: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
     scale: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-    /// The affine row's slot (`anim_slots.z`); the row is a delta from the identity, not a seed.
+    /// The affine row's slot (`anim_rows.z`); the row is a delta from the identity, not a seed.
     slot: u16,
 }
 
@@ -230,7 +230,7 @@ impl UvAnimEntry {
     }
 
     /// The slot's delta row for `now`: the quantized sample minus the built seed, which the shader
-    /// adds back onto `sun_scale.zw`. `playing` is the host's `(slot, clip time)`; a gone host or a
+    /// adds back onto `uv_offset`. `playing` is the host's `(slot, clip time)`; a gone host or a
     /// slot with no loop samples a zero offset.
     pub(crate) fn delta(&self, now: f32, gseq_now: f64, playing: Option<(usize, f32)>) -> [f32; 4] {
         let uv = match &self.anim {
@@ -357,7 +357,7 @@ pub struct UvAnimMaterials(
 );
 
 /// Register material `id` for the UV scroll: allocate its table slot, record the built seed and
-/// write the slot into `anim_slots.x`, the one material write this lane makes. A full table skips
+/// write the slot into `anim_rows.x`, the one material write this lane makes. A full table skips
 /// registration, leaving the batch at its seed.
 pub(crate) fn register_uv(
     reg: &mut UvAnimMaterials,
@@ -376,8 +376,8 @@ pub(crate) fn register_uv(
     // Through the parked half, not `Assets::get_mut`: `model_render::lazy` parks a just-built
     // material outside the store until something visible binds it.
     let Some(seed) = crate::model_render::lazy::with_material_mut(materials, id, |mat| {
-        let seed = [mat.extension.sun_scale.z, mat.extension.sun_scale.w];
-        mat.extension.anim_slots.x = f32::from(slot);
+        let seed = [mat.extension.uv_offset.x, mat.extension.uv_offset.y];
+        mat.extension.anim_rows.x = u32::from(slot);
         seed
     }) else {
         // Neither half holds it: a dead or foreign handle, warned so a dead lane is never silent.
@@ -410,7 +410,7 @@ pub(crate) fn register_uv(
 }
 
 /// Attach the rotation and scaling half, if any, to the entry [`register_uv`] just made: a second
-/// row, its slot in `anim_slots.z`, encoded `[cos − 1, sin, sx − 1, sy − 1]` so the zero row is
+/// row, its slot in `anim_rows.z`, encoded `[cos − 1, sin, sx − 1, sy − 1]` so the zero row is
 /// the identity. A rotate- or scale-only transform still owns a translation row.
 fn attach_affine(
     reg: &mut UvAnimMaterials,
@@ -429,7 +429,7 @@ fn attach_affine(
     match table.alloc() {
         Some(slot) => {
             crate::model_render::lazy::with_material_mut(materials, id, |mat| {
-                mat.extension.anim_slots.z = f32::from(slot);
+                mat.extension.anim_rows.z = u32::from(slot);
             });
             entry.affine = Some(UvAffine { rot, scale, slot });
         }
@@ -441,7 +441,7 @@ fn attach_affine(
 
 /// Put one spell-effect material clone on the per-instance UV lane, whole: the [`UvLoop`] effect
 /// variant, [`register_uv`] and both table rows. `host` is the effect root whose player names the
-/// clip, `attached_at` its `Time::elapsed_secs` origin, and the clone's `sun_scale.zw` the seed.
+/// clip, `attached_at` its `Time::elapsed_secs` origin, and the clone's `uv_offset` the seed.
 pub fn register_fx_uv(
     reg: &mut UvAnimMaterials,
     table: &mut crate::mat_anim_table::MatAnimTable,
@@ -551,7 +551,7 @@ impl UvLoops {
             || self.single.as_ref().is_some_and(|l| l.period > 0.0)
     }
 
-    /// The offset the batch opens on, to seed a clone's `sun_scale.zw` at the loop's `t = 0`.
+    /// The offset the batch opens on, to seed a clone's `uv_offset` at the loop's `t = 0`.
     pub fn open_offset(&self) -> [f32; 2] {
         self.seqs
             .as_ref()
@@ -687,7 +687,7 @@ pub enum TintLoop {
     },
 }
 
-/// One registered tint material, seeded from the built `tint.xyz`.
+/// One registered tint material, seeded from the built `color_tint`.
 pub struct TintAnimEntry {
     pub anim: TintLoop,
     pub slot: u16,
@@ -725,7 +725,7 @@ pub struct TintAnimMaterials(
     >,
 );
 
-/// Register a tint material: its slot goes in `anim_slots.y`, its seed is the built `tint.xyz`.
+/// Register a tint material: its slot goes in `anim_rows.y`, its seed is the built `color_tint`.
 pub fn register_tint(
     reg: &mut TintAnimMaterials,
     table: &mut crate::mat_anim_table::MatAnimTable,
@@ -743,11 +743,11 @@ pub fn register_tint(
     // Through the parked half, as in `register_uv`.
     let Some(seed) = crate::model_render::lazy::with_material_mut(materials, id, |mat| {
         let seed = [
-            mat.extension.tint.x,
-            mat.extension.tint.y,
-            mat.extension.tint.z,
+            mat.extension.color_tint.x,
+            mat.extension.color_tint.y,
+            mat.extension.color_tint.z,
         ];
-        mat.extension.anim_slots.y = f32::from(slot);
+        mat.extension.anim_rows.y = u32::from(slot);
         seed
     }) else {
         bevy::log::warn_once!("mat-anim: no material behind {id} — a tint batch stays at its seed");
@@ -845,7 +845,7 @@ pub(super) fn matanim_probe(
         // Through the parked half, or an undrawn material's slots read zero; `parked` says which.
         let parked = !materials.contains(id);
         let slots =
-            crate::model_render::lazy::with_material(&materials, id, |m| m.extension.anim_slots)
+            crate::model_render::lazy::with_material(&materials, id, |m| m.extension.anim_rows)
                 .unwrap_or_default();
         visited.insert(id);
         let uv = uv_reg.0.get(&id).map(&uv_row);
@@ -863,12 +863,12 @@ pub(super) fn matanim_probe(
             (a, b) => [a, b].into_iter().flatten().collect::<Vec<_>>().join(" · "),
         };
         rows.push(format!(
-            "matanim  {label}  mat {id}{}{}  anim_slots ({}, {}, {})  vis {vis:?} drawn {}  {channels}",
+            "matanim  {label}  mat {id}{}{}  anim_rows ({}, {}, {})  vis {vis:?} drawn {}  {channels}",
             if far.is_some() { " FAR" } else { "" },
             if parked { " PARKED" } else { "" },
-            slots.x as u32,
-            slots.y as u32,
-            slots.z as u32,
+            slots.x,
+            slots.y,
+            slots.z,
             u8::from(vv.is_some_and(|v| v.get())),
         ));
     }

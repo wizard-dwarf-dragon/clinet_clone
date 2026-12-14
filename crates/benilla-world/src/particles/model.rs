@@ -78,27 +78,25 @@ pub(super) fn update_model_particles(
                 .map(|(pi, sub)| {
                     // A fresh material per instance: the over-life ramp writes its tint.
                     let mut throwaway = MaterialCache::default();
+                    // An effect model's batch as an M2 (never a WMO or skybox); the over-life
+                    // tint owns the colour, never the M2Color loop, and no UV loop plays.
+                    let path = crate::wow_material::texture_path(sub.texture.as_ref());
+                    let record = crate::wow_material::describe(&crate::wow_material::WowBatch {
+                        wmo: false,
+                        interior: false,
+                        wmo_class: None,
+                        sidn: None,
+                        window: false,
+                        tint0: [1.0; 3],
+                        ..crate::wow_material::WowBatch::of_model(sub, path.as_deref(), None)
+                    });
                     let material = model_material(
                         &mut throwaway,
                         &mut materials,
                         sub.texture.clone(),
-                        sub.blend,
-                        sub.two_sided,
+                        &record,
                         false,
-                        false,
-                        sub.emissive,
-                        sub.additive,
-                        false,
-                        sub.no_depth_write,
-                        sub.no_depth_test,
-                        sub.fog_policy,
-                        sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
-                        0,
-                        None,
-                        None, // the over-life tint owns the colour, never the M2Color loop
-                        None,
-                        None,
-                        false, // an effect model is never a skybox
+                        crate::model_render::BatchLoops::default(),
                         &light.0,
                         &torch,
                         None, // a shard's material is shared by the whole emitter
@@ -183,7 +181,7 @@ pub(super) fn update_model_particles(
                     *tag = MeshTag(crate::mesh_tag::alpha_bits(rgba[3]));
                 }
                 if let Some(m) = materials.get_mut(mat) {
-                    m.extension.tint = Vec4::new(rgba[0], rgba[1], rgba[2], 1.0);
+                    m.extension.color_tint = Vec4::new(rgba[0], rgba[1], rgba[2], 0.0);
                 }
             }
         }

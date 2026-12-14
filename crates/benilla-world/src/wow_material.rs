@@ -76,6 +76,71 @@ impl Default for WowBatch<'_> {
     }
 }
 
+impl<'a> WowBatch<'a> {
+    /// An entity batch's facts ([`benilla_assets::ModelSubmesh`]); the caller sets what its lane
+    /// changes (order, sky, wind). `uv` is the UV loop the material plays (its t = 0 offset seeds
+    /// the record), `None` when the lane does not play it.
+    pub fn of_model(
+        sub: &benilla_assets::ModelSubmesh,
+        texture_path: Option<&'a str>,
+        uv: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
+    ) -> Self {
+        Self {
+            texture_path,
+            blend: sub.blend,
+            additive: sub.additive,
+            emissive: sub.emissive,
+            two_sided: sub.two_sided,
+            fog_policy: sub.fog_policy,
+            env_map: sub.env_map,
+            no_depth_write: sub.no_depth_write,
+            no_depth_test: sub.no_depth_test,
+            wmo: sub.wmo_batch.is_some(),
+            interior: sub.interior,
+            wmo_class: sub.wmo_batch,
+            sidn: sub.sidn,
+            window: sub.window,
+            batch_order: 0,
+            uv0: uv.map_or([0.0; 2], |a| a.sample(0.0)),
+            tint0: sub.rgb_anim.as_ref().map_or([1.0; 3], |a| a.sample(0.0)),
+            sky: false,
+            foliage_wind: false,
+        }
+    }
+}
+
+impl<'a> WowBatch<'a> {
+    /// A decoded batch's facts ([`benilla_formats::RenderSubmesh`], the skybox lane's); the caller
+    /// seeds the loops it plays and sets its order and lane.
+    pub fn of_render(sub: &benilla_formats::RenderSubmesh, texture_path: Option<&'a str>) -> Self {
+        Self {
+            texture_path,
+            blend: sub.blend,
+            additive: sub.additive,
+            emissive: sub.emissive,
+            two_sided: sub.two_sided,
+            fog_policy: sub.fog_policy,
+            env_map: sub.env_map,
+            no_depth_write: sub.no_depth_write,
+            no_depth_test: sub.no_depth_test,
+            wmo: sub.wmo_batch.is_some(),
+            interior: sub.interior,
+            wmo_class: sub.wmo_batch,
+            sidn: sub.sidn,
+            window: sub.window,
+            ..Default::default()
+        }
+    }
+}
+
+/// A texture handle's asset path (`world/…/foo.blp`, its sampler mode marked when an axis
+/// clamps), which the relief rule reads; `None` for a runtime image (a composited skin).
+pub fn texture_path(texture: Option<&bevy::prelude::Handle<bevy::image::Image>>) -> Option<String> {
+    texture
+        .and_then(|t| t.path())
+        .and_then(|p| p.path().to_str().map(str::to_owned))
+}
+
 /// `WOW_WMO_BIAS=0`: the authored coplanar layering bakes as zero (a debug switch).
 pub(crate) fn wmo_bias_off() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

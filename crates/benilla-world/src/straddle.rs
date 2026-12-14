@@ -133,7 +133,7 @@ pub(crate) fn straddles(d: f32, r: f32, was: bool) -> bool {
 }
 
 /// The Rust twin of `wow_model.wgsl`'s `WOW_WATER_CLIP`: whether a fragment at height `y` survives
-/// on this copy (`far_copy`: the `FAR_SIDE_MARKER` twin); the plane itself survives on both.
+/// on this copy (`far_copy`: the `FAR_SIDE` twin); the plane itself survives on both.
 pub fn keeps(word: ClipWord, y: f32, far_copy: bool) -> bool {
     if word[1] == 0.0 {
         return true;

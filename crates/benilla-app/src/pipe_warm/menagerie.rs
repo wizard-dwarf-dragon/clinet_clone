@@ -11,9 +11,12 @@ use bevy::render::render_resource::Buffer;
 
 use benilla_assets::materials::{LiquidKey, LiquidMaterial, TorchBinds, WowModelMaterial};
 use benilla_world::clouds::CloudMaterial;
-use benilla_world::model_render::{far_twin_of, model_material, zfill_material, MaterialCache};
+use benilla_world::model_render::{
+    far_twin_of, model_material, zfill_material, BatchLoops, MaterialCache,
+};
 use benilla_world::sky::SkyMaterial;
 use benilla_world::sun::{CelestialMaterial, StarMaterial};
+use benilla_world::wow_material::WowBatch;
 
 use super::WarmRig;
 
@@ -105,33 +108,23 @@ pub(super) fn spawn_menagerie(
         ] {
             for no_depth_write in [false, true] {
                 for no_depth_test in [false, true] {
-                    mats.push(model_material(
+                    mats.push(warm_material(
                         cache,
                         materials,
-                        None,
-                        blend,
-                        two_sided,
+                        WowBatch {
+                            blend,
+                            two_sided,
+                            emissive: false,
+                            additive: false,
+                            no_depth_write,
+                            no_depth_test,
+                            fog_policy: FogPolicy::Scene,
+                            sky: false,
+                            ..Default::default()
+                        },
                         false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        no_depth_write,
-                        no_depth_test,
-                        FogPolicy::Scene,
-                        // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                        false,
-                        0,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false, // the world lane
                         light,
                         torch,
-                        // The shared batch material; a per-placement clone has the same
-                        // pipeline.
-                        None,
                     ));
                 }
             }
@@ -141,31 +134,23 @@ pub(super) fn spawn_menagerie(
         for additive_not_fade in [true, false] {
             for no_depth_write in [false, true] {
                 for no_depth_test in [false, true] {
-                    mats.push(model_material(
+                    mats.push(warm_material(
                         cache,
                         materials,
-                        None,
-                        ModelBlend::Blend,
-                        two_sided,
-                        false,
-                        false,
-                        false,
-                        additive_not_fade,
+                        WowBatch {
+                            blend: ModelBlend::Blend,
+                            two_sided,
+                            emissive: false,
+                            additive: additive_not_fade,
+                            no_depth_write,
+                            no_depth_test,
+                            fog_policy: FogPolicy::Scene,
+                            sky: false,
+                            ..Default::default()
+                        },
                         !additive_not_fade,
-                        no_depth_write,
-                        no_depth_test,
-                        FogPolicy::Scene,
-                        // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                        false,
-                        0,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false, // the world lane
                         light,
                         torch,
-                        None,
                     ));
                 }
             }
@@ -187,71 +172,59 @@ pub(super) fn spawn_menagerie(
             ModelBlend::Mod2x,
         ] {
             for additive in [false, true] {
-                sky_mats.push(model_material(
+                sky_mats.push(warm_material(
                     cache,
                     materials,
-                    None,
-                    blend,
-                    two_sided,
+                    WowBatch {
+                        blend,
+                        two_sided,
+                        emissive: true,
+                        additive,
+                        no_depth_write: true,
+                        no_depth_test: false,
+                        fog_policy: FogPolicy::Off,
+                        sky: true,
+                        ..Default::default()
+                    },
                     false,
-                    false,
-                    true, // every shipped skybox batch is unlit
-                    additive,
-                    false,
-                    true,  // depth-write off
-                    false, // depth-test on
-                    FogPolicy::Off,
-                    false,
-                    0,
-                    None,
-                    None,
-                    None,
-                    None,
-                    true, // the sky lane
                     light,
                     torch,
-                    None, // the shared lane
                 ));
             }
         }
     }
     // The ground-clutter lane, both sidednesses and all three alpha modes its builder maps to
-    // (Opaque, Mask, Blend). The pipeline sees only key bits, so `clutter_fade` is armed on a
+    // (Opaque, Mask, Blend). The pipeline sees only key bits, so ground cover is armed on a
     // copy of the plain material, leaving the dedup cache's entry untouched.
     let mut clutter_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
     for two_sided in [false, true] {
         for blend in [ModelBlend::Opaque, ModelBlend::AlphaTest, ModelBlend::Blend] {
-            let plain = model_material(
+            let plain = warm_material(
                 cache,
                 materials,
-                None,
-                blend,
-                two_sided,
+                WowBatch {
+                    blend,
+                    two_sided,
+                    emissive: false,
+                    additive: false,
+                    no_depth_write: false,
+                    no_depth_test: false,
+                    fog_policy: FogPolicy::Scene,
+                    sky: false,
+                    ..Default::default()
+                },
                 false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                FogPolicy::Scene,
-                // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                false,
-                0,
-                None,
-                None,
-                None,
-                None,
-                false, // the world lane
                 light,
                 torch,
-                None, // the shared lane
             );
             // `model_render::lazy` parks a built material until something binds it.
             benilla_world::model_render::lazy::realize_all(materials);
             if let Some(m) = materials.get(&plain) {
                 let mut m = m.clone();
-                m.extension.clutter_fade = Vec4::new(52.5, 70.0, 0.0, 1.0);
+                // Ground cover as the clutter builder makes it (`world_assets`): the bit and the
+                // fade distances, the plain material's other bits cleared.
+                m.extension.surface.x = benilla_assets::surface_bits::GROUND_COVER;
+                m.extension.distance_fade = Vec4::new(52.5, 70.0, 0.0, 0.0);
                 let clutter = materials.add(m);
                 // MONKEY (fix-wind): also on the clutter mesh layout (UV_1 = wind height/phase).
                 clutter_mats.push(clutter.clone());
@@ -269,31 +242,23 @@ pub(super) fn spawn_menagerie(
         for two_sided in [false, true] {
             for additive in [false, true] {
                 for no_depth_write in [false, true] {
-                    let h = model_material(
+                    let h = warm_material(
                         cache,
                         materials,
-                        None,
-                        ModelBlend::Blend,
-                        two_sided,
+                        WowBatch {
+                            blend: ModelBlend::Blend,
+                            two_sided,
+                            emissive: false,
+                            additive,
+                            no_depth_write,
+                            no_depth_test: false,
+                            fog_policy: FogPolicy::Scene,
+                            sky: false,
+                            ..Default::default()
+                        },
                         false,
-                        false,
-                        false,
-                        additive,
-                        false,
-                        no_depth_write,
-                        false,
-                        FogPolicy::Scene,
-                        // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                        false,
-                        0,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false, // the world lane
                         light,
                         torch,
-                        None, // the shared lane
                     );
                     benilla_world::model_render::lazy::realize_all(materials);
                     if let Some(m) = materials.get(&h) {
@@ -895,6 +860,29 @@ fn warm_quad(colors: bool, skinned: bool) -> RenderSubmesh {
         section: None,
         stage1: None,
     }
+}
+
+/// One warm-up material: a WoW batch described as its record, the shared lane, no texture.
+#[allow(clippy::too_many_arguments)]
+fn warm_material(
+    cache: &mut MaterialCache,
+    materials: &mut Assets<WowModelMaterial>,
+    batch: WowBatch<'_>,
+    fade: bool,
+    light: &Buffer,
+    torch: &TorchBinds,
+) -> Handle<WowModelMaterial> {
+    model_material(
+        cache,
+        materials,
+        None,
+        &benilla_world::wow_material::describe(&batch),
+        fade,
+        BatchLoops::default(),
+        light,
+        torch,
+        None,
+    )
 }
 
 #[cfg(test)]

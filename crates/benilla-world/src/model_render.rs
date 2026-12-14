@@ -1,14 +1,18 @@
 //! The `WowModelMaterial` build for every M2 and WMO instance: a `StandardMaterial` base for
 //! texture, alpha and cull plus the `WowModelExt` shading, deduped so a shared look is one draw.
 
-use benilla_formats::{ModelBlend, WmoBatchClass};
+use benilla_assets::surface_bits;
+use benilla_formats::ModelBlend;
+use benilla_render::{Blend, FogColor, MaterialData};
 use bevy::asset::AssetId;
 use bevy::mesh::MeshTag;
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
 
-use benilla_assets::materials::{TorchBinds, WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF};
+use benilla_assets::materials::{
+    ModelDraw, TorchBinds, WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF,
+};
 
 mod batch;
 pub mod lazy;
@@ -32,82 +36,84 @@ pub(crate) fn alphatest_disabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("WOW_NO_ALPHATEST").is_some())
 }
 
-/// `WOW_WMO_BIAS=0`: the WMO batch clip-z nudge off.
-fn wmo_bias_off() -> bool {
-    crate::wow_material::wmo_bias_off()
-}
-
 /// The material-dedup key: batches that agree on every field share one material.
 #[derive(PartialEq, Eq, Hash)]
 pub struct MatKey {
     /// The bound light buffer: the world, a portrait booth and char select each bind their own.
     light: bevy::render::render_resource::BufferId,
     texture: Option<AssetId<Image>>,
-    blend: ModelBlend,
-    two_sided: bool,
-    is_wmo: bool,
-    is_interior: bool,
-    is_emissive: bool,
-    is_additive: bool,
+    /// The surface's record, every field ([`record_words`]).
+    record: [u32; 12],
     fade_variant: bool,
-    /// M2 render flag 0x10 (0x08 for `no_depth_test`), honoured by `specialize`.
-    no_depth_write: bool,
-    no_depth_test: bool,
-    /// The batch's fog colour policy, packed into `clutter_fade.z` bits 4-6.
-    fog_policy: benilla_formats::FogPolicy,
-    /// The batch samples the generated sphere-map coordinate, not its vertex UVs.
-    env_map: bool,
-    /// Authored batch index + 1 (0 = unordered): the transparent sort bias of every batch, and for
-    /// WMO the clip-z nudge too (MOBA batches draw in strict file order, `0x6b4f10`/`0x6b5190`).
-    batch_order: u16,
     /// The `Arc<UvAnim>` pointer, stable while its model is loaded: one material per UV loop.
     uv_anim: Option<usize>,
     /// The `Arc<RgbAnim>` pointer, keyed like [`Self::uv_anim`]; `None` is a static vertex tint.
     rgb_anim: Option<usize>,
-    /// The WMO batch's MOBA section: an interior group's INT and TRANS batches light differently.
-    wmo_class: Option<WmoBatchClass>,
-    /// The WMO MOMT SIDN night-glow colour, gamma RGB bytes.
-    sidn: Option<[u8; 3]>,
     /// A depth-prime twin ([`zfill_material`], the reference's `M2UseZFill` clone at `0x707f7d`).
     zfill: bool,
-    /// MONKEY (fix-wind): a classified tree/bush leaf batch's exile copy, marker bit 14
-    /// ([`FOLIAGE_WIND_MARKER`]); `wow_model.wgsl` sways only these.
-    foliage_wind: bool,
-    /// A WMO skybox batch ([`crate::skybox`]), with its own pipeline and sort rung.
-    sky_depth: bool,
     /// The placement owning this material when its animated loop follows the instance's sequence
     /// (the BRM lava bubbles' flipbook); `None` for the shared material.
     instance: Option<Entity>,
 }
 
+/// Every field of a material record as words, for [`MatKey`] (floats by their bits).
+fn record_words(m: &MaterialData) -> [u32; 12] {
+    let flags = u32::from(m.blend as u8)
+        | (u32::from(m.two_sided) << 8)
+        | (u32::from(m.depth_write) << 9)
+        | (u32::from(m.depth_test) << 10)
+        | (u32::from(m.unlit) << 11)
+        | (u32::from(m.vertex_colors as u8) << 12)
+        | (u32::from(m.fog as u8) << 16)
+        | (u32::from(m.uv_source as u8) << 20)
+        | (u32::from(m.emission_when as u8) << 21)
+        | (u32::from(m.emission_mask as u8) << 22)
+        | (u32::from(m.emission_bloom as u8) << 24)
+        | (u32::from(m.second_layer as u8) << 25)
+        | (u32::from(m.relief) << 27)
+        | (u32::from(m.wind as u8) << 28)
+        | (u32::from(m.draw_at_infinity) << 30)
+        | (u32::from(m.indoors) << 31);
+    [
+        flags,
+        u32::from(m.sort_order) | (u32::from(m.coplanar_layer) << 16),
+        m.uv_offset[0].to_bits(),
+        m.uv_offset[1].to_bits(),
+        m.color_tint[0].to_bits(),
+        m.color_tint[1].to_bits(),
+        m.color_tint[2].to_bits(),
+        m.emission[0].to_bits(),
+        m.emission[1].to_bits(),
+        m.emission[2].to_bits(),
+        m.distance_fade[0].to_bits(),
+        m.distance_fade[1].to_bits(),
+    ]
+}
+
+/// A batch's animation loops, which [`MatKey`] identifies by pointer: the registries that drive
+/// them are keyed by material, so two loops never share one. Their values at t = 0 are already
+/// in the record (`uv_offset`, `color_tint`).
+#[derive(Clone, Copy, Default)]
+pub struct BatchLoops<'a> {
+    pub uv: Option<&'a std::sync::Arc<benilla_formats::UvAnim>>,
+    pub rgb: Option<&'a std::sync::Arc<benilla_formats::RgbAnim>>,
+}
+
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
 pub type MaterialCache = benilla_assets::SpatialCache<MatKey, Handle<WowModelMaterial>>;
 
-/// Build or fetch the deduped [`WowModelMaterial`] for one model batch. `fade_variant` marks the
-/// blend twin every fade rides, built with the source blend, never `Blend`: the twin always blends
-/// (`0x70c1fd`) but its alpha test keys on the stored mode (`0x70c237`), so AlphaKey keeps its
-/// 224/255 cutout and Opaque has none.
+/// Build or fetch the deduped [`WowModelMaterial`] for one surface record (M3: the adapter's
+/// translation of a [`MaterialData`]). `fade_variant` marks the blend twin every fade rides,
+/// built from the source blend: the twin always blends (`0x70c1fd`) but its alpha test keys on
+/// the stored mode (`0x70c237`), so a cutout keeps its 224/255 key and an opaque source has none.
+#[allow(clippy::too_many_arguments)]
 pub fn model_material(
     cache: &mut MaterialCache,
     materials: &mut Assets<WowModelMaterial>,
     texture: Option<Handle<Image>>,
-    blend: ModelBlend,
-    two_sided: bool,
-    is_wmo: bool,
-    is_interior: bool,
-    is_emissive: bool,
-    is_additive: bool,
+    material: &MaterialData,
     fade_variant: bool,
-    no_depth_write: bool,
-    no_depth_test: bool,
-    fog_policy: benilla_formats::FogPolicy,
-    env_map: bool,
-    batch_order: u16,
-    uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
-    rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
-    wmo_class: Option<WmoBatchClass>,
-    sidn: Option<[u8; 3]>,
-    sky_depth: bool,
+    loops: BatchLoops<'_>,
     light: &Buffer,
     // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
     // material beside `light` (not a key axis — one pair for the whole scene, like the light).
@@ -117,173 +123,37 @@ pub fn model_material(
     // the sequence its instance is playing (decision 1408): the animated-material registries are
     // keyed by material, so such a batch cannot share one and be right. See `MatKey::instance`.
     instance: Option<Entity>,
-) -> Handle<WowModelMaterial> {
-    model_material_impl(
-        cache,
-        materials,
-        texture,
-        blend,
-        two_sided,
-        is_wmo,
-        is_interior,
-        is_emissive,
-        is_additive,
-        fade_variant,
-        no_depth_write,
-        no_depth_test,
-        fog_policy,
-        env_map,
-        batch_order,
-        uv_anim,
-        rgb_anim,
-        wmo_class,
-        sidn,
-        sky_depth,
-        light,
-        torch,
-        instance,
-        false,
-    )
-}
-
-/// MONKEY (fix-wind): [`model_material`] for a classified tree/bush leaf batch's exile copy: the
-/// same material plus [`FOLIAGE_WIND_MARKER`], so the entity draw sways like the retained batch.
-#[allow(clippy::too_many_arguments)]
-pub fn foliage_model_material(
-    cache: &mut MaterialCache,
-    materials: &mut Assets<WowModelMaterial>,
-    texture: Option<Handle<Image>>,
-    blend: ModelBlend,
-    two_sided: bool,
-    is_wmo: bool,
-    is_interior: bool,
-    is_emissive: bool,
-    is_additive: bool,
-    fade_variant: bool,
-    no_depth_write: bool,
-    no_depth_test: bool,
-    fog_policy: benilla_formats::FogPolicy,
-    env_map: bool,
-    batch_order: u16,
-    uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
-    rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
-    wmo_class: Option<WmoBatchClass>,
-    sidn: Option<[u8; 3]>,
-    sky_depth: bool,
-    light: &Buffer,
-    // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
-    // material beside `light` (not a key axis — one pair for the whole scene, like the light).
-    torch: &TorchBinds,
-    // The ONE placement this material belongs to, or `None` for the shared batch material every
-    // instance of the model reuses. `Some` only for a batch whose animated UV/tint loop depends on
-    // the sequence its instance is playing (decision 1408): the animated-material registries are
-    // keyed by material, so such a batch cannot share one and be right. See `MatKey::instance`.
-    instance: Option<Entity>,
-) -> Handle<WowModelMaterial> {
-    model_material_impl(
-        cache,
-        materials,
-        texture,
-        blend,
-        two_sided,
-        is_wmo,
-        is_interior,
-        is_emissive,
-        is_additive,
-        fade_variant,
-        no_depth_write,
-        no_depth_test,
-        fog_policy,
-        env_map,
-        batch_order,
-        uv_anim,
-        rgb_anim,
-        wmo_class,
-        sidn,
-        sky_depth,
-        light,
-        torch,
-        instance,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn model_material_impl(
-    cache: &mut MaterialCache,
-    materials: &mut Assets<WowModelMaterial>,
-    texture: Option<Handle<Image>>,
-    blend: ModelBlend,
-    two_sided: bool,
-    is_wmo: bool,
-    is_interior: bool,
-    is_emissive: bool,
-    is_additive: bool,
-    fade_variant: bool,
-    no_depth_write: bool,
-    no_depth_test: bool,
-    fog_policy: benilla_formats::FogPolicy,
-    env_map: bool,
-    batch_order: u16,
-    uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
-    rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
-    wmo_class: Option<WmoBatchClass>,
-    sidn: Option<[u8; 3]>,
-    sky_depth: bool,
-    light: &Buffer,
-    // MONKEY (torch shadows Phase 3A): the shared torch depth image + table buffer, cloned into the
-    // material beside `light` (not a key axis — one pair for the whole scene, like the light).
-    torch: &TorchBinds,
-    // The ONE placement this material belongs to, or `None` for the shared batch material every
-    // instance of the model reuses. `Some` only for a batch whose animated UV/tint loop depends on
-    // the sequence its instance is playing (decision 1408): the animated-material registries are
-    // keyed by material, so such a batch cannot share one and be right. See `MatKey::instance`.
-    instance: Option<Entity>,
-    foliage_wind: bool,
 ) -> Handle<WowModelMaterial> {
     let key = MatKey {
         light: light.id(),
         texture: texture.as_ref().map(Handle::id),
-        blend,
-        two_sided,
-        is_wmo,
-        is_interior,
-        is_emissive,
-        is_additive,
+        record: record_words(material),
         fade_variant,
-        no_depth_write,
-        no_depth_test,
-        fog_policy,
-        env_map,
-        batch_order,
-        uv_anim: uv_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
-        rgb_anim: rgb_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
-        wmo_class,
-        sidn,
+        uv_anim: loops.uv.map(|a| std::sync::Arc::as_ptr(a) as usize),
+        rgb_anim: loops.rgb.map(|a| std::sync::Arc::as_ptr(a) as usize),
         zfill: false,
-        foliage_wind,
-        sky_depth,
         instance,
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
     }
-    // An additive batch is a (ONE, ONE) add of gamma-space premultiplied colour: the shader and
-    // `specialize` must key on the same `clutter_fade.z` bit 2.
-    let source_cutout = blend == ModelBlend::AlphaTest && !alphatest_disabled();
-    let alpha_mode = if is_additive || fade_variant {
+    let source_cutout = material.blend == Blend::Cutout && !alphatest_disabled();
+    let alpha_mode = if material.blend == Blend::Additive || fade_variant {
         // A fade twin always blends (`0x70c1fd`); its source blend only sets the cutout marker.
         AlphaMode::Blend
     } else {
-        match blend {
-            ModelBlend::Opaque => AlphaMode::Opaque,
-            ModelBlend::AlphaTest if source_cutout => AlphaMode::Mask(VANILLA_ALPHA_KEY_REF),
-            ModelBlend::AlphaTest => AlphaMode::Opaque,
-            // Mod/Mod2x multiply what is drawn, so they need the scene under them; `specialize`
-            // sets the multiply factors from the marker bits below.
-            ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x => AlphaMode::Blend,
+        match material.blend {
+            Blend::Opaque => AlphaMode::Opaque,
+            Blend::Cutout if source_cutout => AlphaMode::Mask(VANILLA_ALPHA_KEY_REF),
+            Blend::Cutout => AlphaMode::Opaque,
+            // Multiplies need the scene under them; `specialize` sets the multiply factors from
+            // the surface bits.
+            Blend::Blended | Blend::Additive | Blend::Modulate | Blend::Modulate2x => {
+                AlphaMode::Blend
+            }
         }
     };
+    let two_sided = material.two_sided;
     // Single-sided unless the M2's 0x04 flag is set.
     let cull_mode = if two_sided { None } else { Some(Face::Back) };
     // Transparent batches only: opaque passes never sort by it. Tying past index 899 is safe:
@@ -292,27 +162,24 @@ fn model_material_impl(
     // cube faces draw opaque, as in the reference.
     let depth_bias = if !matches!(alpha_mode, AlphaMode::Blend) {
         0.0
-    } else if sky_depth {
-        skybox_sort_bias(batch_order)
+    } else if material.draw_at_infinity {
+        skybox_sort_bias(material.sort_order)
     } else {
-        (f32::from(batch_order) * BATCH_ORDER_SORT_EPS).min(BATCH_ORDER_SORT_CAP)
+        (f32::from(material.sort_order) * BATCH_ORDER_SORT_EPS).min(BATCH_ORDER_SORT_CAP)
     };
     let normal_tex = texture
         .as_ref()
         .and_then(benilla_assets::normal_maps::for_texture);
-    let march = normal_tex.is_some()
-        && marches(
-            texture
-                .as_ref()
-                .and_then(|t| t.path())
-                .and_then(|p| p.path().to_str().map(str::to_owned))
-                .as_deref(),
-            blend,
-            is_additive,
-            env_map,
-            is_emissive,
-            sky_depth,
-        );
+    // The adapter's private choices: the twin, its cutout, the Metal opaque guard (a solid
+    // surface not riding its twin) and whether a normal map is bound.
+    let draw = ModelDraw {
+        fade_twin: fade_variant,
+        twin_cutout: fade_variant && source_cutout,
+        zfill: false,
+        opaque_guard: matches!(material.blend, Blend::Opaque | Blend::Cutout) && !fade_variant,
+        normal_map: normal_tex.is_some(),
+    };
+    let lanes = WowModelExt::lanes_of(material, draw);
     let base = match texture {
         Some(image) => StandardMaterial {
             base_color_texture: Some(image),
@@ -339,104 +206,17 @@ fn model_material_impl(
         ExtendedMaterial {
             base,
             extension: WowModelExt {
-                // x, y, w are the clutter fade (0 here); z packs the markers `specialize` keys on.
-                clutter_fade: Vec4::new(
-                    0.0,
-                    0.0,
-                    // Bits: 0 no depth write (M2 0x10), 1 no depth test (0x08), 2 additive,
-                    // 3 opaque intent (the shader pins alpha to 1.0: Metal has bound opaque
-                    // draws with blending on when an extra camera exists), 4-6 fog policy
-                    // (`0x70baf0`), 7 Mod (DST_COLOR, ZERO) and 8 Mod2x (DST_COLOR, SRC_COLOR),
-                    // exact because the framebuffer holds gamma as in the reference, 10 twin
-                    // cutout (the source alpha-tests: 224/255 on the unfaded alpha; an Opaque
-                    // source has no test, `0x70c237`), 12 env map, 13 sky depth.
-                    f32::from(
-                        u16::from(no_depth_write)
-                            | (u16::from(no_depth_test) << 1)
-                            | (u16::from(is_additive) << 2)
-                            | (u16::from(
-                                matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                                    && !fade_variant
-                                    && !is_additive,
-                            ) << 3)
-                            | (u16::from(fog_policy as u8) << 4)
-                            | (u16::from(blend == ModelBlend::Mod) << 7)
-                            | (u16::from(blend == ModelBlend::Mod2x) << 8)
-                            | (u16::from(fade_variant && source_cutout) * TWIN_CUTOUT_MARKER)
-                            | (u16::from(env_map) * ENV_MAP_MARKER)
-                            | (u16::from(sky_depth) * SKY_DEPTH_MARKER)
-                            | (u16::from(foliage_wind) * FOLIAGE_WIND_MARKER),
-                    ),
-                    0.0,
-                ),
-                // x WMO, y fade variant, z an authored indoor surface (an interior WMO group or
-                // interior MODD prop: the indoor sky share, room fog, no parallax sun), w unlit:
-                // M2 UNLIT 0x01, or WMO UNLIT on an exterior group (`0x6b4f10`; the interior
-                // drawer `0x6b5190` ignores it). M2 Mod/Mod2x are always unlit, and additive is
-                // lit unless 0x01 is set (`DAT_00811fa8 = {1,1,1,1,1,0,0}`).
-                model_flags: Vec4::new(
-                    if is_wmo { 1.0 } else { 0.0 },
-                    if fade_variant { 1.0 } else { 0.0 },
-                    if is_interior { 1.0 } else { 0.0 },
-                    if is_emissive
-                        || (!is_wmo && matches!(blend, ModelBlend::Mod | ModelBlend::Mod2x))
-                    {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                ),
-                // x reserved. y the WMO batch order, uniform data, not a pipeline key:
-                // the vertex stage scales clip z by (1 + y·2⁻²³), so a later coplanar batch wins
-                // in any draw order, as in MOBA order. zw the UV-animation offset at t = 0, the
-                // seed the per-frame table row is added to: `0x714260` adds the un-pivoted
-                // translation to the stage UVs, and no placed doodad rotates or scales them.
-                sun_scale: {
-                    let uv0 = uv_anim.map_or([0.0, 0.0], |a| a.sample(0.0));
-                    // WMO only: M2 coplanar layers pass GreaterEqual at equal depth, and their
-                    // order is the sort bias.
-                    let order = if !is_wmo || wmo_bias_off() {
-                        0.0
-                    } else {
-                        f32::from(batch_order)
-                    };
-                    Vec4::new(0.0, order, uv0[0], uv0[1])
-                },
-                // xyz the animated M2Color tint's first key (white when static: the vertex colours
-                // carry it). w the WMO interior class: INT batches draw unlit tex × MOCV and TRANS
-                // batches lerp lit to baked by the MOCV alpha (`0x6b5190`); exterior and M2 are 0.
-                tint: {
-                    let t0 = rgb_anim.map_or([1.0, 1.0, 1.0], |a| a.sample(0.0));
-                    let class_lane = match (is_interior && is_wmo, wmo_class) {
-                        (true, Some(WmoBatchClass::Int)) => 1.0,
-                        (true, Some(WmoBatchClass::Trans)) => 2.0,
-                        _ => 0.0,
-                    };
-                    Vec4::new(t0[0], t0[1], t0[2], class_lane)
-                },
-                // xyz the SIDN emissive, ramped by the night fraction; w reserved.
-                sidn: {
-                    let c = sidn.unwrap_or([0, 0, 0]);
-                    Vec4::new(
-                        f32::from(c[0]) / 255.0,
-                        f32::from(c[1]) / 255.0,
-                        f32::from(c[2]) / 255.0,
-                        0.0,
-                    )
-                },
+                surface: lanes.surface,
+                distance_fade: lanes.distance_fade,
+                uv_offset: lanes.uv_offset,
+                color_tint: lanes.color_tint,
+                emission: lanes.emission,
                 // Zero until a sampler registers this material and bakes its table slot in once.
-                anim_slots: Vec4::ZERO,
-                // MONKEY (skybox): no second stage.
-                stage1: Vec4::ZERO,
+                anim_rows: UVec4::ZERO,
+                // MONKEY (skybox): no second layer until the skybox lane binds one.
+                second_layer_rows: UVec4::ZERO,
                 stage1_texture: None,
                 scene_light: light.clone(),
-                // x a normal map is bound; y GFX (parallax): the batch marches its alpha.
-                normal_k: Vec4::new(
-                    if normal_tex.is_some() { 1.0 } else { 0.0 },
-                    if march { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
-                ),
                 normal_texture: normal_tex,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
@@ -447,52 +227,6 @@ fn model_material_impl(
     cache.insert(key, handle.clone());
     handle
 }
-
-/// GFX (parallax): whether a batch with a normal map marches its relief (`normal_k.y`): the
-/// one rule both paths use, [`crate::wow_material::may_show_relief`]. Goes in M3's model step,
-/// when `model_material` takes the described material.
-fn marches(
-    path: Option<&str>,
-    blend: ModelBlend,
-    is_additive: bool,
-    env_map: bool,
-    is_emissive: bool,
-    sky_depth: bool,
-) -> bool {
-    let solid = blend == ModelBlend::Opaque && !is_additive;
-    crate::wow_material::may_show_relief(
-        path,
-        if solid {
-            benilla_render::Blend::Opaque
-        } else {
-            benilla_render::Blend::Blended
-        },
-        env_map,
-        is_emissive,
-        sky_depth,
-    )
-}
-
-/// `clutter_fade.z` marker bit 9: this material is a depth-prime twin ([`zfill_material`]).
-pub(crate) const ZFILL_MARKER: u16 = 1 << 9;
-
-/// `clutter_fade.z` marker bit 10: the twin's source alpha-tests, so the shader keeps the 224/255
-/// cutout while blending. Never on an Opaque source: mode 0 has no alpha test (`0x70c237`).
-pub(crate) const TWIN_CUTOUT_MARKER: u16 = 1 << 10;
-
-/// `clutter_fade.z` marker bit 12: texture coordinates from the view-space reflection vector, the
-/// reference's `texture_unit_lookup > 2` env stage; fragment-only, so not a `WowModelKey` axis.
-pub(crate) const ENV_MAP_MARKER: u16 = 1 << 12;
-
-/// `clutter_fade.z` marker bit 13: a WMO skybox batch, whose pipeline pins the far depth at the
-/// vertex with no raster bias; a `WowModelKey` axis, so every other draw keeps its real depth.
-pub(crate) const SKY_DEPTH_MARKER: u16 = 1 << 13;
-
-/// MONKEY (fix-wind): `clutter_fade.z` marker bit 14: a classified tree/bush leaf batch's exile
-/// copy, the only entity draw `wow_model.wgsl` applies `tree_offset` to. Vertex-only uniform data,
-/// not a `WowModelKey` axis. (It replaced MeshTag bit 18, which aliases the lane weight and the
-/// interior probe slot, so doorway units and interior props swayed.)
-pub(crate) const FOLIAGE_WIND_MARKER: u16 = 1 << 14;
 
 /// [`BATCH_ORDER_SORT_EPS`] for the WMO skybox lane: at the −6e4 rung the f32 ulp is 0.0039, so
 /// 1e-3 would round away; this step is 4 ulps. Every skybox batch pair ties, being eye-anchored.
@@ -531,38 +265,32 @@ pub fn zfill_material(
     light: &Buffer,
     torch: &TorchBinds,
 ) -> Handle<WowModelMaterial> {
+    // A twin is colour-only: its record is the sidedness alone, the cutout its private choice.
+    let record = MaterialData {
+        two_sided,
+        ..Default::default()
+    };
     let key = MatKey {
         light: light.id(),
         texture: texture.as_ref().map(Handle::id),
-        blend: if cutout {
-            ModelBlend::AlphaTest
-        } else {
-            ModelBlend::Blend
-        },
-        two_sided,
-        is_wmo: false,
-        is_interior: false,
-        is_emissive: false,
-        is_additive: false,
+        record: record_words(&record),
         fade_variant: cutout,
-        no_depth_write: false,
-        no_depth_test: false,
-        fog_policy: benilla_formats::FogPolicy::Scene,
-        env_map: false,
-        batch_order: 0,
         uv_anim: None,
         rgb_anim: None,
-        wmo_class: None,
-        sidn: None,
         zfill: true,
-        foliage_wind: false,
-        // No skybox batch has a twin: the sky writes no depth.
-        sky_depth: false,
         instance: None,
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
     }
+    let lanes = WowModelExt::lanes_of(
+        &record,
+        ModelDraw {
+            zfill: true,
+            twin_cutout: cutout,
+            ..Default::default()
+        },
+    );
     let cull_mode = if two_sided { None } else { Some(Face::Back) };
     let base = StandardMaterial {
         base_color_texture: texture,
@@ -578,23 +306,16 @@ pub fn zfill_material(
         ExtendedMaterial {
             base,
             extension: WowModelExt {
-                clutter_fade: Vec4::new(
-                    0.0,
-                    0.0,
-                    f32::from(ZFILL_MARKER | if cutout { TWIN_CUTOUT_MARKER } else { 0 }),
-                    0.0,
-                ),
-                // `y` stays 0: the zfill pipeline forces its own depth write.
-                model_flags: Vec4::ZERO,
-                sun_scale: Vec4::ZERO,
-                tint: Vec4::new(1.0, 1.0, 1.0, 0.0),
-                sidn: Vec4::ZERO,
-                anim_slots: Vec4::ZERO,
-                // MONKEY (skybox): no second stage.
-                stage1: Vec4::ZERO,
+                // No fade-twin bit: the zfill pipeline forces its own depth write.
+                surface: lanes.surface,
+                distance_fade: lanes.distance_fade,
+                uv_offset: lanes.uv_offset,
+                color_tint: lanes.color_tint,
+                emission: lanes.emission,
+                anim_rows: UVec4::ZERO,
+                second_layer_rows: UVec4::ZERO,
                 stage1_texture: None,
                 scene_light: light.clone(),
-                normal_k: Vec4::ZERO,
                 normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
@@ -606,16 +327,14 @@ pub fn zfill_material(
     handle
 }
 
-/// `clutter_fade.z` marker bit 11: a far-side-of-water twin, whose −4e4 sort rung `specialize`
-/// keeps out of the raster depth bias (a 0.5% pull that clips coplanar sheen layers).
-pub(crate) const FAR_SIDE_MARKER: u16 = 1 << 11;
-
 /// A transparent material's far-side twin, one water rung down so the water paints over it; the
 /// app's pipeline warm pass builds through this too, so their keys cannot drift.
 pub fn far_twin_of(near: &WowModelMaterial) -> WowModelMaterial {
     let mut far = near.clone();
     far.base.depth_bias = far_sort_bias(far.base.depth_bias);
-    far.extension.clutter_fade.z = far_markers(far.extension.clutter_fade.z);
+    // The far-side bit: a −4e4 sort rung `specialize` keeps out of the raster depth bias (a 0.5%
+    // pull that clips coplanar sheen layers).
+    far.extension.surface.x |= surface_bits::FAR_SIDE;
     far
 }
 
@@ -626,11 +345,6 @@ const FAR_KEY_PULL: f32 = 0.99;
 /// The twin's sort slot: one water rung under the source's, less [`FAR_KEY_PULL`].
 fn far_sort_bias(near: f32) -> f32 {
     near + crate::sky_order::FAR_SIDE_BIAS - FAR_KEY_PULL
-}
-
-/// The twin's `clutter_fade.z` word: [`FAR_SIDE_MARKER`] added, every other marker kept.
-fn far_markers(z: f32) -> f32 {
-    f32::from(z as u16 | FAR_SIDE_MARKER)
 }
 
 /// The live far twins, by near id and back. The handles are strong: a pair lives until
@@ -883,9 +597,10 @@ fn classify_part(
     let qualifies = match materials.get(near.id()) {
         Some(m) => {
             matches!(m.base.alpha_mode, AlphaMode::Blend)
-                && m.extension.model_flags.x <= 0.5
+                // WMO translucents never classify (baked-light vertex colours mark WMO surfaces).
+                && m.extension.surface.x & surface_bits::BAKED_LIGHT == 0
                 // A WMO skybox sits at the eye and the far depth, on no side of the water plane.
-                && (m.extension.clutter_fade.z as u16) & SKY_DEPTH_MARKER == 0
+                && m.extension.surface.x & surface_bits::AT_INFINITY == 0
         }
         None => false,
     };
@@ -979,10 +694,20 @@ fn trace_side(what: &str, entity: Entity, gt: &GlobalTransform) {
     );
 }
 
-/// Replace the fog-policy bits (4-6) of a packed `clutter_fade.z` word, keeping every other
-/// marker; the mask lives beside the packer so no caller masks the word by hand.
-pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
-    f32::from((z as u16 & !(7 << 4)) | ((policy as u16) << 4))
+/// Set a model material's fog colour, keeping every surface bit `specialize` keys on.
+pub fn set_fog_colour(ext: &mut WowModelExt, fog: FogColor) {
+    ext.surface.y = fog as u32;
+}
+
+/// A model material's fog colour, as its record named it.
+pub fn fog_colour(ext: &WowModelExt) -> FogColor {
+    match ext.surface.y {
+        1 => FogColor::Black,
+        2 => FogColor::White,
+        3 => FogColor::Grey,
+        4 => FogColor::Off,
+        _ => FogColor::Scene,
+    }
 }
 
 /// The model-render lane's registrations.
@@ -1133,76 +858,137 @@ pub struct ModelTwinSync;
 
 #[cfg(test)]
 mod tests {
-    use super::replace_fog_policy;
-    use benilla_formats::{FogPolicy, ModelBlend};
+    use benilla_render::FogColor;
 
-    /// GFX (parallax): only opaque, lit, repeating world textures march; atlases never do.
     #[test]
-    fn marches_only_opaque_repeating_world_textures() {
-        let m = |path: Option<&str>, blend| super::marches(path, blend, false, false, false, false);
-        let stone = "world/generic/dwarf/passive doodads/crates/crate01.blp";
-        assert!(m(Some(stone), ModelBlend::Opaque));
-        assert!(
-            m(Some("World/Foo/Wall.blp"), ModelBlend::Opaque),
-            "case-blind"
-        );
-        // Clamped on either axis: the march would leave its picture.
-        assert!(!m(Some("world/foo/sign@cc.blp"), ModelBlend::Opaque));
-        assert!(!m(Some("world/foo/sign@rc.blp"), ModelBlend::Opaque));
-        assert!(!m(Some("world/foo/sign@cr.blp"), ModelBlend::Opaque));
-        // Atlased skins, and no path at all (a composited skin).
-        assert!(!m(Some("creature/wolf/wolfskin.blp"), ModelBlend::Opaque));
-        assert!(!m(
-            Some("character/human/male/skin.blp"),
-            ModelBlend::Opaque
-        ));
-        assert!(!m(
-            Some("item/objectcomponents/head/helm.blp"),
-            ModelBlend::Opaque
-        ));
-        assert!(!m(
-            Some("textures/BakedNpcTextures/100cf1fa4bbee19fa65844351b0e8e8.blp"),
-            ModelBlend::Opaque
-        ));
-        assert!(!m(None, ModelBlend::Opaque));
-        // Alpha-keyed or blended batches, and the draw states that are not lit surfaces.
-        for blend in [
-            ModelBlend::AlphaTest,
-            ModelBlend::Blend,
-            ModelBlend::Mod,
-            ModelBlend::Mod2x,
+    fn the_fog_colour_round_trips_through_the_surface_word() {
+        for fog in [
+            FogColor::Scene,
+            FogColor::Black,
+            FogColor::White,
+            FogColor::Grey,
+            FogColor::Off,
         ] {
-            assert!(!m(Some(stone), blend));
+            let surface = super::WowModelExt::surface_of(
+                &benilla_render::MaterialData {
+                    fog,
+                    ..Default::default()
+                },
+                Default::default(),
+            );
+            assert_eq!(surface.y, fog as u32);
         }
-        let o = ModelBlend::Opaque;
-        assert!(
-            !super::marches(Some(stone), o, true, false, false, false),
-            "additive"
-        );
-        assert!(
-            !super::marches(Some(stone), o, false, true, false, false),
-            "env map"
-        );
-        assert!(
-            !super::marches(Some(stone), o, false, false, true, false),
-            "unlit"
-        );
-        assert!(
-            !super::marches(Some(stone), o, false, false, false, true),
-            "skybox"
+        // The shader's numbers are the formats' fog policies (the M2 state setter's table).
+        assert_eq!(FogColor::Off as u32, benilla_formats::FogPolicy::Off as u32);
+        assert_eq!(
+            FogColor::Grey as u32,
+            benilla_formats::FogPolicy::Grey as u32
         );
     }
 
+    /// Every record field reaches the material key: two records that differ anywhere never share.
     #[test]
-    fn replace_fog_policy_preserves_pipeline_markers() {
-        // Every marker bit (0-3, 7-8) set, fog policy Grey (3) in bits 4-6.
-        let z = f32::from(0b1_1000_1111u16 | (3 << 4));
-        let out = replace_fog_policy(z, FogPolicy::Off) as u16;
-        assert_eq!(out & 0b1_1000_1111, 0b1_1000_1111, "markers preserved");
-        assert_eq!((out >> 4) & 7, FogPolicy::Off as u16, "fog swapped");
-        // No stray bits invented.
-        let out2 = replace_fog_policy(f32::from(0u16), FogPolicy::Grey) as u16;
-        assert_eq!(out2, (FogPolicy::Grey as u16) << 4);
+    fn every_record_field_splits_the_material_key() {
+        use benilla_render::*;
+        let base = MaterialData::default();
+        let k = super::record_words(&base);
+        let variants = [
+            MaterialData {
+                blend: Blend::Cutout,
+                ..base
+            },
+            MaterialData {
+                two_sided: true,
+                ..base
+            },
+            MaterialData {
+                depth_write: false,
+                ..base
+            },
+            MaterialData {
+                depth_test: false,
+                ..base
+            },
+            MaterialData {
+                unlit: true,
+                ..base
+            },
+            MaterialData {
+                vertex_colors: VertexColors::BakedLight,
+                ..base
+            },
+            MaterialData {
+                fog: FogColor::Off,
+                ..base
+            },
+            MaterialData {
+                uv_source: UvSource::SphereReflection,
+                ..base
+            },
+            MaterialData {
+                uv_offset: [0.5, 0.0],
+                ..base
+            },
+            MaterialData {
+                color_tint: [1.0, 0.5, 1.0],
+                ..base
+            },
+            MaterialData {
+                emission: [0.0, 0.0, 0.1],
+                ..base
+            },
+            MaterialData {
+                emission_when: EmissionWhen::Always,
+                ..base
+            },
+            MaterialData {
+                emission_mask: EmissionMask::VertexAlpha,
+                ..base
+            },
+            MaterialData {
+                emission_bloom: EmissionBloom::Window,
+                ..base
+            },
+            MaterialData {
+                second_layer: SecondLayer::Modulate2x,
+                ..base
+            },
+            MaterialData {
+                relief: true,
+                ..base
+            },
+            MaterialData {
+                distance_fade: [0.0, 70.0],
+                ..base
+            },
+            MaterialData {
+                wind: Wind::Tree,
+                ..base
+            },
+            MaterialData {
+                sort_order: 3,
+                ..base
+            },
+            MaterialData {
+                coplanar_layer: 3,
+                ..base
+            },
+            MaterialData {
+                draw_at_infinity: true,
+                ..base
+            },
+            MaterialData {
+                indoors: true,
+                ..base
+            },
+        ];
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(
+                super::record_words(v),
+                k,
+                "field {i} does not reach the key"
+            );
+        }
     }
 
     /// Too small and coplanar layers strobe; too large and effects interleave into their owner.
@@ -1303,17 +1089,6 @@ mod tests {
             crate::sky_order::FAR_SIDE_BIAS as i32 + super::ZFILL_SORT_BIAS as i32,
             "the zfill far key stays put — the pull is sub-integer"
         );
-        let src = super::ZFILL_MARKER | super::TWIN_CUTOUT_MARKER | (3 << 4);
-        let z = super::far_markers(f32::from(src)) as u16;
-        assert_ne!(z & super::FAR_SIDE_MARKER, 0, "the sort-only pipeline bit");
-        assert_eq!(
-            z & !super::FAR_SIDE_MARKER,
-            src,
-            "every other marker preserved"
-        );
-        // The marker word stays f32-exact with every bit up to `FAR_SIDE_MARKER` set.
-        let all = src | super::FAR_SIDE_MARKER | 0x0f;
-        assert_eq!(f32::from(all) as u16, all);
     }
 
     /// The water-side split skips only a booth's batches: one on the unmirrored layer (a

@@ -118,11 +118,10 @@ pub(crate) fn material_variant(
     let mut twin = mat.clone();
     twin.extension.scene_light = buffer.clone();
     if fog == VariantFog::Off {
-        // Fog off, keeping every pipeline marker `specialize` keys on (bits 0-3 and the multiply
-        // markers, bits 7-8); the mask belongs to `model_render`, next to the packer.
-        twin.extension.clutter_fade.z = benilla_world::model_render::replace_fog_policy(
-            twin.extension.clutter_fade.z,
-            benilla_formats::FogPolicy::Off,
+        // Fog off, keeping every surface bit `specialize` keys on.
+        benilla_world::model_render::set_fog_colour(
+            &mut twin.extension,
+            benilla_render::FogColor::Off,
         );
     }
     let handle = materials.add(twin);

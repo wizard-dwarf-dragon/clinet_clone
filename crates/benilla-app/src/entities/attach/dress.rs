@@ -115,7 +115,7 @@ fn own_per_sequence_materials(
         benilla_world::model_render::lazy::realize(own.store, h.id());
         let mut mat = own.store.get(h.id()).cloned()?;
         // A clone leaves the shared table: a carried slot would add the shared delta to its rows.
-        mat.extension.anim_slots = Vec4::ZERO;
+        mat.extension.anim_rows = UVec4::ZERO;
         Some(own.store.add(mat))
     };
     let owned = OwnedMaterials {

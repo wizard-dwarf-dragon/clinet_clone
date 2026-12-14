@@ -1,8 +1,8 @@
 //! The mat-anim table: per-frame samples of every UV-scroll and tint-animated batch material,
 //! delivered through the `wow_light` buffer rather than by mutating the material asset.
 //!
-//! Rows are deltas from the material's build-time seed (`sun_scale.zw = sample(0.0)`, the `tint`
-//! first key), and row 0 is pinned to zero, so a static material (`anim_slots = 0`), a zeroed
+//! Rows are deltas from the material's build-time seed (`uv_offset = sample(0.0)`, the `color_tint`
+//! first key), and row 0 is pinned to zero, so a static material (`anim_rows = 0`), a zeroed
 //! studio buffer, a skipped tick and an exhausted table all read the seed. The region sits between
 //! the rig-origin table and the straddle clip table, the palette last; `wow_model.wgsl`'s struct
 //! mirrors this order.

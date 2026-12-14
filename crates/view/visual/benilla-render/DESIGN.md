@@ -257,7 +257,7 @@ And one more rule for what goes **into** the records: **general material terms o
 model format can fill (a WoW model, a mod's glTF model). WoW words stay in the WoW **loaders**,
 which translate the file's facts into these general terms. Engine tricks stay in the **adapter**.
 
-### What is wrong today
+### What was wrong before M3
 
 A model's material tells its shader what kind of surface it is through **numbers that stand for
 modes**, and most of those modes are WoW words or Bevy tricks:
@@ -353,13 +353,20 @@ In plain words:
 - **The Bevy adapter translates.** It turns a `MaterialData` into its own GPU material and bits,
   adds its private bits (the fade and depth-prime twins, the far-side copy, the Metal guard), and
   generates its shader names from its own bit table, so its Rust and its shaders cannot drift.
-  Shaders write `has(flags, UNLIT)` instead of `model_flags.w > 0.5`.
+  Shaders write `sb::has(m.surface.x, sb::UNLIT)` instead of `model_flags.w > 0.5`.
 - **One bit table for both of the adapter's draw paths.** The upper 16 bits are the facts both use,
   so the static pass's per-vertex word (item number in the lower 16 bits) carries them unchanged.
 - **Where it lives (built):** the records in `src/material.rs`; the WoW describe step in
   `benilla-world/src/wow_material.rs` (one function, both draw paths take its result); the Bevy
   adapter's bit table in `benilla-assets/src/surface_bits.rs`, which generates the shader module
   `benilla::surface_bits` at start-up (the shader test checks the generated text too).
+- **The model path (built):** `model_render::model_material` takes the record, the fade-twin
+  choice and the animation loops. The adapter's translator (`WowModelExt::surface_of` and
+  `lanes_of` in `benilla-assets/src/materials.rs`) turns the record plus its private choices
+  (`ModelDraw`: fade twin, twin cutout, depth-prime twin, Metal opaque guard, bound normal map)
+  into named uniforms: `surface` (the bits, the fog colour, the second layer, the coplanar
+  layer), `distance_fade`, `uv_offset`, `color_tint`, `emission`, and the animation rows. The
+  eight value-coded `Vec4` lanes are gone. The material cache keys on every record field.
 - **The bloom is a choice, not a number.** The renderer tunes each glow class's bloom per quality
   tier (a lit window blooms more than an ordinary glow), so the record says which class
   (`emission_bloom`: `Standard` or `Window`) and the adapter keeps the gains. (Built 2026-12-14;

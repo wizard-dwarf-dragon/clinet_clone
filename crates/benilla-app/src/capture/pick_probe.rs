@@ -90,9 +90,9 @@ type HitIdentity = (
     Has<benilla_world::billboard::BillboardCard>,
 );
 
-/// Every shading input the batch has, as text: the five packed uniform rows and the base colour,
-/// per cast, since several move inside one material handle. `tint.w` is the WMO batch-class lane
-/// (0 exterior, 1 interior-unlit, 2 the MOCV lerp).
+/// Every shading input the batch has, as text: the surface word (bits, fog colour, second layer,
+/// coplanar layer; the bits are `benilla_assets::surface_bits`), the record's values and the base
+/// colour, per cast, since several move inside one material handle.
 fn shading_of(mat: Option<&WowModelMaterial>) -> String {
     let Some(m) = mat else {
         return "<no WowModelMaterial>".to_string();
@@ -100,30 +100,22 @@ fn shading_of(mat: Option<&WowModelMaterial>) -> String {
     let e = &m.extension;
     let c = m.base.base_color.to_srgba();
     format!(
-        "wmo {:.0} int {:.0} fade {:.0}  class {:.1}  tint {:.3},{:.3},{:.3}  \
-         sidn {:.3},{:.3},{:.3} win {:.0}  sunsel {:.2} bias {:.0} uv {:.4},{:.4}  \
-         clutter {:.1},{:.1},{:.1},{:.1}  base {:.3},{:.3},{:.3},{:.3} {:?}",
-        e.model_flags.x,
-        // `int`, the light-lane flag: without `wmo` it lights the batch from the SH probe slot its
-        // `MeshTag` names; with it, `class` picks the WMO interior lane.
-        e.model_flags.z,
-        e.model_flags.y,
-        e.tint.w,
-        e.tint.x,
-        e.tint.y,
-        e.tint.z,
-        e.sidn.x,
-        e.sidn.y,
-        e.sidn.z,
-        e.sidn.w,
-        e.sun_scale.x,
-        e.sun_scale.y,
-        e.sun_scale.z,
-        e.sun_scale.w,
-        e.clutter_fade.x,
-        e.clutter_fade.y,
-        e.clutter_fade.z,
-        e.clutter_fade.w,
+        "bits {:#010x} fog {} layer2 {} coplanar {}  tint {:.3},{:.3},{:.3}  \
+         glow {:.3},{:.3},{:.3}  uv {:.4},{:.4}  fade {:.1},{:.1}  base {:.3},{:.3},{:.3},{:.3} {:?}",
+        e.surface.x,
+        e.surface.y,
+        e.surface.z,
+        e.surface.w,
+        e.color_tint.x,
+        e.color_tint.y,
+        e.color_tint.z,
+        e.emission.x,
+        e.emission.y,
+        e.emission.z,
+        e.uv_offset.x,
+        e.uv_offset.y,
+        e.distance_fade.x,
+        e.distance_fade.y,
         c.red,
         c.green,
         c.blue,
@@ -216,12 +208,10 @@ fn fire_pick(
                 " CONSOLIDATED"
             };
             let obj = found.object.as_ref();
-            // The WMO batch order rides in the material's `sun_scale.y` (`model_render`); 0 means
+            // The WMO batch order rides in the material's coplanar layer (`surface.w`); 0 means
             // no bias applied.
             let resolved = mat.and_then(|m| names.materials.get(&m.0));
-            let batch = resolved
-                .map(|m| m.extension.sun_scale.y as i32)
-                .unwrap_or(-1);
+            let batch = resolved.map(|m| m.extension.surface.w as i32).unwrap_or(-1);
             // The texture the hit is bound to this cast.
             let tex = resolved
                 .and_then(|m| m.base.base_color_texture.as_ref())

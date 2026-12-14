@@ -95,7 +95,7 @@ pub(crate) fn tick_fx_tint(
             return false; // the instance despawned, and its clone with it
         };
         let rgb = anim.sample(now - *origin);
-        mat.extension.tint = Vec4::new(rgb[0], rgb[1], rgb[2], 1.0);
+        mat.extension.color_tint = Vec4::new(rgb[0], rgb[1], rgb[2], 0.0);
         true
     });
 }
@@ -127,15 +127,15 @@ fn fx_part_material(
     };
     if let Some(anim) = &part.rgb_anim {
         let t0 = anim.sample(0.0);
-        mat.extension.tint = Vec4::new(t0[0], t0[1], t0[2], 1.0);
+        mat.extension.color_tint = Vec4::new(t0[0], t0[1], t0[2], 0.0);
     }
     // Off the shared mat-anim table, or its delta would add to the clone's own rows.
-    mat.extension.anim_slots = Vec4::ZERO;
+    mat.extension.anim_rows = UVec4::ZERO;
     if loops.any() {
-        // Seed at t = 0: the delta table measures from `sun_scale.zw` at registration.
+        // Seed at t = 0: the delta table measures from `uv_offset` at registration.
         let t0 = loops.open_offset();
-        mat.extension.sun_scale.z = t0[0];
-        mat.extension.sun_scale.w = t0[1];
+        mat.extension.uv_offset.x = t0[0];
+        mat.extension.uv_offset.y = t0[1];
     }
     let handle = mats.store.add(mat);
     if let Some(anim) = &part.rgb_anim {
@@ -329,13 +329,10 @@ pub(crate) fn attach_effect_visuals(
             ),
             None => (root, Mat4::IDENTITY), // boneless model: the quad rides the instance root
         };
-        // The material's packed fog bits, raw; Scene (7) with no material, the packer's default.
+        // The material's fog colour as its number (0 scene … 4 off); Scene with no material.
         benilla_world::model_render::lazy::realize(mats.store, part.material.id());
         let (texture, fog_bits) = match mats.store.get(part.material.id()) {
-            Some(mat) => (
-                mat.base.base_color_texture.clone(),
-                (mat.extension.clutter_fade.z as u32 >> 4) & 7,
-            ),
+            Some(mat) => (mat.base.base_color_texture.clone(), mat.extension.surface.y),
             None => (None, u32::from(benilla_formats::FogPolicy::Scene as u8)),
         };
         let Some(texture) = texture else {

@@ -228,14 +228,15 @@ pub(super) fn inspect_ui(
                 stacked += usize::from(class.is_some_and(|c| c.len() > 1));
                 if card {
                     // A glow card as drawn: world scale (placement times the bone's pulse), tag
-                    // alpha, and the material word. Additive is `clutter_fade.z` bit 2, which keys
-                    // the (ONE, ONE) blend and the shader's alpha fold.
+                    // alpha, and the material's surface bits. `ADDITIVE` keys the (ONE, ONE) blend
+                    // and the shader's alpha fold.
                     let scale = gt.compute_transform().scale.x;
                     let alpha = tag.map_or(-1.0, |t| benilla_world::mesh_tag::alpha_of(t.0));
                     let m = mat.and_then(|m| stores.model_mats.get(&m.0));
                     let state = match m {
                         Some(m) => {
-                            let z = m.extension.clutter_fade.z as u32;
+                            use benilla_assets::surface_bits as sb;
+                            let z = m.extension.surface.x;
                             let tex = m.base.base_color_texture.as_ref().map_or(
                                 "none".to_string(),
                                 |h| {
@@ -244,11 +245,11 @@ pub(super) fn inspect_ui(
                                 },
                             );
                             format!(
-                                "add {} fade {:.0} unlit {:.0} nodw {} tex {tex}",
-                                u8::from(z & 4 != 0),
-                                m.extension.model_flags.y,
-                                m.extension.model_flags.w,
-                                u8::from(z & 1 != 0),
+                                "add {} fade {} unlit {} nodw {} tex {tex}",
+                                u8::from(z & sb::ADDITIVE != 0),
+                                u8::from(z & sb::FADE_TWIN != 0),
+                                u8::from(z & sb::UNLIT != 0),
+                                u8::from(z & sb::NO_DEPTH_WRITE != 0),
                             )
                         }
                         None => match mat {

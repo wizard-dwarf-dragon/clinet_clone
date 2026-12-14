@@ -1,5 +1,5 @@
 //! GFX (normal maps): the global half of the normal-map lane, [`MonkeyFrame`] row 17. Which
-//! texture has a map is per material (`WowModelExt::normal_k.x`, the static pass's record); how
+//! texture has a map is per material (the `NORMAL_MAP` surface bit, the static pass's record); how
 //! strongly they bend the normal, and where they fade out, is this one live row, so the cvar
 //! moves every receiver without rebuilding a cached material.
 

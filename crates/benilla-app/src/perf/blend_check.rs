@@ -1,8 +1,8 @@
 //! The additive blend-state check: does every transparent draw bind the blend state its
 //! material asked for?
 //!
-//! An additive glow card needs two halves to agree: the material's marker (`clutter_fade.z`
-//! bit 2) makes `wow_model.wgsl` fold the radial alpha into the colour, and the same marker,
+//! An additive glow card needs two halves to agree: the material's `ADDITIVE` surface bit makes
+//! `wow_model.wgsl` fold the radial alpha into the colour, and the same bit,
 //! through `WowModelExt::specialize`, gives the pipeline its pure `(ONE, ONE)` add. A folded
 //! colour on an alpha-blend pipeline draws a dim skirt; an unfolded colour on the pure add draws
 //! a hard, saturated disc.
@@ -77,9 +77,9 @@ fn track_additive_materials(
             AssetEvent::LoadedWithDependencies { id } => (*id, true),
         };
         let additive = present
-            && materials
-                .get(id)
-                .is_some_and(|m| (m.extension.clutter_fade.z as u32) & 4 != 0);
+            && materials.get(id).is_some_and(|m| {
+                m.extension.surface.x & benilla_assets::surface_bits::ADDITIVE != 0
+            });
         let s = next.get_or_insert_with(|| (*set.0).clone());
         let moved = if additive {
             s.insert(id)
