@@ -1,6 +1,6 @@
 # Client packages, the View, and the folder layout (design)
 
-Status: **Accepted, 2026-12-14.** Builds on the accepted
+Status: **Accepted, 2026-12-14; second revision (names, section 3b) accepted.** Builds on the accepted
 [renderer interface design](renderer-interface.md), which covers the Visual half of the View in
 detail. Every diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
@@ -203,10 +203,10 @@ classDiagram
 - **A lost audio device** is reported in AudioResults; recovery is to register everything again
   from the Model, as for Visual.
 
-**The build check (audio).** The audio records crate, `benilla-audio` (proposed name), depends
-on neither Bevy nor kira; the Audio interface (the door) is its own small crate on top of it. The
+**The build check (audio).** The audio records crate, `audio-records`, depends
+on neither Bevy nor kira; the Audio interface (the door), `audio`, is its own small crate on top of it. The
 Model depends on neither. The audio feeder (Controller) uses the door and the records; each
-adapter depends on the records only, **never on the door**, as for `benilla-render`.
+adapter depends on the records only, **never on the door**, as for `render-records`.
 
 ### One frame, for Audio
 
@@ -262,7 +262,7 @@ crates/
   model/            the World, Camera and UI state, the snapshot rules
   controller/       input, network, camera control, streaming, UI script runner, feeders
   view/
-    visual/         the render records (benilla-render), the Renderer interface, engines and their adapters
+    visual/         the render records, the Renderer interface, engines and their adapters
     audio/          the audio records, the Audio interface, engines and their adapters
   content/          loaders shared by Model and View: game file formats, later glTF
   tools/            developer tools that are not part of the client
@@ -272,7 +272,7 @@ crates/
 | Crate today | Package folder | Why |
 |---|---|---|
 | `benilla-mpq`, `benilla-blp`, `benilla-dbc`, `benilla-adt`, `benilla-wdt`, `benilla-wmo`, `benilla-m2`, `benilla-bytes`, `benilla-formats` | `content/` | File formats: read by both the Model (collision) and the View (meshes, textures, sounds) |
-| `benilla-protocol` | **splits in two** | Its *game vocabulary* (unit ids, object fields, and the game facts carried in its messages) is the Model's own language and moves to a small crate in `model/`, `benilla-game-types` (proposed name). The *wire* (opcodes, encoding and decoding, the session) stays in `controller/`. About 255 files use the crate today, mostly for the vocabulary; where exactly the line runs through its `messages` module is measured when the split is made. |
+| `benilla-protocol` | **splits in two** | Its *game vocabulary* (unit ids, object fields, and the game facts carried in its messages) is the Model's own language and moves to a small crate in `model/`, `game-types`. The *wire* (opcodes, encoding and decoding, the session) stays in `controller/`. About 255 files use the crate today, mostly for the vocabulary; where exactly the line runs through its `messages` module is measured when the split is made. |
 | `benilla-srp` | `controller/` | The login cryptography; used only by the protocol's session, which keeps the secrets sealed |
 | `benilla-render` (created in M) | `view/visual/` | The renderer's records; the Renderer interface (the door) gets its own small crate beside it when it is built |
 | `benilla-water` | `view/visual/`, **once untangled** | Water rendering and its wave simulation. Today it reads world state directly (terrain height, weather, whether the camera is indoors) from two mixed crates, so it moves with the mixed crates, after it takes that state from the scene snapshot instead |
@@ -306,9 +306,63 @@ Measured on 2026-12-14:
 Unaffected: the automatic checks on GitHub (they name crates, not paths), `install.sh`, and the
 build scripts. Git keeps each file's history across the move.
 
+### 3b. Names
+
+**Every crate and program is named after its element in our UML, with no prefix.** A name says
+what the thing is in the diagrams; the folder says which package it belongs to. Names that would
+clash with a package name (View, Visual, Audio, Model, Controller) or with an outside library the
+client already uses are not allowed.
+
+```mermaid
+flowchart TB
+    subgraph visual["view/visual/"]
+        RR[render-records<br/>the records]
+        RD[renderer<br/>«interface» Renderer, the door]
+        BA[bevy-adapter<br/>BevyAdapter]
+        WA[wgpu-engine-adapter<br/>WgpuEngineAdapter]
+    end
+    subgraph audio["view/audio/"]
+        AR[audio-records<br/>the records]
+        AD[audio<br/>«interface» Audio, the door]
+        KA[kira-adapter]
+    end
+    RD --> RR
+    BA --> RR
+    WA --> RR
+    AD --> AR
+    KA --> AR
+```
+
+| UML element | Crate | Folder | Today | When |
+|---|---|---|---|---|
+| The renderer's records | `render-records` | `view/visual/` | `benilla-render` | the rename step |
+| «interface» Renderer (the door) | `renderer` | `view/visual/` | not built | Appearance step |
+| BevyAdapter | `bevy-adapter` | `view/visual/` | inside the mixed crates | as they split |
+| WgpuEngineAdapter | `wgpu-engine-adapter` | `view/visual/` | not built | Option B |
+| The audio records / «interface» Audio | `audio-records` / `audio` | `view/audio/` | not built | Audio step |
+| The kira adapter | `kira-adapter` | `view/audio/` | inside `benilla-app` | Audio step |
+| Content loaders: one per file format | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2` | `content/` | `benilla-mpq` and the rest | the rename step |
+| Content loaders: the shared byte readers | `byte-reader` | `content/` | `benilla-bytes` | the rename step (`bytes` is an outside library the client already uses) |
+| Content loaders: the formats front, and its extract tool | `formats`, program `extract` | `content/` | `benilla-formats`, `benilla-extract` | the rename step |
+| Login cryptography (part of NetworkClient) | `srp` | `controller/` | `benilla-srp` | the rename step |
+| The game vocabulary / the wire | `game-types` / `protocol` | `model/` / `controller/` | `benilla-protocol` | the protocol split |
+| The launcher: the client program players run | crate `launcher`, program `modernclient` | `app/` | `benilla`, program `benilla` | the rename step |
+| The build stamp | `buildstamp` | `app/` | `benilla-buildstamp` | the rename step |
+| The world viewer (the engine with no game) | `world-viewer`, program `world-viewer` | `app/` | `benilla-worldview` | the rename step |
+| Image comparison for visual tests | `image-compare` | `tools/` | `benilla-visual` (clashes with the Visual package) | the rename step |
+| Depth map generator | `depthgen` | `tools/` | `benilla-depthgen` | the rename step |
+| Mixed crates: `benilla-app`, `benilla-world`, `benilla-ui`, `benilla-assets`, `benilla-water` | named after their UML elements when they split | | | as they split |
+
+The program is called after the project, `modernclient`, the only name that is not a UML element:
+it is what a player runs. Renaming a program does not move a player's settings or saved data;
+the rename step checks where those live and keeps them.
+
+The rename step is mechanical, with no visual change: crate names, the program names, the scripts
+that start them (`run.sh`, `install.sh`, `scripts/`), the README and the diagrams beside the code.
+
 ## 4. Order (proposed)
 
-1. **From M on, new code goes in its package folder.** `benilla-render` is born in `view/visual/`.
+1. **From M on, new code goes in its package folder.** `benilla-render` (now `render-records`) is born in `view/visual/`.
 2. **Move the clean crates** into `content/`, `controller/`, `view/visual/`, `tools/` and `app/`:
    a mechanical change with no behaviour change, done with M or just before it, updating everything
    listed under "What the move must update". `benilla-protocol` is split into its game vocabulary
@@ -336,8 +390,13 @@ build scripts. Git keeps each file's history across the move.
 2. **The protocol splits:** its game vocabulary goes to `model/`, its wire and the login
    cryptography to `controller/`.
 3. **Audio gets a per-frame update record,** the AudioFrame, as Visual has the FrameDescription.
+4. **Names follow the UML,** with no prefix (section 3b).
 
 ## Revision history
+
+### Second revision (2026-12-14): names follow the UML
+- Section 3b: every crate and program named after its UML element, with no prefix.
+- The audio crates are `audio-records` and `audio`; the game vocabulary crate is `game-types`.
 
 ### First revision (2026-12-14): findings of an independent review
 - The audio sequence diagram no longer uses semicolons (Mermaid reads them as line ends).

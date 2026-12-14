@@ -1,6 +1,6 @@
 # Renderer interface and the Model–View rules (design)
 
-Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised four times on 2026-12-14 (see
+Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised on 2026-12-14; sixth revision (names) accepted (see
 "Revision history" at the end). Nothing here is built yet. Step M is the first code built against it. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 The packages as a whole, the View's Audio half and the folder layout are in
@@ -144,14 +144,18 @@ from the game side.
 
 **The build check.** The game side (Model and Controller crates) may depend on `bevy_ecs` and
 `bevy_app` (the database and the app host), **never on `bevy_render`, `bevy_pbr` or wgpu**, and
-never on an engine crate. **The Model does not depend on `benilla-render` either**: its scene
+never on an engine crate. **The Model does not depend on `render-records` either**: its scene
 snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
-interface. `benilla-render` holds the **records** and depends on **neither Bevy nor wgpu**. The
-**interface** (the door) is its own small crate that depends on the records only. Each **adapter**
+interface. `render-records` holds the **records** and depends on **neither Bevy nor wgpu**. The
+**interface** (the door), `renderer`, is its own small crate that depends on the records only. Each **adapter**
 and its engine depend on the records, **never on the interface**; the interface never depends on
 an adapter. The app's start-up code is the one place that plugs the chosen adapter in behind the
 door. The build fails if any
 of these is broken, so the rule cannot slowly erode.
+
+Crate names follow this design's names, with no prefix (the table in
+[client-packages.md, section 3b](client-packages.md#3b-names)). The table below lists the crates as
+they are named today.
 
 | Crate today | What it holds today | Where it goes |
 |---|---|---|
@@ -165,7 +169,7 @@ of these is broken, so the rule cannot slowly erode.
 | `benilla`, `benilla-buildstamp` | Launcher, build stamp | No change. |
 | `benilla-visual`, `benilla-depthgen` | Test and offline tools | No change. |
 
-M creates `benilla-render`. The splits of `benilla-world` and `benilla-app` happen gradually, one
+M creates `render-records` (born as `benilla-render`). The splits of `benilla-world` and `benilla-app` happen gradually, one
 area at a time (section 6), never as one big move.
 
 ## 2. The rules
@@ -207,9 +211,9 @@ engine data: materials, GPU bits, render layers, handles.
 |---|---|
 | Swaps a model's GPU material to fade it, highlight it, or make it a ghost | Sets a plain **Appearance** fact on the unit in the Model: `fade 0.4`, `highlighted`, `tint`; the scene snapshot reports the change and the feeder sends it as an instance change; the adapter turns it into engine data |
 | Packs or reads bits of `MeshTag` (highlight bit, fade alpha, rig slot, indoor weight), mentioned in 18 app files (some only read it) and 19 `benilla-world` files | `MeshTag` lives in one place, inside the Bevy adapter; game code never sees it, and it disappears with that adapter |
-| Picks `RenderLayers` for portraits and UI models (17 app files) | Asks for a **View** ("a portrait of unit X", "a model preview in this UI box"); the engine owns layers |
+| Picks `RenderLayers` for portraits and UI models (17 app files) | Asks for a **CameraView** ("a portrait of unit X", "a model preview in this UI box"); the engine owns layers |
 | Spawns Bevy meshes/materials directly (`Mesh3d`, `MeshMaterial3d` in 31 app files, 24 in `benilla-world`, 4 in `benilla-water`) | The object exists in the Model; the scene snapshot lists it, and the feeder registers it once, then sends only changes |
-| Each off-world picture registers its own GPU light buffer | A View carries its own light; the engine fills the shared parts (already one registry, `5e60a39e`) |
+| Each off-world picture registers its own GPU light buffer | A CameraView carries its own light; the engine fills the shared parts (already one registry, `5e60a39e`) |
 | Game code reads Bevy picking / render state directly | Reads **FrameResults** at the end of the frame, then changes the Model itself |
 
 **Building the snapshot changes nothing.** It is a question the Model answers about itself
@@ -337,13 +341,13 @@ classDiagram
     }
     class FrameDescription {
         frame : number
-        views : list of View
+        views : list of CameraView
         light : FrameLight
-        lights : list of PointLight
+        lights : LightTable
         settings : RenderSettings
         overlay : OverlayDrawList
     }
-    class View {
+    class CameraView {
         camera : position, direction, lens
         target : the screen, or a render-target TextureHandle
         light : FrameLight of its own, or the world's
@@ -355,6 +359,9 @@ classDiagram
         fog : colour, distances
         exposure
         emissive switch
+    }
+    class LightTable {
+        every point light, nearest the camera first
     }
     class PointLight {
         position, colour, strength, reach
@@ -397,16 +404,17 @@ classDiagram
     Renderer ..> InstanceChange : update_instance
     Renderer ..> FrameResults : results returns a copy
     Renderer ..> Handle : every handle is one
-    FrameDescription *-- View
+    FrameDescription *-- CameraView
     FrameDescription *-- FrameLight
-    FrameDescription *-- PointLight
+    FrameDescription *-- LightTable
+    LightTable o-- PointLight
     FrameDescription *-- OverlayDrawList
     InstanceData --> MaterialData : by handle
 ```
 
 **Plain English.**
 - **These are the records.** Everything in this diagram except the `Renderer` door is plain data
-  in `benilla-render`. The `Renderer`'s list of calls is also what every adapter answers. The door
+  in `render-records`. The `Renderer`'s list of calls is also what every adapter answers. The door
   passes the records on unchanged; each adapter translates them into its own engine's terms.
 - **Handles.** The game side never holds GPU objects. It asks the interface to create a mesh, a
   texture, a material or an instance and gets back a handle: a number plus a **generation** stamp.
@@ -425,7 +433,7 @@ classDiagram
   anyway, so they are resent each frame. The description is a *description*, not commands, so the
   engine is free to sort, cull, batch and bin lights its own way (this is where leftovers row 26's
   light binning lives).
-- **Views.** The world camera is one view, built from the Model's camera state. A portrait, the
+- **Camera views.** The world camera is one `CameraView`, built from the Model's camera state. A portrait, the
   character pane, the login scene and a UI model preview are views too, each with its own light,
   drawn into a **render target** made with `create_render_target`. That returns an ordinary
   TextureHandle, so the UI overlay shows the picture like any other texture. The registry we built
@@ -436,7 +444,7 @@ classDiagram
   (a WMO's vertex colours become "baked light", its MOMT night glow an emission colour "at night");
   **engine tricks** (Bevy's fade and depth-prime twins) stay private to their adapter. The old
   "value-coded float lanes" (a number meaning a mode when it is above 1.5) go: modes become named
-  fields. Step M3 gives `MaterialData` its first fields (`benilla-render/DESIGN.md`).
+  fields. Step M3 gives `MaterialData` its first fields (`render-records/DESIGN.md`).
 - **Overlay.** The 2D draw list the feeder makes from the UI layout in the scene snapshot: rectangles
   (coloured or textured), text runs and clip rectangles, in draw order. Fonts and the exact layout
   are defined in the UI step; the outline above is what M reserves.
@@ -540,19 +548,19 @@ No arrow from the rendering side reaches the Model or the Controller.
 
 ```mermaid
 flowchart LR
-    D[THIS DESIGN<br/>accepted] --> M[M: benilla-render is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
+    D[THIS DESIGN<br/>accepted] --> M[M: render-records is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
     M --> L3[L3 / L4: sun cascades and<br/>light cubes as engine internals]
-    L3 --> H[H: linear HDR frame,<br/>tone + exposure for every View]
+    L3 --> H[H: linear HDR frame,<br/>tone + exposure for every CameraView]
     H --> B[Option B: terrain + models<br/>drawn by our engine like static_gx]
     B --> OFF[Bevy adapter deleted:<br/>Bevy = app and ECS host only]
-    M -.-> MV[Gradual Model–View cleanup:<br/>Appearance instead of material swaps,<br/>MeshTag packing into the Bevy adapter,<br/>Views instead of render layers,<br/>FrameResults instead of direct reads,<br/>ground truths moved into the Model,<br/>benilla-world and benilla-app split]
+    M -.-> MV[Gradual Model–View cleanup:<br/>Appearance instead of material swaps,<br/>MeshTag packing into the Bevy adapter,<br/>CameraViews instead of render layers,<br/>FrameResults instead of direct reads,<br/>ground truths moved into the Model,<br/>benilla-world and benilla-app split]
     MV -.-> OFF
 ```
 
 **What M builds, against this design:**
-1. `benilla-render`: the records, with **no Bevy and no wgpu dependency**, and the build check of
+1. `render-records`: the records, with **no Bevy and no wgpu dependency**, and the build check of
    section 1b. The door itself (the `Renderer` calls) comes with its first caller, the Appearance
-   step, in its own small crate.
+   step, in its own small crate, `renderer`.
 2. `FrameLight` and the point-light table in that crate, as plain records. This closes leftovers
    rows 13 and 15, and gives row 26's binning its home.
 3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
@@ -569,8 +577,8 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 
 ## 7. Decisions (2026-12-14)
 
-1. **Name of the interface crate:** `benilla-render`. (Fifth revision, decided 2026-12-14: it
-   holds the records; the door gets **its own small crate** when it is built, so adapters depend on
+1. **Name of the interface crate:** `benilla-render`, renamed `render-records` (sixth revision). (Fifth revision, decided 2026-12-14: it
+   holds the records; the door gets **its own small crate**, `renderer`, when it is built, so adapters depend on
    the records without being able to see the door, and the build enforces it.)
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
    material swaps and `MeshTag` writes in game code, right after M.
@@ -581,8 +589,17 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 5. **Every finding of the independent review is taken** (third revision, below).
 6. **The Model decides what is seen** (scene snapshot in the Model; a thin renderer feeder in the
    Controller delivers it): fourth revision.
+7. **Names follow this design** (sixth revision): crates, programs and records carry the names in
+   these diagrams, with no prefix.
 
 ## Revision history
+
+### Sixth revision (2026-12-14): names follow the UML
+- The record for one camera's picture is `CameraView`, no longer `View`, which is a package name.
+- `FrameDescription` carries a `LightTable` (every point light, nearest first), as built in M1;
+  the diagram said "list of PointLight".
+- Crate names follow the diagrams with no prefix: `render-records` (was `benilla-render`), and
+  `renderer` for the door. The full table is in client-packages.md, section 3b.
 
 ### Fifth revision, correction (2026-12-14): the translator lives in the adapter
 - The sequence diagram had the direction right: the interface calls the adapter, the adapter keeps
