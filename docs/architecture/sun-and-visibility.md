@@ -101,8 +101,14 @@ and the volumetric fog's light shafts stop with them.
    (b) each lane sent from a different point of the disc and tagged with it, and each pixel's answer
    averaged over frames on screen (as ray-traced soft shadows are), which needs the frames
    re-projected onto each other (for the static world the previous camera is enough; the fog
-   volume already does this). We suggest (a) first: it reuses what exists and needs nothing new.
-   (b) can follow when temporal anti-aliasing or GI brings screen re-projection.
+   volume already does this);
+   (c) the same averaging, but kept at fixed points of the world instead of on screen: a
+   visibility cache over the far ground (the terrain has a natural grid), each point averaging the
+   answers from many points of the disc over frames. The far world is static and the sun moves
+   slowly, so no re-projection is needed.
+   (b) and (c) are the exact physical result (sampling the disc); (a) is a fast estimate of it.
+   We suggest (a) first: it reuses what exists and needs nothing new. (b) or (c) can follow, (b)
+   when temporal anti-aliasing or GI brings screen re-projection.
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
    use 7.5–11.5 ms of the GPU's 16.7). The first way of sending the rays is to draw the world
    from the source into a depth image, which every GPU does fast. Hardware ray queries replace it
@@ -269,6 +275,8 @@ step, so no two copies exist.
 | The CPU shelter grid (±48 yd, straight down) | The same visibility system, on the GPU, along the wind-slanted rain direction |
 | The drops leaning only with the player's speed | The world's rain direction, plus the viewer's motion |
 | Rain and sun answered by unrelated code | One V(P, d) for every source |
+| The raindrops' own CPU rays straight down, to land drops on roofs (`weather/precip/pool.rs`, `HeightCache`) | The rain map's first hit along the rain direction, which is where a drop lands |
+| Four kinds of light shaft: `volumetric_fog.rs`, `volumetric_light.rs`, the fog volume (`froxel.rs`) and a screen-space blur from the visible sky (`post/sun_shafts.rs`) | One volume of air reading the shared visibility (step W2, leftovers row 18, which now lists all four) |
 
 Leftovers this closes or narrows: row 32 (visibility past the cached region), row 6 (CPU sun
 shadows, with L3), the sun half of row 13 (with M4), and it unblocks M3b (rows 17 and 30), whose
@@ -313,3 +321,18 @@ gets lower), and the rain's spread.
 - A mod adds weather (a sandstorm slanting sideways): a new `Weather` source with its own direction
   and spread; visibility answers it like rain. **Yes.**
 - A mod replaces the renderer: it answers V(P, d) its own way. **Yes.**
+
+## 12. What these techniques are called
+
+So the design can be checked against the literature:
+
+| Part of the design | Usual name |
+|---|---|
+| Rays from the light, first hit kept | **shadow mapping** (Williams, 1978) |
+| Dense near map, coarser maps further out | **cascaded shadow maps** |
+| Far maps refreshed a slice at a time and kept between frames | **cached / time-sliced shadow cascades**; tiled versions are **virtual shadow maps** |
+| The soft edge from the light's size and the distance to the blocker | **PCSS**, percentage-closer soft shadows (Fernando, 2005); the torches' filter is one |
+| Averaging the answers from many points of the light | **area-light sampling**, Monte Carlo integration over the light; with shadow maps, Heckbert & Herf (1997) |
+| Points spread by the golden angle | a **Vogel disc** (a Fibonacci spiral), a low-discrepancy pattern |
+| Turning the pattern each frame and building up the result | **temporal accumulation** (with re-projection, as in temporal anti-aliasing and ray-traced soft shadows) |
+| Shadow maps that can be blurred directly | **variance / moment shadow maps**: an approximation that leaks light at overlaps, not used here |
