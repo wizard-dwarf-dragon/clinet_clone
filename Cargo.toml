@@ -2,7 +2,7 @@
 resolver = "2"
 # Crates live in folders named after their package (docs/architecture/client-packages.md);
 # the ones still at the top of crates/ mix packages and wait to be split.
-members = ["crates/benilla*", "crates/content/*", "crates/controller/*", "crates/tools/*", "crates/app/*"]
+members = ["crates/benilla*", "crates/content/*", "crates/controller/*", "crates/tools/*", "crates/app/*", "crates/view/*/*"]
 
 [workspace.package]
 version = "0.2.0"
@@ -23,6 +23,7 @@ too_many_arguments = "allow"
 # wants them adds `features = ["default"]`.
 benilla-adt = { path = "crates/content/benilla-adt" }
 benilla-app = { path = "crates/benilla-app", default-features = false }
+benilla-render = { path = "crates/view/visual/benilla-render" }
 benilla-assets = { path = "crates/benilla-assets", default-features = false }
 benilla-blp = { path = "crates/content/benilla-blp" }
 benilla-buildstamp = { path = "crates/app/benilla-buildstamp" }

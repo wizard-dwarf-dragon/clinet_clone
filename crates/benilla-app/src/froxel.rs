@@ -385,7 +385,7 @@ fn update_views(
     clock: Res<WorldTime>,
     weather: Res<WeatherState>,
     interior: Res<CameraInteriorClaim>,
-    point_lights: Res<benilla_world::lighting::ResolvedPointLights>,
+    scene_light: Res<benilla_world::lighting::SceneLight>,
     rendered: Option<Res<benilla_world::lighting::GameClock>>,
     suns: Query<&DirectionalLight, With<ShadowSun>>,
     mut cameras: Query<
@@ -432,7 +432,7 @@ fn update_views(
     for (entity, camera, mut camera3d, transform, frustum) in &mut cameras {
         let lamps = if lamp_strength > 0.0 && camera.is_active {
             volumetric_fog::select_fog_lamps(
-                point_lights.as_slice(),
+                scene_light.table.as_slice(),
                 transform.map_or(Vec3::ZERO, GlobalTransform::translation),
                 frustum,
                 volumetric_fog::lamp_limit(lamp_tier),

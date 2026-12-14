@@ -6,8 +6,9 @@ use crate::{
     shadow_core::{ShadowSet, ShadowSun},
     video::VideoConfig,
 };
+use benilla_render::PointLight;
 use benilla_world::{
-    lighting::{ResolvedPointLight, ResolvedPointLights, WorldTime, WowLighting},
+    lighting::{SceneLight, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -214,27 +215,28 @@ pub(crate) fn lamp_haze_strength(sun_height: f32, weather: f32, indoors: bool) -
 // cuts the view segment. This pass is deliberately unshadowed, so the remaining leakage is the
 // documented tradeoff until point-light cube shadowing exists.
 pub(crate) fn select_fog_lamps(
-    points: &[ResolvedPointLight],
+    points: &[PointLight],
     camera_position: Vec3,
     frustum: Option<&Frustum>,
     limit: usize,
 ) -> FogLamps {
-    let mut candidates: Vec<(f32, ResolvedPointLight)> = points
+    let mut candidates: Vec<(f32, PointLight)> = points
         .iter()
         .copied()
         .filter_map(|point| {
-            if point.color.max_element() <= 0.0001 {
+            if Vec3::from_array(point.color).max_element() <= 0.0001 {
                 return None;
             }
-            let distance_squared = point.position.distance_squared(camera_position);
+            let distance_squared =
+                Vec3::from_array(point.position).distance_squared(camera_position);
             if distance_squared > FOG_LAMP_RADIUS * FOG_LAMP_RADIUS {
                 return None;
             }
-            let reach = point.range.clamp(1.0, 48.0);
+            let reach = point.reach.clamp(1.0, 48.0);
             let visible = frustum.is_none_or(|frustum| {
                 frustum.intersects_sphere(
                     &CullSphere {
-                        center: point.position.into(),
+                        center: Vec3::from_array(point.position).into(),
                         radius: reach,
                     },
                     false,
@@ -247,9 +249,9 @@ pub(crate) fn select_fog_lamps(
 
     let mut selected = FogLamps::default();
     for (_, point) in candidates.into_iter().take(limit.min(MAX_FOG_LAMPS)) {
-        let reach = point.range.clamp(1.0, 48.0);
-        selected.positions[selected.count] = point.position.extend(reach);
-        selected.colors[selected.count] = point.color.extend(0.0);
+        let reach = point.reach.clamp(1.0, 48.0);
+        selected.positions[selected.count] = Vec3::from_array(point.position).extend(reach);
+        selected.colors[selected.count] = Vec3::from_array(point.color).extend(0.0);
         selected.count += 1;
     }
     selected
@@ -265,7 +267,7 @@ fn update_fog(
     weather: Res<WeatherState>,
     interior: Res<CameraInteriorClaim>,
     // MONKEY (lampfog): the resolved point-table view published by global_light's packer.
-    point_lights: Res<ResolvedPointLights>,
+    scene_light: Res<SceneLight>,
     // MONKEY (visualfix): the minute the lighting rendered (manual / capture clock offline).
     rendered: Option<Res<benilla_world::lighting::GameClock>>,
     // MONKEY (fog): the Modern fog rows (Option: absent in unit tests).
@@ -330,7 +332,7 @@ fn update_fog(
         };
         let lamps = if lamp_strength > 0.0 {
             select_fog_lamps(
-                point_lights.as_slice(),
+                scene_light.table.as_slice(),
                 camera_transform.map_or(Vec3::ZERO, GlobalTransform::translation),
                 frustum,
                 lamp_limit(lamp_tier),
@@ -918,6 +920,7 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_render::NO_SHADOW;
     #[test]
     fn dawn_weather_and_rooms_control_density() {
         let noon = density(720.0, 0.0, false);
@@ -938,23 +941,26 @@ mod tests {
     fn lamp_picker_keeps_the_nearest_across_both_lanes_and_tier_limit() {
         let mut points: Vec<_> = (1..=40)
             .rev()
-            .map(|distance| ResolvedPointLight {
-                position: Vec3::X * distance as f32,
-                range: 48.0,
-                color: Vec3::new(0.8, 0.4, 0.1),
+            .map(|distance| PointLight {
+                position: [distance as f32, 0.0, 0.0],
+                reach: 48.0,
+                color: [0.8, 0.4, 0.1],
+                shadow_slot: NO_SHADOW,
             })
             .collect();
         // Every table row competes by distance (one list, each with its own reach); black rows
         // never consume a slot.
-        points.push(ResolvedPointLight {
-            position: Vec3::X * 0.25,
-            range: 8.0,
-            color: Vec3::ONE,
+        points.push(PointLight {
+            position: [0.25, 0.0, 0.0],
+            reach: 8.0,
+            color: [1.0; 3],
+            shadow_slot: NO_SHADOW,
         });
-        points.push(ResolvedPointLight {
-            position: Vec3::X * 0.5,
-            range: 48.0,
-            color: Vec3::ZERO,
+        points.push(PointLight {
+            position: [0.5, 0.0, 0.0],
+            reach: 48.0,
+            color: [0.0; 3],
+            shadow_slot: NO_SHADOW,
         });
         let low = select_fog_lamps(&points, Vec3::ZERO, None, LOW_FOG_LAMPS);
         assert_eq!(low.count, LOW_FOG_LAMPS);
@@ -972,7 +978,7 @@ mod tests {
             .init_resource::<WorldTime>()
             .init_resource::<WeatherState>()
             .init_resource::<CameraInteriorClaim>()
-            .init_resource::<ResolvedPointLights>()
+            .init_resource::<SceneLight>()
             .insert_resource(FogOverride {
                 fog: None,
                 lamp: None,

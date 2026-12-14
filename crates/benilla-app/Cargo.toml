@@ -27,6 +27,7 @@ trace_chrome = ["bevy/trace_chrome"]
 anyhow.workspace = true
 # The EditBox clipboard, on the main thread as NSPasteboard requires; bevy_egui's 3.x.
 arboard = "3"
+benilla-render = { workspace = true }
 benilla-ui = { workspace = true }
 # The chunk cache's key: a load hashes 70 MiB of addon Lua, so the hash has to be the cheap part.
 ahash = "0.8.12"

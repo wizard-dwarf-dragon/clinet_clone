@@ -18,6 +18,7 @@ use super::WowLighting;
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
+use benilla_render::{Fog, FrameLight, LightTable, PointLight, NO_SHADOW};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
@@ -418,26 +419,16 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
-/// MONKEY (lampfog): one live entry exactly as [`build_light_data`] resolved it for the shared
-/// point table. Colour is already `colour x intensity`, with the source's live gain and flame
-/// flicker folded in; position is Bevy world space and `lane` keeps the table's exterior/interior
-/// discriminator (an interior lane's value is also its effective reach).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ResolvedPointLight {
-    pub position: Vec3,
-    pub range: f32,
-    pub color: Vec3,
-}
-
-/// MONKEY (lampfog): read-only CPU view of the shared point table for post-process consumers.
-/// The GPU blob stays private and its pinned layout does not grow; readers get only the live rows.
+/// The frame's light as the renderer interface's records ([`benilla_render`]), described by
+/// [`build_light_data`] and packed from these same values into the GPU rows, so every reader
+/// (the shaders through the rows, the fog lamps and the froxel volume through this resource)
+/// sees exactly the same lights. Design: `crates/view/visual/benilla-render/DESIGN.md`.
 #[derive(Resource, Default)]
-pub struct ResolvedPointLights(Vec<ResolvedPointLight>);
-
-impl ResolvedPointLights {
-    pub fn as_slice(&self) -> &[ResolvedPointLight] {
-        &self.0
-    }
+pub struct SceneLight {
+    /// Sun, sky, fog and the directional shadow's weight.
+    pub frame: FrameLight,
+    /// Every point light, nearest the camera first.
+    pub table: LightTable,
 }
 
 /// The packed light for this frame, extracted for [`upload_light`].
@@ -463,8 +454,8 @@ pub struct SharedLightBuffer(pub Buffer);
 pub(super) fn register(app: &mut App) {
     super::off_world::plugin(app);
     app.init_resource::<WowLightData>()
-        // MONKEY (lampfog): CPU mirror of only the live point rows; not extracted or GPU-bound.
-        .init_resource::<ResolvedPointLights>()
+        // The frame's light as interface records; the GPU rows are packed from it.
+        .init_resource::<SceneLight>()
         // GFX (light fade): the per-light ramp state, advanced inside `build_light_data`.
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
@@ -821,8 +812,8 @@ fn build_light_data(
         Entity,
     )>,
     mut data: ResMut<WowLightData>,
-    // MONKEY (lampfog): publish the already-resolved live rows without exposing the GPU blob.
-    mut resolved_points: ResMut<ResolvedPointLights>,
+    // The frame's light as interface records, published for every other reader.
+    mut scene_light: ResMut<SceneLight>,
     // GFX (light fade): the per-light ramp, advanced and pruned once the admitted set is known.
     mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
@@ -843,8 +834,6 @@ fn build_light_data(
     torch_views: Option<Res<crate::static_gx::TorchShadowViews>>,
 ) {
     let l = &*light;
-    let fog_enable = if debug.lighting.disable_fog { 0.0 } else { 1.0 };
-    let farclip = view.farclip;
     // MONKEY (darkness gains): `nightGain` — one live dim over everything the EXTERIOR law lights
     // (terrain, models, WMO exteriors, and the ext-class night blend, all of which derive from the
     // ambient/diffuse/specular rows below). Folded CPU-side into those packed rows rather than
@@ -864,60 +853,54 @@ fn build_light_data(
     let sun_w = sun_shadow_strength(l.celestial_dir.y);
     let night_k = 1.0 + (dynamic_interiors.night_gain - 1.0) * (1.0 - sun_w);
     let night_dim = |c: [f32; 3]| c.map(|v| v * night_k);
-    // Per-kind water swatches (shallow/deep rgb + alpha). River/lake use the non-ocean path.
+    // DESCRIBE: the frame's light as the renderer interface's record.
+    // MONKEY (darkness gains): the specular colour takes the night dim because it IS the sun — the
+    // DBC sun-halo colour driving the terrain sheen. The FOG does not (fog colour is the horizon
+    // backdrop the world is seen AGAINST, and dimming it would paint a dark world under a bright
+    // skyline), and neither does the sky dome (`resolve::apply_sky_backdrop`, which never reads
+    // this blob) or the water swatches. The ambient and diffuse take it too: every row the model
+    // core packs from them is LINEAR in that pair, so one multiply at the input dims all of them.
+    let frame = FrameLight {
+        ambient: night_dim(l.ambient),
+        sun_color: night_dim(l.diffuse),
+        sun_specular: night_dim(l.spec),
+        sun_direction: l.sun_dir.to_array(),
+        fog: Fog {
+            color: l.fog_color,
+            start: l.fog_start,
+            end: l.fog_end,
+        },
+        room_fog: Fog {
+            color: l.wmo_fog_color,
+            start: l.wmo_fog_start,
+            end: l.wmo_fog_end,
+        },
+        fog_enabled: !debug.lighting.disable_fog,
+        far_clip: view.farclip,
+        night: l.sidn_night,
+        // MONKEY (night fade, moon shadows): the shadow rig's ACKNOWLEDGED signed weight, not the
+        // clock's desired one: the body may have changed abruptly this frame, and the shared
+        // state holds zero until the new basis has propagated and then ramps.
+        directional_shadow: shadow.handover.weight,
+        // MONKEY (distance slider): the realtime-shadow render distance, which the receivers'
+        // edge fade reads so the shadow fades where the cascade actually ends.
+        shadow_distance: shadow.distance.0,
+        // MONKEY (post): the 0/1/2 glow tier.
+        glow_tier: u32::from(emissive.0.min(2)),
+    };
+    // Per-kind water swatches (shallow/deep rgb + alpha); river/lake use the non-ocean path. Water
+    // is not part of the frame's light: these rows stay here until step W moves water's inputs.
     let (rs, rd, rsa, rda) = l.water_colors(LiquidKind::Still);
     let (os, od, osa, oda) = l.water_colors(LiquidKind::Ocean);
+    let water = [
+        [rs[0], rs[1], rs[2], rsa],
+        [rd[0], rd[1], rd[2], rda],
+        [os[0], os[1], os[2], osa],
+        [od[0], od[1], od[2], oda],
+    ];
     // Built in a scratch copy and written through `ResMut` only when a row moved: the extract
     // clones this 8.5 KB blob every frame it reads as changed.
     let mut fresh = data.0;
-    fresh.rows = [[0.0; 4]; LIGHT_HEADER_ROWS];
-    let rows = &mut fresh.rows;
-    // MONKEY (darkness gains): the specular row takes the night dim because it IS the sun — the
-    // DBC sun-halo colour driving the terrain sheen. The FOG rows below do not (fog colour is the
-    // horizon backdrop the world is seen AGAINST, and dimming it would paint a dark world under a
-    // bright skyline), and neither does the sky dome (`resolve::apply_sky_backdrop`, which never
-    // reads this blob) or the water swatches.
-    let spec = night_dim(l.spec);
-    rows[3] = [spec[0], spec[1], spec[2], 20.0]; // 3 light_spec (w=terrain shininess 20)
-    rows[4] = [l.fog_color[0], l.fog_color[1], l.fog_color[2], fog_enable]; // 4 fog_color (w=enable)
-    rows[5] = [l.fog_start, l.fog_end, 0.0, farclip]; // 5 fog_params (z unused; w=farclip)
-    rows[13] = [rs[0], rs[1], rs[2], rsa]; // 13 water river shallow (w=alpha)
-    rows[14] = [rd[0], rd[1], rd[2], rda]; // 14 water river deep
-    rows[15] = [os[0], os[1], os[2], osa]; // 15 water ocean shallow
-    rows[16] = [od[0], od[1], od[2], oda]; // 16 water ocean deep
-    rows[17][0] = l.sidn_night;
-    // Row 17 `.x` is the SIDN night fraction and `.yzw` the core packer's; 18/19 are the interior
-    // fog triple, and 19.zw and 12.w are free.
-    rows[18] = [
-        l.wmo_fog_color[0],
-        l.wmo_fog_color[1],
-        l.wmo_fog_color[2],
-        fog_enable,
-    ];
-    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, 0.0, 0.0];
-    // Rows 0-2, the SH block 6-12.xyz, and the sun DC (17.yzw) — the shared model-light core
-    // (also the portrait booth's packer). Row 20 (point_count) is the point-table pack's below.
-    // MONKEY (darkness gains): the night dim goes in HERE, on the (ambient, diffuse) triple the
-    // whole model core is derived from, rather than onto the packed rows afterwards — every row
-    // this packs (rows 0/1, the SH block, the sun's DC redistribution) is LINEAR in that triple, so
-    // one multiply at the input dims all of them consistently and no derived row can be missed.
-    pack_model_core_rows(rows, night_dim(l.ambient), night_dim(l.diffuse), l.sun_dir);
-    // MONKEY (post): old value 1 remains tier Off; no existing shader consumes this marker.
-    rows[1][3] = 1.0 + emissive.0.min(2) as f32;
-    // MONKEY (night fade): realtime-shadow strength by the REAL celestial sun height, packed into
-    // the free `fog_params.z` lane. The receivers (terrain/model) lighten their shadow term by it,
-    // so shadows soften and vanish at night; the shadow basis is separately clamped to 18° so a low
-    // sun still casts the right DIRECTION.
-    // MONKEY (darkness gains): computed once above — `nightGain` rides this exact same curve, so
-    // the dim and the shadow fade can never drift onto two different dusk clocks.
-    // MONKEY (moon shadows): pack the rig's ACKNOWLEDGED weight, not the clock's desired one.
-    // The body may have changed abruptly this frame; the shared state holds zero until the new
-    // basis has propagated and then ramps. One signed float still keeps the prefix at 8784 bytes.
-    rows[5][2] = shadow.handover.weight;
-    // MONKEY (distance slider): the realtime-shadow render distance (yd), packed into the free
-    // `_wmo_fog[1].z` / `wmo_fog_params.z` lane (row 19). The receivers' edge fade reads it so the
-    // shadow fades at the cascade's actual `maximum_distance`, whatever the slider is set to.
-    rows[19][2] = shadow.distance.0;
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
     // `terrain.wgsl`/`wow_model.wgsl` walk it for the Gouraud point term (bevy's clusterable buffer
@@ -1055,30 +1038,31 @@ fn build_light_data(
         fade_in.ages.clear();
         fade_in.spare.clear();
     }
-    // `.x` = the live entry count; `.yzw` unused.
-    fresh.rows[20] = [pts.len() as f32, 0.0, 0.0, 0.0];
-    // MODERN (lighting, step B): colour `.w` = the light's shadow slot + 1 (0 = no cube), the link
-    // the receivers' `point_visibility` follows. One light list: a light finds its own shadow.
-    for (i, (_, p, reach, rgb, _, entity, _)) in pts.iter().enumerate() {
-        let slot = torch_views
-            .as_deref()
-            .and_then(|v| v.slot_of(*entity))
-            .map_or(0.0, |s| (s + 1) as f32);
-        fresh.points[2 * i] = [p.x, p.y, p.z, *reach];
-        fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], slot];
+    // DESCRIBE: the point lights as the interface's table. MODERN (lighting, step B): each light
+    // names its own shadow cube; one light list, so a light finds its own shadow.
+    let table = LightTable::new(
+        pts.iter()
+            .map(|(_, p, reach, rgb, _, entity, _)| PointLight {
+                position: p.to_array(),
+                reach: *reach,
+                color: *rgb,
+                shadow_slot: torch_views
+                    .as_deref()
+                    .and_then(|v| v.slot_of(*entity))
+                    .map_or(NO_SHADOW, |s| s as u32),
+            })
+            .collect(),
+    );
+    // PACK: the records into the GPU rows.
+    fresh.rows = pack_header_rows(&frame, &water, table.len());
+    pack_point_rows(table.as_slice(), &mut fresh.points);
+    // MONKEY (lampfog): published after the 255-entry cut, so a CPU effect can never see a light
+    // the shaders cannot.
+    if scene_light.frame != frame {
+        scene_light.frame = frame;
     }
-    // MONKEY (lampfog): same order and values as the rows above. This is intentionally updated
-    // after the 255-entry truncate, so a CPU post effect can never see a light the shaders cannot.
-    let next_points: Vec<_> = pts
-        .iter()
-        .map(|(_, p, reach, rgb, ..)| ResolvedPointLight {
-            position: *p,
-            range: *reach,
-            color: Vec3::from_array(*rgb),
-        })
-        .collect();
-    if resolved_points.0 != next_points {
-        resolved_points.0 = next_points;
+    if scene_light.table != table {
+        scene_light.table = table;
     }
     // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
     // which a pool that changes frame to frame needs.
@@ -1185,6 +1169,50 @@ fn build_light_data(
     }
     if data.0 != fresh {
         data.0 = fresh;
+    }
+}
+
+/// PACK: the frame's light into the shared buffer's header rows (0..=20). The row layout is the
+/// GPU side's business: only this function and the shaders know it. `water` is the four water
+/// swatch rows (13..=16), which are not frame light and wait for step W.
+fn pack_header_rows(
+    frame: &FrameLight,
+    water: &[[f32; 4]; 4],
+    point_count: usize,
+) -> [[f32; 4]; LIGHT_HEADER_ROWS] {
+    let mut rows = [[0.0; 4]; LIGHT_HEADER_ROWS];
+    let fog_enable = if frame.fog_enabled { 1.0 } else { 0.0 };
+    let (spec, fog, room) = (frame.sun_specular, frame.fog, frame.room_fog);
+    // Rows 0-2: the shared model-light core (also the portrait booth's packer).
+    pack_model_core_rows(
+        &mut rows,
+        frame.ambient,
+        frame.sun_color,
+        Vec3::from_array(frame.sun_direction),
+    );
+    // MONKEY (post): the glow tier rides the `light_diffuse.w` marker; 1 = tier Off.
+    rows[1][3] = 1.0 + frame.glow_tier as f32;
+    rows[3] = [spec[0], spec[1], spec[2], 20.0]; // 3 light_spec (w = terrain shininess 20)
+    rows[4] = [fog.color[0], fog.color[1], fog.color[2], fog_enable]; // 4 fog_color (w = enable)
+                                                                      // 5 fog_params: z = the signed directional-shadow weight ([`pack_shadow_lane`]), w = farclip.
+    rows[5] = [fog.start, fog.end, frame.directional_shadow, frame.far_clip];
+    rows[13..17].copy_from_slice(water); // 13-16 water: river shallow/deep, ocean shallow/deep
+    rows[17][0] = frame.night; // 17.x the SIDN night fraction; .yzw free
+    rows[18] = [room.color[0], room.color[1], room.color[2], fog_enable]; // 18-19 the room fog
+    rows[19] = [room.start, room.end, frame.shadow_distance, 0.0]; // 19.z the shadow distance
+    rows[20] = [point_count as f32, 0.0, 0.0, 0.0]; // 20.x the live point count
+    rows
+}
+
+/// PACK: the light table into the point rows, two per light: position + reach, then colour +
+/// shadow slot + 1 (0 = no cube, the link `point_visibility` follows). Rows past the table's
+/// length are left as they were: the count row guards every reader.
+fn pack_point_rows(lights: &[PointLight], points: &mut [[f32; 4]; 2 * MAX_POINT_LIGHTS]) {
+    for (i, light) in lights.iter().enumerate() {
+        let (p, c) = (light.position, light.color);
+        let slot = light.shadow().map_or(0.0, |s| (s + 1) as f32);
+        points[2 * i] = [p[0], p[1], p[2], light.reach];
+        points[2 * i + 1] = [c[0], c[1], c[2], slot];
     }
 }
 
@@ -1372,6 +1400,93 @@ mod tests {
     /// system had grown `ShadowDistance`/`DynamicInteriors` params since, and
     /// the test had been failing param validation rather than asserting anything. One builder now,
     /// so a fourth param can't silently red the same way twice.
+    /// The describe/pack split (step M1) must not move a single GPU bit: every frame-light field
+    /// gets its own value, and each row is checked against the layout the shaders read.
+    #[test]
+    fn every_frame_light_field_lands_in_its_row() {
+        let lit = WowLighting {
+            ambient: [0.11, 0.12, 0.13],
+            diffuse: [0.21, 0.22, 0.23],
+            spec: [0.31, 0.32, 0.33],
+            sun_dir: Vec3::new(0.6, -0.8, 0.0),
+            // Broad daylight, so the night dim is an exact 1.
+            celestial_dir: Vec3::Y,
+            fog_color: [0.41, 0.42, 0.43],
+            fog_start: -5.0,
+            fog_end: 450.0,
+            wmo_fog_color: [0.51, 0.52, 0.53],
+            wmo_fog_start: 7.0,
+            wmo_fog_end: 90.0,
+            sidn_night: 0.625,
+            water_river: [[0.61, 0.62, 0.63], [0.64, 0.65, 0.66]],
+            water_ocean: [[0.71, 0.72, 0.73], [0.74, 0.75, 0.76]],
+            water_river_alpha: [0.81, 0.82],
+            water_ocean_alpha: [0.91, 0.92],
+            ..Default::default()
+        };
+        let mut app = packer_app();
+        app.world_mut().insert_resource(lit);
+        app.world_mut().insert_resource(EmissiveTier(2));
+        app.world_mut().insert_resource(ShadowDistance(123.0));
+        app.world_mut().resource_mut::<ShadowHandover>().weight = -0.35;
+        app.world_mut().spawn((
+            crate::terrain_stream::point_light([1.0, 0.5, 0.25], 2.0),
+            GlobalTransform::from_translation(Vec3::X),
+        ));
+        app.update();
+        let rows = app.world().resource::<WowLightData>().0.rows;
+        let farclip = crate::view::ViewDistance::default().farclip;
+        let (rs, rd, rsa, rda) = lit.water_colors(LiquidKind::Still);
+        let (os, od, osa, oda) = lit.water_colors(LiquidKind::Ocean);
+        let mut want = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
+        want[0] = [0.11, 0.12, 0.13, 1.0];
+        want[1] = [0.21, 0.22, 0.23, 3.0];
+        want[2] = [0.6, -0.8, 0.0, 1.0];
+        want[3] = [0.31, 0.32, 0.33, 20.0];
+        want[4] = [0.41, 0.42, 0.43, 1.0];
+        want[5] = [-5.0, 450.0, -0.35, farclip];
+        want[13] = [rs[0], rs[1], rs[2], rsa];
+        want[14] = [rd[0], rd[1], rd[2], rda];
+        want[15] = [os[0], os[1], os[2], osa];
+        want[16] = [od[0], od[1], od[2], oda];
+        want[17] = [0.625, 0.0, 0.0, 0.0];
+        want[18] = [0.51, 0.52, 0.53, 1.0];
+        want[19] = [7.0, 90.0, 123.0, 0.0];
+        want[20] = [1.0, 0.0, 0.0, 0.0];
+        for (i, (got, want)) in rows.iter().zip(&want).enumerate() {
+            assert_eq!(got.map(f32::to_bits), want.map(f32::to_bits), "row {i}");
+        }
+        // The published record is the one the rows were packed from.
+        let frame = app.world().resource::<SceneLight>().frame;
+        assert_eq!(frame.directional_shadow, -0.35);
+        assert_eq!(frame.glow_tier, 2);
+    }
+
+    /// A light's shadow cube is packed as slot + 1, and 0 means none.
+    #[test]
+    fn point_rows_carry_the_shadow_slot_plus_one() {
+        let mut points = [[9.0f32; 4]; 2 * MAX_POINT_LIGHTS];
+        let lights = [
+            PointLight {
+                position: [1.0, 2.0, 3.0],
+                reach: 16.0,
+                color: [0.5, 0.25, 0.125],
+                shadow_slot: 4,
+            },
+            PointLight {
+                position: [4.0, 5.0, 6.0],
+                reach: 48.0,
+                color: [1.0; 3],
+                shadow_slot: NO_SHADOW,
+            },
+        ];
+        pack_point_rows(&lights, &mut points);
+        assert_eq!(points[0], [1.0, 2.0, 3.0, 16.0]);
+        assert_eq!(points[1], [0.5, 0.25, 0.125, 5.0]);
+        assert_eq!(points[3], [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(points[4], [9.0; 4], "rows past the table are left alone");
+    }
+
     fn packer_app() -> App {
         let mut app = App::new();
         // GFX (light fade): these tests spin ONE frame and read the packed colour, and an arriving
@@ -1385,7 +1500,7 @@ mod tests {
             .init_resource::<crate::dev_state::DebugState>()
             .init_resource::<crate::view::ViewDistance>()
             .init_resource::<WowLightData>()
-            .init_resource::<ResolvedPointLights>()
+            .init_resource::<SceneLight>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
             .init_resource::<ShadowDistance>()
@@ -1439,12 +1554,12 @@ mod tests {
             (synthetic[0] - 1.0).abs() < 1e-4,
             "the synthesised light takes the gain: {synthetic:?}"
         );
-        // MONKEY (lampfog): the CPU accessor is the live table, not a second light calculation.
-        let resolved = app.world().resource::<ResolvedPointLights>();
-        assert_eq!(resolved.as_slice().len(), 2);
-        assert_eq!(resolved.as_slice()[0].position, Vec3::X);
-        assert!((resolved.as_slice()[0].color.x - authored[0]).abs() < 1e-4);
-        assert!((resolved.as_slice()[1].color.x - synthetic[0]).abs() < 1e-4);
+        // The published table IS the packed one, not a second light calculation.
+        let table = &app.world().resource::<SceneLight>().table;
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.as_slice()[0].position, [1.0, 0.0, 0.0]);
+        assert!((table.as_slice()[0].color[0] - authored[0]).abs() < 1e-4);
+        assert!((table.as_slice()[1].color[0] - synthetic[0]).abs() < 1e-4);
 
         // Zero is the kill switch: the invented light commits black, the authored one is unmoved.
         app.world_mut().insert_resource(FireLightGain(0.0));
@@ -1456,8 +1571,8 @@ mod tests {
             "authored unaffected"
         );
         assert_eq!(
-            app.world().resource::<ResolvedPointLights>().as_slice()[1].color,
-            Vec3::ZERO,
+            app.world().resource::<SceneLight>().table.as_slice()[1].color,
+            [0.0; 3],
             "the accessor carries the same live fire-gain fold"
         );
     }

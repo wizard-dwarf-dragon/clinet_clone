@@ -505,6 +505,7 @@ dependencies = [
  "benilla-assets",
  "benilla-formats",
  "benilla-protocol",
+ "benilla-render",
  "benilla-srp",
  "benilla-ui",
  "benilla-water",
@@ -640,6 +641,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "benilla-render"
+version = "0.2.0"
+
+[[package]]
 name = "benilla-srp"
 version = "0.2.0"
 dependencies = [
@@ -699,6 +704,7 @@ dependencies = [
  "avian3d",
  "benilla-assets",
  "benilla-formats",
+ "benilla-render",
  "benilla-wmo",
  "bevy",
  "bytemuck",
