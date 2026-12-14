@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+# Crates live in folders named after their package (docs/architecture/client-packages.md);
+# the ones still at the top of crates/ mix packages and wait to be split.
+members = ["crates/benilla*", "crates/content/*"]
 
 [workspace.package]
 version = "0.2.0"
@@ -19,24 +21,24 @@ too_many_arguments = "allow"
 # Our own crates: each one's folder is named here once, so moving a crate changes one line.
 # The crates with a `dev` default feature are listed with default features off; a member that
 # wants them adds `features = ["default"]`.
-benilla-adt = { path = "crates/benilla-adt" }
+benilla-adt = { path = "crates/content/benilla-adt" }
 benilla-app = { path = "crates/benilla-app", default-features = false }
 benilla-assets = { path = "crates/benilla-assets", default-features = false }
-benilla-blp = { path = "crates/benilla-blp" }
+benilla-blp = { path = "crates/content/benilla-blp" }
 benilla-buildstamp = { path = "crates/benilla-buildstamp" }
-benilla-bytes = { path = "crates/benilla-bytes" }
-benilla-dbc = { path = "crates/benilla-dbc" }
+benilla-bytes = { path = "crates/content/benilla-bytes" }
+benilla-dbc = { path = "crates/content/benilla-dbc" }
 benilla-depthgen = { path = "crates/benilla-depthgen" }
-benilla-formats = { path = "crates/benilla-formats", default-features = false }
-benilla-m2 = { path = "crates/benilla-m2" }
-benilla-mpq = { path = "crates/benilla-mpq" }
+benilla-formats = { path = "crates/content/benilla-formats", default-features = false }
+benilla-m2 = { path = "crates/content/benilla-m2" }
+benilla-mpq = { path = "crates/content/benilla-mpq" }
 benilla-protocol = { path = "crates/benilla-protocol" }
 benilla-srp = { path = "crates/benilla-srp" }
 benilla-ui = { path = "crates/benilla-ui" }
 benilla-visual = { path = "crates/benilla-visual" }
 benilla-water = { path = "crates/benilla-water", default-features = false }
-benilla-wdt = { path = "crates/benilla-wdt" }
-benilla-wmo = { path = "crates/benilla-wmo" }
+benilla-wdt = { path = "crates/content/benilla-wdt" }
+benilla-wmo = { path = "crates/content/benilla-wmo" }
 benilla-world = { path = "crates/benilla-world", default-features = false }
 benilla-worldview = { path = "crates/benilla-worldview" }
 
