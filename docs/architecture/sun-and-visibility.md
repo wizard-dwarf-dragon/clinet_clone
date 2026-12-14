@@ -117,6 +117,17 @@ and the volumetric fog's light shafts stop with them.
    heading and veer, not single gusts). Its spread of directions plays the part of the sun's disc.
    The falling drops and the wet surfaces use the same direction; the drops add the viewer's own
    motion on top, as rain seen while running really does.
+10. **Every light has a real size, and one law makes its shadows soft.** The sun's and moon's
+   discs, a torch's flame, a lantern's glass: every light record carries its size, every
+   shadow's softness comes from that size and the distances, and no light keeps a tuned
+   softness constant. The shaders ask one question for every light ("how much of this light,
+   with its size, reaches P?"). **How** each kind of light gets its answer is the visibility
+   system's choice, by cost: the estimate (way (a) in decision 7) for the many torches, whose
+   small flames make it nearly exact and whose cached cube faces could not afford redrawing from
+   many points; the exact ways (b) or (c) for the sun and moon, whose long shadows show the
+   estimate's error most and which are only two. With hardware ray tracing later, every light
+   uses the same exact method (a ray per pixel toward a random point of the light, built up over
+   frames), as a change inside the visibility system only.
 
 ### What this changes in earlier decisions
 
@@ -210,8 +221,14 @@ classDiagram
         colour, strength : for lights, linear units
         visibility : wanted, or not
     }
+    class PointLight {
+        position, colour, strength, reach
+        radius : the light's real size, NEW
+        casts shadows
+    }
     FrameDescription *-- FrameLight
     FrameDescription *-- FrameWeather
+    FrameDescription *-- PointLight : the light table
     FrameLight *-- SkySource : sun, moon
     FrameWeather *-- SkySource : rain or snow
 ```
@@ -220,6 +237,8 @@ classDiagram
   snow. Visibility treats them all the same way; only lights carry a colour.
 - **The moon** is a source with its own direction from the time, lit by the sun (its phase follows
   from where the sun is). Whether it is drawn as a lit sphere is open (section 9).
+- **PointLight gains a radius,** its real size. It sets how soft that light's shadows are,
+  under the same law as the sun's angular size (decision 10).
 - **FrameLight's other fields** (sky colours, fog, exposure) are M4's and later steps' business.
   This design only replaces `sun_direction`, `directional_shadow` and `shadow_distance`.
 
@@ -270,6 +289,7 @@ step, so no two copies exist.
 | Today | After |
 |---|---|
 | Three sun directions | One `Sky` sun, plus the moon |
+| Torch shadows softened by tuned constants | Softness from each light's real size, one law for every light |
 | The shadow sun's 18°–65° clamp | Gone: a low sun casts long shadows, and the far map carries them |
 | Sun shadows end at `shadowDistance` | Near map, then far map out to the view distance |
 | The CPU shelter grid (±48 yd, straight down) | The same visibility system, on the GPU, along the wind-slanted rain direction |
@@ -307,6 +327,9 @@ M4 is the most visible: the shading sun starts to rise and set.
    queries as a later upgrade behind the same question.
 5. **Does night come only from the sun setting?** M4 decides how the sky's colours and the moon
    take over once the sun is below the horizon.
+6. **Where a lamp's size comes from.** WoW's light data gives position, colour and reach, but no
+   size. Either a sensible default per kind of light (candle, torch, brazier, lantern), or the
+   size of the light's own fire effect, where it has one.
 
 ## 10. Tuned while building, not decided here
 
