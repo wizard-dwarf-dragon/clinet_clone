@@ -7,7 +7,7 @@ modernclient plays the full game on the [OctoWoW](https://octowow.st) server. We
 it looks and how it is built:
 
 - **Realistic, modern lighting**: every light real-time and physically based, real shadows,
-  nothing baked. The goal is "Path of Exile or better", with every piece built so that ray tracing
+  nothing baked. The goal is modern high quality graphics, with every piece built so that ray tracing
   can replace it later.
 - **A clean engine underneath.** The game, its rules and its rendering are separated by clear
   interfaces, so engines can be swapped (a C++ renderer is planned), the UI can be replaced, and
