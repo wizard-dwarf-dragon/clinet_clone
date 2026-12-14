@@ -1,6 +1,7 @@
 # Proposal: parallax occlusion mapping from generated depth maps
 
-Status: **approved**. Steps 1 to 4 are done (2026-12-08); step 5 (the Options sliders) is next.
+Status: **done** (2026-12-08). Steps 1 to 5 are built; parallax is now part of the modern lighting work
+(see [MODERNIZE_PROPOSAL.md](MODERNIZE_PROPOSAL.md)).
 
 ## Goal
 
@@ -111,7 +112,7 @@ distance fade, the two-layer limit on terrain, adaptive step counts, and skippin
 depth map is flat. Each phase is measured with the FPS journal (Ironforge gate, the same spot
 as the renderScale numbers).
 
-## Phases (each a commit, each checked in-game by you)
+## Phases (each a commit, each checked in game)
 
 1. **Generator** (`benilla-depthgen`, done) and the game loading `DepthMaps`; height blending
    switched to its alpha.
@@ -134,7 +135,7 @@ as the renderScale numbers).
      different layers there, march the height-blended surface instead.
    Test: the same view with parallax off and on, close and at a steep angle, at the Ironforge
    gate and on Goldshire's cobbles; the FPS journal for the cost.
-3.8. **More dramatic relief** (planned, after 3.75; the user found the relief subtle next to
+3.8. **More dramatic relief** (planned, after 3.75; the relief looked subtle next to
    reference parallax images, 2026-12-08):
    - **Depth tuning:** try deeper settings with `WOW_PARALLAX_DEPTH` (restart, no code), pick a new
      default (`PARALLAX_DEPTH`, was 0.12 yd) and raise the `parallax` cap above 2 if needed.
@@ -173,7 +174,7 @@ as the renderScale numbers).
      map fault it does not fix: building textures where DeepBump read the relief backwards (the
      inn's timber frame deeper than its plaster).
 5. **The Options sliders** for `parallax`, `parallaxShadows` and `parallaxOcclusion` (moved here
-   from step 4, 2026-12-08; the two shading sliders added 2026-12-08: the user keeps both).
+   from step 4, 2026-12-08; the two shading sliders added 2026-12-08: both kept).
 
 ## Risks
 
@@ -185,7 +186,7 @@ as the renderScale numbers).
 - **Texture seams on atlased textures:** why characters are excluded.
 - **Cost on weaker GPUs:** off below High.
 
-## Decisions for you
+## Decisions
 
 1. ~~Order~~: **decided, terrain first**, then buildings (`static_gx`), then models.
 2. ~~Depth source~~: **decided, offline** (`benilla-depthgen`, a `DepthMaps` folder).
