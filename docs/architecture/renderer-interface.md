@@ -1,7 +1,6 @@
-# Renderer interface and the Model–View rule (DESIGN, for approval)
+# Renderer interface and the Model–View rule (DESIGN, APPROVED)
 
-Status: **draft, decisions taken; fourth revision, for the user's
-check before merging.** First draft 2026-12-13; revised four times on 2026-12-14 (see "What
+Status: **APPROVED by the user on 2026-12-14** and merged to `main`. First draft 2026-12-13; revised four times on 2026-12-14 (see "What
 changed" at the end). Nothing here is built yet. Step M is the first code built against it. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
