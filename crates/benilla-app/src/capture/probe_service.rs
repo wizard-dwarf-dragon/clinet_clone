@@ -21,7 +21,7 @@
 //! One `PROBE_SERVICE: <leg> PASS/FAIL/SKIP <detail>` line per leg, then `PROBE_SERVICE: DONE
 //! pass=<n> fail=<m> skip=<k>`. A wrong arm or window FAILs; an environmental problem SKIPs.
 //! Non-combat; each window is closed client-side, as the reference's own close is (1.12 has no
-//! `CMSG_GOSSIP_CLOSE`). The switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `CMSG_GOSSIP_CLOSE`). The switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

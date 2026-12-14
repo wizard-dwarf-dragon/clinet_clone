@@ -3,7 +3,7 @@
 //! whatever is closest while `WOW_MOVE_TRACE=<path>` records the swing, impact and combat-text
 //! timeline.
 //!
-//! Never run it unattended (`docs/METHOD.md`, "The local server"): it fights with no health
+//! Never run it unattended (`docs/upstream/METHOD.md`, "The local server"): it fights with no health
 //! awareness and the character dies.
 
 use bevy::prelude::*;

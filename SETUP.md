@@ -81,4 +81,4 @@ Environment variables override the search: `WOW_DATA` (the `Data` folder), `WOW_
 `DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p benilla-depthgen`,
 which writes it next to `NormalMaps`. Players get it ready-made; the tool is for tuning the maps.
 
-`README.md` and `docs/CONTRIBUTING.md` have the rest.
+`README.md` and `docs/upstream/CONTRIBUTING.md` have the rest.

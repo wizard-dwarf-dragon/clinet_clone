@@ -104,7 +104,7 @@ impl ProbeShield {
 }
 
 /// Whether `user` is a probe account, `probe` followed by digits: the identity an unattended run
-/// logs in with (`docs/CONTRIBUTING.md`, "Running it unattended"). No other account is touched.
+/// logs in with (`docs/upstream/CONTRIBUTING.md`, "Running it unattended"). No other account is touched.
 fn is_probe_account(user: &str) -> bool {
     // Byte-wise: a `&str` slice at 5 would panic mid-char on non-ASCII input.
     let Some((prefix, digits)) = user.as_bytes().split_at_checked(5) else {

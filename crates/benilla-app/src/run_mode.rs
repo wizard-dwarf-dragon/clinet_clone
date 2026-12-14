@@ -51,7 +51,7 @@ pub(crate) fn env_login() -> bool {
 /// credentials alone never make a run unattended: a player may launch with them. The doubt goes
 /// one way because a wrong "attended" costs a probe a timeout, while a wrong "unattended" makes a
 /// player's client fight another for their account. A scripted run declares itself, as
-/// `docs/CONTRIBUTING.md`, "Running it unattended" says.
+/// `docs/upstream/CONTRIBUTING.md`, "Running it unattended" says.
 ///
 /// Read by what acts instead of a person: [`crate::net::DisconnectedMessage::new`] (the
 /// lost-session verdict, taken once at the wire edge) and the `FATAL` exits.

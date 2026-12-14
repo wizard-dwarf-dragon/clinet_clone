@@ -2,7 +2,7 @@
 //! the wire and drives browse, throttle, sell, owner list and cancel through the live Lua VM as a
 //! click would, logging one `PROBE_AUCTION:` PASS/FAIL/SKIP line per step, then
 //! `PROBE_AUCTION: DONE pass=<n> fail=<m>`, and exits. Non-combat; the switches are
-//! `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 //!
 //! The window opens on the server's `MSG_AUCTION_HELLO` reply, not on the click, and the reply's
 //! house id (checked in `1..=7`) keys the deposit rate the sell pane quotes.

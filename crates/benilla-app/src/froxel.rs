@@ -26,7 +26,7 @@
 //! volume loses at every grid this machine can afford. One froxel column hands the same value to
 //! about a hundred pixels, and a tree canopy's shadow is far finer than that — at 160x90, 320x180
 //! and 534x300 alike the shafts came out in hard horizontal steps where the march draws rays. So
-//! the shafts stay on the march, the volume keeps the two jobs it is better at, and `docs/GRAPHICS.md`
+//! the shafts stay on the march, the volume keeps the two jobs it is better at, and `docs/upstream/GRAPHICS.md`
 //! records the sweep.
 //!
 //! Two smaller decisions worth their lines:
@@ -358,7 +358,7 @@ impl Plugin for FroxelPlugin {
 /// `&mut Camera3d` for a frame changes which of the schedule's thousands of undeclared orders the
 /// executor picks — so the lane asks before it reaches for the camera, and the condition itself
 /// only reads. It was added chasing the last two bits of three tier 0-2 control frames and did
-/// NOT fix them; `docs/GRAPHICS.md` says what did explain them. It stays because the rule it
+/// NOT fix them; `docs/upstream/GRAPHICS.md` says what did explain them. It stays because the rule it
 /// follows is right whatever this particular frame was doing.
 fn lane_wanted(
     video: Res<VideoConfig>,

@@ -3,7 +3,7 @@
 //! through the live Lua VM as clicks would: read, copy and read the letter, take the money and the
 //! item, two refused sends, delete. One `PROBE_MAIL:` line per step with PASS/FAIL/SKIP, then
 //! `PROBE_MAIL: DONE pass=<n> fail=<m>`, and it exits. `WOW_CHAR` doubles as the send target. The
-//! switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 //!
 //! `.send mail <name> "subject" "text"` needs `SEC_MODERATOR`; `.send items … item[:count]` and
 //! `.send money … <copper>` need `SEC_ADMINISTRATOR` (vmangos `Chat.cpp:935-938`). Each builds a

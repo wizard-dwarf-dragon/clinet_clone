@@ -15,7 +15,7 @@
 //! `WOW_PROBE_CLAM=<entry>` aims it at another openable template; the default is a Small
 //! Barnacled Clam (7973, lootable with no lock). The probe `.additem`s its own copy and removes it
 //! on the way out. Auto-loot is forced off: it would close the window within a frame or two. It
-//! logs `PROBE_CLAM:` lines and exits; the switches are `docs/CONTRIBUTING.md`, "Running it
+//! logs `PROBE_CLAM:` lines and exits; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it
 //! unattended".
 
 use bevy::prelude::*;

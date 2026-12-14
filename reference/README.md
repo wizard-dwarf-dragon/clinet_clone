@@ -5,7 +5,7 @@ them on any machine without re-deriving them. Data, not documentation: each has 
 it in `scripts/`.
 
 Nothing here is Blizzard content. A catalogue of names is not the thing named, the same way a
-comment may quote a byte address and `docs/MAP.md` may name a file.
+comment may quote a byte address and `docs/upstream/MAP.md` may name a file.
 
 ## `1.12-globals.tsv`
 

@@ -8,7 +8,7 @@
 //! - `terrain`: the MCNK height under it, what the clamp finds before a building's collider loads.
 //!
 //! The repeat form tells a transient sink during loading from one that stays. How to run it:
-//! `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;

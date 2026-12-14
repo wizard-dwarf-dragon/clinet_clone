@@ -139,7 +139,7 @@ fn refresh_policy_samplers(
 /// An omission is silent in the worst way: the texture is re-sampled, so a *newly* built bind group
 /// is right and the one already in the cache is wrong, which means part of the frame changes and
 /// part does not. Finding one is a measurement, not an assertion — the boot-vs-late capture A/B in
-/// `docs/GRAPHICS.md` is what caught the shadow caster, as a dapple of stale tree shadow on an
+/// `docs/upstream/GRAPHICS.md` is what caught the shadow caster, as a dapple of stale tree shadow on an
 /// otherwise correct road.
 pub fn invalidate_materials<A: Asset>(mut seen: Local<Option<u32>>, mut assets: ResMut<Assets<A>>) {
     if !revision_moved(&mut seen) {

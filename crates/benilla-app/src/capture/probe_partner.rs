@@ -1,7 +1,7 @@
 //! The partner live probe (`WOW_PROBE=partner`): a second client that accepts every group
 //! invite and duel challenge, so the party and duel surfaces can be exercised with it as the
 //! other player. It never swings, so an unstruck duel times out; the switches are
-//! `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

@@ -9,7 +9,7 @@
 //!   a turning transport.
 //!
 //! Off a transport `deck=` reads `-` and the deck columns equal the world ones. A series across
-//! the lift's travel shows whether the spread grows. How to run it: `docs/CONTRIBUTING.md`,
+//! the lift's travel shows whether the spread grows. How to run it: `docs/upstream/CONTRIBUTING.md`,
 //! "Running it unattended".
 
 use bevy::prelude::*;

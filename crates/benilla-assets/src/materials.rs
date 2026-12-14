@@ -43,7 +43,7 @@ pub fn register_shaders(app: &mut App) {
     // the ONE place the realtime directional-shadow term lives; the receivers just call into it.
     load_shader_library!(app, "shaders/shadow_hook.wgsl");
     // MONKEY (p0 MonkeyFrame): `benilla::monkey_frame`, the struct every `WowLight` mirror declares
-    // after its point table (LIGHTING.md "Invariants").
+    // after its point table.
     load_shader_library!(app, "shaders/monkey_frame.wgsl");
     // MONKEY (p0 fog hook): `benilla::fog_hook`, the one distance-fog law all seven receivers call.
     load_shader_library!(app, "shaders/fog_hook.wgsl");
@@ -59,7 +59,7 @@ pub fn register_shaders(app: &mut App) {
     load_shader_library!(app, "shaders/moonlight_hook.wgsl");
     // MODERN (lighting): `benilla::light_hook`, the linear light recipe the receivers share.
     load_shader_library!(app, "shaders/light_hook.wgsl");
-    // MONKEY (enhanced water): the optional water module, `benilla::enhanced_water` (WATER.md).
+    // MONKEY (enhanced water): the optional water module, `benilla::enhanced_water` (docs/upstream/WATER.md).
 }
 
 /// The WDL far-band shader's source, for the tests that live beside the renderer (`wdl.rs`).

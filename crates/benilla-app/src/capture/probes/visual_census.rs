@@ -10,7 +10,7 @@
 //!   fallback-box children; `pick=0` is selectable only by nameplate.
 //! - `PENDING`: a visual not built yet, as opposed to one that built nothing.
 //!
-//! The repeat form tells a transient cube from a stuck one. How to run it: `docs/CONTRIBUTING.md`,
+//! The repeat form tells a transient cube from a stuck one. How to run it: `docs/upstream/CONTRIBUTING.md`,
 //! "Running it unattended".
 
 use benilla_assets::coords::bevy_to_wow;

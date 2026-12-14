@@ -2,7 +2,7 @@
 //! transport docked on our map, drops onto its deck with `.go xyz`, and logs a `PROBE crossing:`
 //! line at each edge: aboard, map flip (the riding `NEW_WORLD` branch), still riding, docked on the
 //! far continent. Non-combat. It needs the checkout's own probe account, since a shared one is
-//! kicked mid-ride; the switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! kicked mid-ride; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

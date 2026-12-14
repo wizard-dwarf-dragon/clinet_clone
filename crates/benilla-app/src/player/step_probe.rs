@@ -4,7 +4,7 @@
 //! committing beyond the live one blames the advance; `NO-FLOOR` on every rung, the geometry;
 //! `STEEP` on every rung, the walkable gate. Output goes to the `stup` trace tag and to
 //! [`latest`], which the debug panel shows live, so a run shows the probe fired at the intended
-//! spot (`docs/METHOD.md`, loop step 5).
+//! spot (`docs/upstream/METHOD.md`, loop step 5).
 
 use avian3d::prelude::*;
 use bevy::prelude::*;

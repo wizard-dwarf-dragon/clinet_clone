@@ -7,7 +7,7 @@
 //! - `spawned`: the attach slots standing under the unit ([`HeldAttached::spawned_slots`]).
 //! - `contradictions`: bodies whose flags hide a piece that is dressed anyway, tagged `!!`.
 //!
-//! How to run it: `docs/CONTRIBUTING.md`, "Running it unattended".
+//! How to run it: `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;

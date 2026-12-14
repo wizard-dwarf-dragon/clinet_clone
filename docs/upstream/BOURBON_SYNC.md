@@ -1,3 +1,8 @@
+> **Inherited from upstream.** This document comes from [benilla](https://github.com/samwhosung/benilla)
+> and the forks this project grew from. It describes their goals, process or systems, not ours, and
+> parts of it are out of date here. It is kept because parts of the code still refer to it. Our own
+> direction is in the [README](../../README.md) and [docs/architecture](../architecture/).
+
 # Bourbon sync — tripleslash/benilla-bourbon
 
 [benilla-bourbon](https://github.com/tripleslash/benilla-bourbon) is a **sibling** fork, not an

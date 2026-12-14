@@ -5,7 +5,7 @@
 //! 87.6/255 with 1.4% of its pixels under 32, the Goldshire inn at noon at 31.9 with 50.1% under
 //! 32, and the inn kitchen at **12.8 with 94.5% under 32**. That last one is not a dim room, it is
 //! a black screen — and the reference client has the same problem, because it has no metering
-//! either. See `docs/GRAPHICS.md`.
+//! either. See `docs/upstream/GRAPHICS.md`.
 //!
 //! The shape is the textbook one (histogram, reduce, apply) with two deliberate departures, both
 //! forced by what this renderer's pixels mean — see the encoding note at the top of

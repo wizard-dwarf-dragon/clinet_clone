@@ -119,7 +119,7 @@ run test env BENILLA_SKIP_LOG="$skips" cargo test $pflags
 if [ -s "$skips" ]; then
     echo "  test: $(wc -l <"$skips" | tr -d ' ') data-gated tests SKIPPED on this machine —"
     sort "$skips" | uniq -c | sort -rn | sed 's/^ *\([0-9]*\) \(.*\)/    \1 × \2/'
-    echo "    (they run where the data is: docs/CONTRIBUTING.md, \"Setting up\")"
+    echo "    (they run where the data is: docs/upstream/CONTRIBUTING.md, \"Setting up\")"
 fi
 
 echo "CHECK GREEN (scoped: $pkgs)"

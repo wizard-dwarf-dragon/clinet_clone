@@ -15,7 +15,7 @@
 //! kneel (this kind of target is knelt at) apart: a fishing bobber latches but must not kneel.
 //!
 //! `WOW_PROBE_CHEST=<x>,<y>,<z>[,<map>]` aims it elsewhere; grep `PROBE_CHEST:` for the verdict.
-//! The switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! The switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

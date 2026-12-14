@@ -17,7 +17,7 @@
 //!
 //! The event readings are taken inside the event by a hook frame registered after the stock one,
 //! so a later `MERCHANT_UPDATE` repaint cannot mask what the open left. Non-combat, nothing bought
-//! or sold. The switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! or sold. The switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

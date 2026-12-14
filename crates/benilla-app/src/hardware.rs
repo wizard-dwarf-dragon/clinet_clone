@@ -52,7 +52,7 @@ impl Tier {
 }
 
 /// A machine with this many hardware threads or fewer is capped at Medium whatever its GPU: this
-/// client is main-thread bound (`docs/GRAPHICS.md`, "The budget"), and the rungs above Medium
+/// client is main-thread bound (`docs/upstream/GRAPHICS.md`, "The budget"), and the rungs above Medium
 /// spend main thread — view distance, shadow casters, ground clutter — not just GPU.
 const FEW_THREADS: usize = 4;
 

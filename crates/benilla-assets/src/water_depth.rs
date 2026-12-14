@@ -81,7 +81,7 @@ impl FromWorld for WaterDepthImage {
 /// `Rgba16Float` and half the viewport on each axis. Half because a reflection is read through a
 /// rippled normal and across a surface the eye never sees square-on, so the resolution it can
 /// actually show is far below the screen's — and because the pass costs a second scene draw, which
-/// is the one thing this renderer cannot spend freely (`docs/GRAPHICS.md`).
+/// is the one thing this renderer cannot spend freely (`docs/upstream/GRAPHICS.md`).
 #[derive(Resource, Clone)]
 pub struct WaterReflectionImage(pub Handle<Image>);
 

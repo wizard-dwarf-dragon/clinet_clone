@@ -30,7 +30,7 @@ fn main() -> Result<()> {
         .context("usage: horde_chat_probe -- <probeN> <password> [host] (a probe account)")?;
     let host = args.next().unwrap_or_else(|| "localhost".into());
     let orc = orc_name(&user)
-        .context("account must be a probeN (docs/CONTRIBUTING.md, \"Running it unattended\")")?;
+        .context("account must be a probeN (docs/upstream/CONTRIBUTING.md, \"Running it unattended\")")?;
 
     let logon = benilla_protocol::logon(&host, &user, &pass)?;
     let addr = logon
