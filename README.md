@@ -44,7 +44,8 @@ The client is organised as **Model, Controller and View**:
   delivers what the Model decides;
 - the **View** (visual and audio) is reached only through interfaces, with an adapter behind them
   for each engine: Bevy's renderer while we migrate, our own Rust/wgpu engine, and a C++ engine
-  later.
+  later. The interface passes each call on; the adapter translates the plain records it is handed
+  into its own engine, and never sees the interface.
 
 The full design, with diagrams, is in
 [docs/architecture/renderer-interface.md](docs/architecture/renderer-interface.md). Every design
@@ -73,7 +74,7 @@ structure updates its diagram in the same commit.
 - The renderer-interface design (Model, Controller, View) accepted.
 
 **Next**, each step checked in game before the next one starts:
-1. **M**: the renderer interface and shared scene inputs (`benilla-render`), the first code built on
+1. **M**: the renderer's records and shared scene inputs (`benilla-render`), the first code built on
    the new design.
 2. **L3 and L4**: our own GPU sun shadows out to the view distance, and light shadows that include
    moving characters.

@@ -10,7 +10,9 @@ The client is three packages, plus shared support code (content loaders, tools a
 that belongs to none of them. The **Model** holds every ground truth and the rules that change it,
 and decides each frame **what is seen and what is heard**. The **Controller** does the work and
 delivers what the Model decides. The **View** has two halves, **Visual** and **Audio**, and each is
-reached only through its own interface, with an adapter behind it for each engine. The two halves
+reached only through its own interface, with an adapter behind it for each engine: the interface
+passes each call to the adapter, and the adapter translates the records it is handed into its own
+engine (the adapter never sees the interface). The two halves
 mirror each other: the Model builds a *scene snapshot* for Visual and a *sound snapshot* for Audio,
 both in its own terms; a thin Controller *feeder* for each translates the snapshot into handles and
 delivers it, ending each frame with **one update record** (FrameDescription for Visual, AudioFrame
@@ -62,8 +64,8 @@ flowchart TB
     SOUND -- snapshot --> AFEED
     RFEED --> RIF
     AFEED --> AIF
-    RIF -- implemented by --> RAD
-    AIF -- implemented by --> AAD
+    RIF -- passes calls to --> RAD
+    AIF -- passes calls to --> AAD
 ```
 
 **Plain English.**
@@ -180,7 +182,10 @@ classDiagram
 **Plain English.**
 - **The same rules as the renderer interface:** handles with a generation stamp, typed release
   calls, data copied on the call, errors returned and never thrown, one calling thread, a
-  C-compatible boundary, results kept by the adapter and returned as a copy.
+  C-compatible boundary, results kept by the adapter and returned as a copy. The same three
+  pieces too: the **records** (plain data and the list of calls), the **interface** (the door:
+  forwards calls, retrieves results, translates nothing) and the **adapter** (translates the
+  records into its engine, never sees the interface).
 - **Voices** are started once, then only changes are sent, then stopped with a fade. Every start,
   change and stop carries a **fade or ramp time**, so nothing jumps between frames (a sudden step
   in volume is audible as a click) and music can crossfade.
@@ -198,9 +203,10 @@ classDiagram
 - **A lost audio device** is reported in AudioResults; recovery is to register everything again
   from the Model, as for Visual.
 
-**The build check (audio).** The Audio interface crate, `benilla-audio` (proposed name), depends
-on neither Bevy nor kira. The Model never depends on it; only the audio feeder (Controller) and the
-adapters do, as for `benilla-render`.
+**The build check (audio).** The audio records crate, `benilla-audio` (proposed name), depends
+on neither Bevy nor kira; the Audio interface (the door) is its own small crate on top of it. The
+Model depends on neither. The audio feeder (Controller) uses the door and the records; each
+adapter depends on the records only, **never on the door**, as for `benilla-render`.
 
 ### One frame, for Audio
 
@@ -216,10 +222,10 @@ sequenceDiagram
     C->>I: 2. create_sound and feed_stream for new data
     C->>I: 3. start_voice, update_voice and stop_voice, each with its fade
     C->>I: 4. submit(AudioFrame)
-    I->>A: 5. the same calls, implemented by the chosen adapter
-    A->>A: 6. the mixer thread plays them, continuously
+    I->>A: 5. passes the same calls to the chosen adapter
+    A->>A: 6. the adapter translates them for its mixer, which plays them continuously
     C->>I: 7. results()
-    I->>A: results(), implemented by the adapter
+    I->>A: results(): asks the adapter
     A-->>I: a copy of its latest AudioResults
     I-->>C: the copy, with finished voices by handle, and the device status
     C->>M: 8. hand over what finished
@@ -256,8 +262,8 @@ crates/
   model/            the World, Camera and UI state, the snapshot rules
   controller/       input, network, camera control, streaming, UI script runner, feeders
   view/
-    visual/         the Renderer interface (benilla-render), engines and their adapters
-    audio/          the Audio interface, engines and their adapters
+    visual/         the render records (benilla-render), the Renderer interface, engines and their adapters
+    audio/          the audio records, the Audio interface, engines and their adapters
   content/          loaders shared by Model and View: game file formats, later glTF
   tools/            developer tools that are not part of the client
   app/              the launcher and other programs that assemble the client
@@ -268,7 +274,7 @@ crates/
 | `benilla-mpq`, `benilla-blp`, `benilla-dbc`, `benilla-adt`, `benilla-wdt`, `benilla-wmo`, `benilla-m2`, `benilla-bytes`, `benilla-formats` | `content/` | File formats: read by both the Model (collision) and the View (meshes, textures, sounds) |
 | `benilla-protocol` | **splits in two** | Its *game vocabulary* (unit ids, object fields, and the game facts carried in its messages) is the Model's own language and moves to a small crate in `model/`, `benilla-game-types` (proposed name). The *wire* (opcodes, encoding and decoding, the session) stays in `controller/`. About 255 files use the crate today, mostly for the vocabulary; where exactly the line runs through its `messages` module is measured when the split is made. |
 | `benilla-srp` | `controller/` | The login cryptography; used only by the protocol's session, which keeps the secrets sealed |
-| `benilla-render` (created in M) | `view/visual/` | The Renderer interface and its records |
+| `benilla-render` (created in M) | `view/visual/` | The renderer's records; the Renderer interface (the door) gets its own small crate beside it when it is built |
 | `benilla-water` | `view/visual/`, **once untangled** | Water rendering and its wave simulation. Today it reads world state directly (terrain height, weather, whether the camera is indoors) from two mixed crates, so it moves with the mixed crates, after it takes that state from the scene snapshot instead |
 | `benilla-depthgen`, `benilla-visual` | `tools/` | Map generation and image comparison for development |
 | `benilla`, `benilla-buildstamp`, `benilla-worldview` | `app/` | The launcher, the build stamp, and the world viewer (the engine with no game attached) |

@@ -1,7 +1,10 @@
 # benilla-render: the renderer interface's records
 
-This crate holds what the game hands a renderer, as plain data. It depends on nothing, so Bevy's
-renderer today, a wgpu renderer or a C++ renderer later can all read it. The whole design is in
+This crate holds the **records**: what the game hands a renderer, as plain data. It depends on
+nothing, so Bevy's renderer today, a wgpu renderer or a C++ renderer later can all read it. The
+**interface** (the door) passes calls carrying these records to an **adapter**, which translates
+them into its own engine; the adapter never sees the interface. The door itself is built with its
+first caller (the Appearance step). The whole design is in
 [docs/architecture/renderer-interface.md](../../../../docs/architecture/renderer-interface.md); this
 file shows what is built so far.
 
@@ -187,7 +190,7 @@ flowchart LR
         RFEED[Renderer feeder]
     end
     subgraph View["«package» View, Visual half"]
-        RIF{{"«interface» Renderer<br/>records: FrameLight, LightTable"}}
+        RIF{{"«interface» Renderer<br/>the door, not built yet;<br/>records: FrameLight, LightTable"}}
         subgraph Adapter["Bevy adapter, today's engine"]
             PACK[Pack<br/>rows into the GPU buffers]
             INPUTS[scene_inputs.rs<br/>binding numbers, group def,<br/>scene_material!]
@@ -202,7 +205,7 @@ flowchart LR
     SET --> SNAP
     SNAP -- snapshot --> RFEED
     RFEED -- FrameLight + LightTable --> RIF
-    RIF -- implemented by --> PACK
+    RIF -- passes calls to --> PACK
     PACK -- GPU buffers --> LAYOUT
     INPUTS -. same numbers .- LAYOUT
     SH -- ask --> SCENEW
@@ -218,12 +221,14 @@ In plain words:
   the Controller never see a shader, a row or a binding number; they deal in game terms and in the
   interface's records. A wgpu or C++ renderer replaces the whole adapter box and reads the same
   records.
-- **The records are the door.** `FrameLight` and `LightTable` (M1) are what crosses into the View.
-  The adapter packs them into GPU rows; `scene_layout.wgsl` is the only shader file that knows
+- **The records cross the door.** `FrameLight` and `LightTable` (M1) are what crosses into the
+  View. The adapter translates them: it packs them into GPU rows; `scene_layout.wgsl` is the only shader file that knows
   those rows; every shader asks `scene.wgsl`.
 
 Honest about today (the gradual cleanup closes each of these):
 
+- **The door is not built yet.** Until the Appearance step builds it, the describe step hands the
+  records straight to the adapter's packer.
 - **The snapshot and the feeder are not separate code yet.** `lighting::global_light`'s describe
   step (in the mixed `benilla-world` crate) reads the game state directly and fills `FrameLight`
   and `LightTable`. Moving that reading into the Model's scene snapshot, and the hand-over into the
@@ -235,9 +240,221 @@ Honest about today (the gradual cleanup closes each of these):
 - **The files live in mixed crates.** `scene_inputs.rs` and the shaders are in `benilla-assets`,
   the packer in `benilla-world`; they move to `view/visual/` when those crates are split.
 
+## Step M3 (design approved 2026-12-14): general material records
+
+### The rule M3 follows
+
+Three pieces sit on the rendering boundary (fifth revision of
+`docs/architecture/renderer-interface.md`):
+
+- **The records** (this crate): plain data with names, no behaviour, no engine.
+- **The interface** (the door, its own crate): passes each call on and later retrieves the
+  results. It translates nothing. It is built with its first caller, the Appearance step.
+- **The adapter**: gets the records as the contents of each call and **translates them into its
+  own engine**. It never calls, holds or reads the interface.
+
+And one more rule for what goes **into** the records: **general material terms only**, words any
+model format can fill (a WoW model, a mod's glTF model). WoW words stay in the WoW **loaders**,
+which translate the file's facts into these general terms. Engine tricks stay in the **adapter**.
+
+### What is wrong today
+
+A model's material tells its shader what kind of surface it is through **numbers that stand for
+modes**, and most of those modes are WoW words or Bevy tricks:
+
+- "WMO surface" is `model_flags.x > 0.5`. "Additive glow" is bit 2 of a float (`clutter_fade.z`)
+  that the shader converts back to an integer. The INT/TRANS batch class is `tint.w` being 1 or
+  2, tucked into the colour tint. "Mod2x" is `stage1.x > 1.5`.
+- The static pass writes the same facts as real bits, but defines them twice (once in Rust, once
+  in `static_gx.wgsl`), at different positions from the model path.
+- One lane (`sun_scale.x`, the old terrain-shade selector) is written and never read.
+
+### What each WoW fact really means
+
+We checked what every fact does in the shaders. Each one is a WoW name for a general idea, an
+engine trick, or a temporary indoor gate:
+
+| Today | What it really does | In M3 |
+|---|---|---|
+| WMO | The vertex colours are baked light, not colour: the colour and alpha come from the texture alone | `vertex_colors: BakedLight` (ignored, as our no-baked rule says) |
+| MOMT SIDN colour | A glow that comes on at night | `emission` colour with `emission_when: AtNight` |
+| CLASS_INT / CLASS_TRANS (indoors) | Only weights that glow: none on INT, by vertex alpha on TRANS | `emission_mask: Full, None or VertexAlpha` |
+| WINDOW | A brighter bloom on that glow | `emission_bloom_gain` (a number) |
+| M2 render flags, blend modes | Depth write, depth test, Additive, Mod, Mod2x, fog colour | `depth_write`, `depth_test`, `blend`, `fog` |
+| Env-mapped batch | Texture coordinates from a reflection, not the mesh | `uv_source: Mesh or SphereReflection` |
+| Clutter, leaf batches | Fades out with distance, sways as grass or as a tree | `distance_fade` (near, far), `wind: None, Grass or Tree` |
+| WMO batch order | Draw order between coplanar layers | `layer_order` |
+| WMO skybox lane | Draws at infinity, behind the world | `draw_at_infinity` |
+| INTERIOR | The indoor sky dimming (row 9), the rain gate (row 17), skipping the parallax sun shadow (new row 30) | `INDOORS`, **marked temporary**: deleted with rows 9, 17, 22 and 30 |
+| Fade twin, depth-prime twin, twin cutout, far-side copy, opaque guard | Extra draws and guards Bevy needs to fade, prime depth, split at the water plane, and work around Metal | **Not in the records**: the Bevy adapter's own private bits |
+
+### The design
+
+```mermaid
+classDiagram
+    direction LR
+    namespace Records_benilla_render {
+        class MaterialData {
+            base_texture, wrap_u, wrap_v
+            vertex_colors : None, Tint, BakedLight
+            unlit
+            blend : Opaque, Cutout, Blended, Additive, Modulate, Modulate2x
+            depth_write, depth_test
+            fog : Scene, Black, White, Grey, Off
+            emission, emission_when, emission_mask
+            emission_bloom_gain
+            normal_map, relief
+            second_layer : None, Modulate, Modulate2x
+            uv_source, uv_offset, uv animation
+            color_tint, color animation
+            distance_fade : near, far
+            wind : None, Grass, Tree
+            layer_order, draw_at_infinity
+            ui_clip
+            INDOORS : temporary
+        }
+    }
+    namespace WowLoaders {
+        class DescribeWowMaterial {
+            M2 batch to MaterialData
+            WMO batch to MaterialData
+        }
+    }
+    namespace BevyAdapter {
+        class Translate {
+            MaterialData to GpuMaterial
+        }
+        class GpuBits {
+            the adapter's own bit table
+            its private bits: twins, zfill,
+            far side, opaque guard
+        }
+        class GpuMaterial {
+            bits + the named numbers
+        }
+        class FlagsWgsl {
+            generated from GpuBits
+        }
+    }
+    DescribeWowMaterial --> MaterialData : fills, in general terms
+    Translate ..> MaterialData : reads what it is handed
+    Translate --> GpuMaterial : fills
+    GpuMaterial --> GpuBits
+    FlagsWgsl ..> GpuBits : generated from
+```
+
+In plain words:
+
+- **`MaterialData`** is the record section 3b of the interface design already names. M3 gives it
+  its first real fields, all in general terms. A glTF model can fill every one of them; none of
+  them says WMO, M2, MOMT or MOBA.
+- **The WoW loaders describe.** Reading an M2 or WMO batch, they turn the file's facts into a
+  `MaterialData` (the table above). This is the only place WoW words live.
+- **The Bevy adapter translates.** It turns a `MaterialData` into its own GPU material and bits,
+  adds its private bits (the fade and depth-prime twins, the far-side copy, the Metal guard), and
+  generates its shader names from its own bit table, so its Rust and its shaders cannot drift.
+  Shaders write `has(flags, UNLIT)` instead of `model_flags.w > 0.5`.
+- **One bit table for both of the adapter's draw paths.** The upper 16 bits are the facts both use,
+  so the static pass's per-vertex word (item number in the lower 16 bits) carries them unchanged.
+- **The test for every field:** anything that decides how much light *reaches* a surface must
+  come from geometry (shadows, occlusion, GI), never from a field. A field may only describe the
+  surface itself: its colour, where it glows, whether it is unlit.
+- **`INDOORS` is the one temporary fact,** and it fails that test on purpose. It is not a material property but today's indoor gate.
+  It is named and marked so that rows 9, 17, 22 and 30 delete it, not tuned.
+- **Pixel-identical.** Every WoW fact maps to exactly one general setting, so WoW content draws
+  with exactly today's maths. Tests check the mapping for every fact.
+
+```mermaid
+sequenceDiagram
+    participant L as WoW loader (M2 / WMO batch)
+    participant A as Bevy adapter
+    participant S as Shaders
+    Note over A,S: start-up: the adapter generates its shader names from its own bit table
+    L->>L: describe the batch in general terms
+    L->>A: a MaterialData (vertex_colors = BakedLight, emission_when = AtNight ...)
+    A->>A: translate: its bits, its private twin bits, pipeline key
+    A->>S: upload
+    S->>S: has(flags, UNLIT), blend == ADDITIVE ...
+```
+
+### Where M3 sits in the packages
+
+```mermaid
+flowchart LR
+    subgraph Content["Content loaders"]
+        WL[WoW loaders<br/>M2 / WMO batches<br/>WoW words live only here]
+        GL[glTF loader, later]
+    end
+    subgraph Controller["«package» Controller"]
+        RF[Renderer feeder]
+    end
+    RIF{{"«interface» Renderer<br/>the door: passes calls on"}}
+    REC[["Record definitions (benilla-render)<br/>MaterialData, FrameLight, LightTable<br/>shapes only, no data"]]
+    subgraph Visual["View, Visual half: rendering side"]
+        AD[Bevy adapter<br/>translates the records;<br/>its own bit table, private bits,<br/>generated shader names]
+        EN[Bevy's renderer]
+    end
+    WL -- "materials, in general terms" --> RF
+    GL -. later .-> RF
+    RF -- "calls, carrying records" --> RIF
+    RIF -- "passes calls to" --> AD
+    AD -- "its own engine calls" --> EN
+    WL -. uses .-> REC
+    RF -. uses .-> REC
+    RIF -. uses .-> REC
+    AD -. uses .-> REC
+```
+
+In plain words:
+
+- **Calls go one way:** loader → feeder → interface → adapter → engine. Nothing on the rendering
+  side calls back.
+- **The record definitions are shared shapes, not data.** The loaders fill real `MaterialData`
+  from them, the interface passes them, the adapter translates them.
+- **Honest about today:** the door and the feeder are not built yet (they come with the Appearance
+  step), and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
+  effects, the debug inspector) mixes describing (loader work) with Bevy material building
+  (adapter work) in the mixed crates. M3 separates the two inside that code: a describe step that
+  fills `MaterialData`, and the adapter's translation. They move to their own folders when the
+  mixed crates split.
+
+### What M3 does not change
+
+- **The look.** Every WoW fact maps to one general setting with today's maths.
+- **The indoor gates themselves.** `INDOORS` still drives the sky dimming, the rain gate and the
+  parallax gate inside M3. **Step M3b**, right after it (agreed 2026-12-14), deletes the parallax
+  gate (row 30: the real sun shadow already decides) and the rain gate (row 17: the rain shelter map
+  decides alone), a visible change judged in game. Only the sky dimming (row 9) then reads
+  `INDOORS`, until step C's real sky occlusion deletes it and the flag with it.
+- **The `MeshTag` bits** (highlight, room fog, alpha, rig slot) are per-unit state the game writes
+  every frame, not material facts. They move with the Appearance step.
+- **Water and lava** (`LiquidExt.kind`, `.path`) keep their lanes until step W rebuilds the
+  water's inputs. *(Decided below: in W.)*
+- **Terrain** has a single lane (the tiling factor); it becomes a named field.
+
+### How we check it
+
+- **Pixel-identical**, the same way as M2: the M2 binary against the M3 binary at the same spot,
+  fixed clock (noon and night), still camera, with repeated shots to measure the noise floor.
+- **Tests:** every WoW fact maps to its general setting; the adapter's translation covers every
+  `MaterialData` field; the shader test covers the generated names.
+- **The usual checks:** clippy, fmt and the workspace tests at the 43-failure baseline.
+- **Then you check it in game.**
+
+### Decided: water waits for W
+
+- **Water now or in W?** Water's `kind`/`path` lanes are value-coded the same way (`path.x > 1.5`
+  means "indoor pool"). We could describe them in general terms in M3 too (around 40 places in the
+  9,000-line water shader), or leave them for step W, which rebuilds the water's inputs anyway.
+  **W** (approved with the design): doing it now means touching that shader twice.
+
+
 ## The rules
 
 - No Bevy, no wgpu: this crate's `Cargo.toml` lists no dependencies.
+- Records only: no behaviour and no translation. Each adapter translates the records into its own
+  engine; the interface (its own crate, later) only passes calls on. Adapters may depend on this
+  crate, never on the interface.
 - Every record is `#[repr(C)]` with fixed-size fields; a C or C++ renderer reads the same bytes.
 - A change to these records, or to the scene modules' questions, updates this file in the same
   commit.

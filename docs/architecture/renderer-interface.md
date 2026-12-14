@@ -20,8 +20,10 @@ control, world streaming, running the UI scripts, and a thin **renderer feeder**
 snapshot and delivers it. They read and change the Model but keep no truth of their own.
 **The Model decides what is seen; the Controller only delivers it.** Rendering sits behind one
 **Renderer interface**: the **only door** between the rest of the system and any rendering engine.
-Behind that door, an **adapter** per engine translates the interface into that engine's own calls:
-Bevy's renderer while we migrate, our Rust/wgpu engine, a C++ engine later. The interface uses only
+Behind that door sits one **adapter** per engine: Bevy's renderer while we migrate, our Rust/wgpu
+engine, a C++ engine later. The interface passes each call to the plugged-in adapter, and the
+adapter **translates** the records it is handed into its own engine's calls. The adapter never
+calls, holds or reads the interface; it only knows the shape of the records. The interface uses only
 plain numbers, handles and simple records (C-compatible), which is what lets a C++ engine plug in.
 The rendering side **never changes the Model**: the adapter keeps its latest results (what is under
 the mouse, timings) in a **FrameResults** record, and the Controller asks for a copy at the end of
@@ -82,9 +84,9 @@ flowchart TB
     FEED -- "1. build this frame's snapshot" --> SCENE
     SCENE -- "2. snapshot (read only)" --> FEED
     FEED -- "3. create / update / submit / render" --> IFACE
-    IFACE -- implemented by --> AB
-    IFACE -- implemented by --> AW
-    IFACE -. implemented by .-> AC
+    IFACE -- passes calls to --> AB
+    IFACE -- passes calls to --> AW
+    IFACE -. passes calls to .-> AC
     Controller -- "reads FrameResults (a copy), end of frame" --> IFACE
 ```
 
@@ -118,8 +120,16 @@ flowchart TB
   its handles.
 - **Everything that wants something drawn goes through the Renderer interface.** Nothing on the game
   side knows which engine is plugged in (see "The build check" in section 1b).
-- **Each engine gets one adapter** that implements the interface and translates it into that
-  engine's own calls (the Adapter pattern). Adding an engine means writing one adapter.
+- **Three pieces on the rendering boundary.** The **records** are plain data shapes (handles,
+  `FrameLight`, `InstanceData`, `FrameResults`...) and the list of calls every adapter answers:
+  a description, with no behaviour and no engine. The **interface** is the door the Controller
+  calls: it passes each call to the plugged-in adapter and later asks it for its results; it
+  translates nothing and keeps nothing. Each **adapter** gets the records as the contents of each
+  call and **translates them into its engine's own calls** (the Adapter pattern). The translator
+  lives in the adapter, never in the interface.
+- **The adapter never sees the interface.** It does not call it, hold it or read from it; it
+  answers the calls it is passed, keeps its results, and hands over a copy when asked. Adding an
+  engine means writing one adapter; the interface does not change.
 - **The Bevy adapter is temporary.** Bevy's renderer expects to read Bevy's own entities, so this
   adapter turns our calls back into Bevy objects. It is the messiest piece, and it shrinks as
   Option B moves drawing to our own engine. When nothing draws through Bevy any more, it is deleted.
@@ -136,8 +146,11 @@ from the game side.
 `bevy_app` (the database and the app host), **never on `bevy_render`, `bevy_pbr` or wgpu**, and
 never on an engine crate. **The Model does not depend on `benilla-render` either**: its scene
 snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
-interface. `benilla-render` (the interface and its records) depends on **neither Bevy nor wgpu**.
-Each engine and its adapter depend on `benilla-render`, never the other way. The build fails if any
+interface. `benilla-render` holds the **records** and depends on **neither Bevy nor wgpu**. The
+**interface** (the door) is its own small crate that depends on the records only. Each **adapter**
+and its engine depend on the records, **never on the interface**; the interface never depends on
+an adapter. The app's start-up code is the one place that plugs the chosen adapter in behind the
+door. The build fails if any
 of these is broken, so the rule cannot slowly erode.
 
 | Crate today | What it holds today | Where it goes |
@@ -288,13 +301,14 @@ classDiagram
     RendererFeeder --> SceneSnapshot : triggers, receives
     RendererFeeder --> Renderer : calls
     InputHandler ..> Renderer : asks for FrameResults
-    Renderer <|.. BevyAdapter : implements
-    Renderer <|.. WgpuEngineAdapter : implements
-    Renderer <|.. CppEngineAdapter : implements
+    Renderer --> BevyAdapter : passes calls
+    Renderer --> WgpuEngineAdapter : passes calls
+    Renderer ..> CppEngineAdapter : passes calls
 ```
 
 **Plain English.** The game side holds a Renderer and nothing else. Which adapter is behind it is
-chosen once, at start-up. No arrow goes from an adapter to the Controller or the Model. (Picking
+chosen once, at start-up. Every arrow between the interface and an adapter starts at the
+interface. No arrow goes from an adapter to the interface, the Controller or the Model. (Picking
 results are shown here read by the input handler, since "what is under the mouse" is input; any
 Controller class may ask for FrameResults.)
 
@@ -369,8 +383,8 @@ classDiagram
         base colour texture
         normal map, depth map
         roughness, metal, emissive
-        blend : opaque, cutout, blended, additive
-        WoW extras : named fields, no coded numbers
+        blend : opaque, cutout, blended, additive, modulate
+        general terms only, no format words
     }
     class FrameResults {
         frame : which frame these came from
@@ -391,6 +405,9 @@ classDiagram
 ```
 
 **Plain English.**
+- **These are the records.** Everything in this diagram except the `Renderer` door is plain data
+  in `benilla-render`. The `Renderer`'s list of calls is also what every adapter answers. The door
+  passes the records on unchanged; each adapter translates them into its own engine's terms.
 - **Handles.** The game side never holds GPU objects. It asks the interface to create a mesh, a
   texture, a material or an instance and gets back a handle: a number plus a **generation** stamp.
   When a handle is released and its number reused, the generation changes, so an old handle (for
@@ -414,12 +431,16 @@ classDiagram
   TextureHandle, so the UI overlay shows the picture like any other texture. The registry we built
   (`5e60a39e`) is the first piece of this.
 - **Materials are generic.** A WoW M2 material, a WMO material, terrain layers and a mod's glTF
-  material all become the same kind of record with named fields. The old "value-coded float lanes"
-  (a number meaning a mode when it is above 1.5) go: modes become named flags.
+  material all become the same kind of record with named fields in **general terms**: no WMO, M2
+  or MOMT words in the records. Each format's **loader** translates its own words into these terms
+  (a WMO's vertex colours become "baked light", its MOMT night glow an emission colour "at night");
+  **engine tricks** (Bevy's fade and depth-prime twins) stay private to their adapter. The old
+  "value-coded float lanes" (a number meaning a mode when it is above 1.5) go: modes become named
+  fields. Step M3 gives `MaterialData` its first fields (`benilla-render/DESIGN.md`).
 - **Overlay.** The 2D draw list the feeder makes from the UI layout in the scene snapshot: rectangles
   (coloured or textured), text runs and clip rectangles, in draw order. Fonts and the exact layout
   are defined in the UI step; the outline above is what M reserves.
-- **FrameResults is kept by the adapter.** An interface cannot hold anything; the adapter keeps the
+- **FrameResults is kept by the adapter.** The interface holds nothing; the adapter keeps the
   latest results it has, and `results()` returns a **copy**. It is labelled with the frame it came
   from, because GPU results normally arrive one or two frames after that frame was submitted
   (every modern engine works this way). Its `status` also reports a lost GPU device (see 3c).
@@ -466,13 +487,13 @@ sequenceDiagram
     C->>R: 4. create_* for new things, update_instance for changes, release_* for gone things
     C->>R: 5. submit(FrameDescription for frame N, incl. the UI overlay)
     C->>R: 6. render(Surface)
-    R->>A: 7. the same calls, implemented by the chosen adapter
-    A->>E: 8. translated into the engine's own calls
+    R->>A: 7. passes the same calls to the chosen adapter
+    A->>E: 8. the adapter translates the records into its engine's own calls
     E->>E: 9. cull, sort, bin lights, shadows, draw every view on the GPU
     E-->>A: 10. results of an EARLIER frame (N-1 or N-2) arrive from the GPU
     A->>A: 11. keep them as the latest FrameResults
     C->>R: 12. results()
-    R->>A: 12. results(), implemented by the chosen adapter
+    R->>A: 12. results(): asks the adapter
     A-->>R: a copy of its latest FrameResults
     R-->>C: the copy, labelled with its frame (e.g. N-1)
     C->>M: 13. update state (e.g. the hovered unit)
@@ -489,14 +510,15 @@ sequenceDiagram
    changed, and releases what is gone.
 5. It submits one FrameDescription for the frame, including the UI overlay.
 6. It asks for the frame to be drawn to the window.
-7. The interface's calls are carried out by whichever adapter is plugged in.
-8. The adapter translates them into its engine's own calls.
+7. The interface passes each call, with its records, to whichever adapter is plugged in.
+8. The adapter translates the records into its engine's own calls. The translation is the
+   adapter's job; the interface only forwards.
 9. The engine does its own work: culling, sorting, lights, shadows, drawing every view on the GPU.
 10. Results come back from the GPU a frame or two late, so what arrives now belongs to an earlier
     frame.
 11. The adapter keeps them as its latest FrameResults.
 12. At the end of the frame, the Controller calls `results()` on the interface. Like every other
-    call, it is carried out by the adapter, which hands back a copy of its latest FrameResults,
+    call, the interface passes it to the adapter, which hands back a copy of its latest FrameResults,
     labelled with the frame it came from.
 13. The Controller hands the result to the Model, for example which unit the mouse is over. That
     change is drawn in the next frame.
@@ -528,14 +550,16 @@ flowchart LR
 ```
 
 **What M builds, against this design:**
-1. `benilla-render`: the Renderer interface and its records, with **no Bevy and no wgpu
-   dependency**, and the build check of section 1b.
+1. `benilla-render`: the records, with **no Bevy and no wgpu dependency**, and the build check of
+   section 1b. The door itself (the `Renderer` calls) comes with its first caller, the Appearance
+   step, in its own small crate.
 2. `FrameLight` and the point-light table in that crate, as plain records. This closes leftovers
    rows 13 and 15, and gives row 26's binning its home.
 3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
    visibility, point lights, later indirect light), never through binding numbers.
-4. Material parameters as named fields and flags defined once for Rust and the shaders.
-5. Today's Bevy materials keep drawing, but they *read* these records through the Bevy adapter. That
+4. Material parameters as named fields and flags in the records; the Bevy adapter translates
+   them into its own GPU bits, defined once for its Rust and its shaders.
+5. Today's Bevy materials keep drawing; the Bevy adapter translates these records into them. That
    is what makes Option B later a change of which adapter draws, not of what is drawn.
 
 **What M does not do:** move every game system onto the rules. That is the gradual cleanup, which
@@ -545,7 +569,9 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 
 ## 7. Decisions (2026-12-14)
 
-1. **Name of the interface crate:** `benilla-render`.
+1. **Name of the interface crate:** `benilla-render`. (Fifth revision, decided 2026-12-14: it
+   holds the records; the door gets **its own small crate** when it is built, so adapters depend on
+   the records without being able to see the door, and the build enforces it.)
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
    material swaps and `MeshTag` writes in game code, right after M.
 3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
@@ -557,6 +583,19 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
    Controller delivers it): fourth revision.
 
 ## Revision history
+
+### Fifth revision, correction (2026-12-14): the translator lives in the adapter
+- The sequence diagram had the direction right: the interface calls the adapter, the adapter keeps
+  its data, the interface retrieves it. Three places said otherwise and are fixed: the build check
+  ("each engine and its adapter depend on `benilla-render`", which `benilla-render` then also
+  held the interface), the class diagram ("implements" arrows from each adapter to the interface)
+  and the package diagram's "implemented by" labels.
+- The boundary now has three named pieces: the **records** (plain data and the list of calls, in
+  `benilla-render`), the **interface** (the door: forwards calls, retrieves results, translates
+  nothing, its own small crate) and the **adapters** (each translates the records into its engine).
+  Adapters depend on the records only, never on the door.
+- The records use **general terms only** (section 3b): WoW words stay in the loaders, engine tricks
+  in the adapter.
 
 ### Fourth revision, correction (2026-12-14)
 - Sequence diagram: `results()` now goes through the interface **to the adapter**, which returns
