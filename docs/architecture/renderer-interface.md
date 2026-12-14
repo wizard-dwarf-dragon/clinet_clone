@@ -1,0 +1,619 @@
+# Renderer interface and the Model–View rule (DESIGN, for approval)
+
+Status: **draft, decisions taken; fourth revision, for the user's
+check before merging.** First draft 2026-12-13; revised four times on 2026-12-14 (see "What
+changed" at the end). Nothing here is built yet. Step M is the first code built against it. Every
+diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
+
+## In one paragraph
+
+Today the game and the renderer are tangled: game code (units, spells, equipment, UI models) picks
+GPU materials, packs bits into a per-model GPU number (`MeshTag`), and chooses render layers.
+That makes it hard to change the renderer, hard to test, and hard to mod. We split the client
+into packages (groups of classes, not single classes). The **Model** package holds every **ground
+truth** and the **rules** that change it: the world and its physics, the camera, the UI's state,
+and the rule that decides **what is seen**: each frame the Model builds a **scene snapshot** in its
+own terms (game ids, asset names, positions, appearance, what changed; no rendering details).
+The **Controller** package holds the classes that *do* the work: input, server messages, camera
+control, world streaming, running the UI scripts, and a thin **renderer feeder** that triggers the
+snapshot and delivers it. They read and change the Model but keep no truth of their own.
+**The Model decides what is seen; the Controller only delivers it.** Rendering sits behind one
+**Renderer interface**: the **only door** between the rest of the system and any rendering engine.
+Behind that door, an **adapter** per engine translates the interface into that engine's own calls:
+Bevy's renderer while we migrate, our Rust/wgpu engine, a C++ engine later. The interface uses only
+plain numbers, handles and simple records (C-compatible), which is what lets a C++ engine plug in.
+The rendering side **never changes the Model**: the adapter keeps its latest results (what is under
+the mouse, timings) in a **FrameResults** record, and the Controller asks for a copy at the end of
+the frame and decides what to change.
+
+## 1. The packages
+
+```mermaid
+flowchart TB
+    SERVER[(OctoWoW server)]
+    KEYS[(Keyboard, mouse)]
+    subgraph Controller["«package» Controller — classes that do the work, no ground truth"]
+        INPUT[Input<br/>keys held this instant]
+        NET[Network<br/>packets in flight,<br/>session key and password:<br/>SEALED, never in the Model]
+        CAM[Camera control<br/>mouse drag to angle and zoom]
+        STREAM[World streaming<br/>decides what loads and unloads<br/>around the player]
+        UIRUN[UI script runner<br/>FrameXML/Lua today]
+        FEED[Renderer feeder<br/>triggers the snapshot; handle cache;<br/>translates, no game decisions]
+    end
+    subgraph Model["«package» Model — every ground truth and its rules"]
+        subgraph World["World"]
+            WSTATE[(Units, objects, auras, chat,<br/>what the player is doing,<br/>connection status, server time,<br/>collision shapes)]
+            PHYS[Rules incl. physics]
+        end
+        subgraph CameraState["Camera"]
+            CSTATE[(Position, angles,<br/>zoom, mode)]
+        end
+        subgraph UiState["UI state"]
+            USTATE[(Open windows, layout, text,<br/>key bindings, input mode,<br/>cursor position, addon settings)]
+        end
+        UiState -- reads --> World
+        PHYS -- keeps the camera out of walls --> CameraState
+        SCENE[Scene snapshot<br/>decides what is seen this frame,<br/>in game terms: no handles]
+        World -- read --> SCENE
+        CameraState -- read --> SCENE
+        UiState -- read --> SCENE
+    end
+    subgraph Content["Content loaders (WoW-specific, replaceable)"]
+        M2[M2 / WMO / ADT]
+        GLTF[glTF — later, for mods]
+    end
+    IFACE{{"«interface» Renderer<br/>THE ONLY DOOR"}}
+    subgraph Rendering["Rendering side (swappable)"]
+        AB[Bevy adapter<br/>temporary, during migration] --> EB[Bevy's renderer]
+        AW[wgpu engine adapter] --> EW[Our Rust/wgpu engine]
+        AC[C++ engine adapter — later] -.-> EC[C++ engine — later]
+    end
+    KEYS --> INPUT
+    SERVER <--> NET
+    INPUT -- changes --> Model
+    NET -- changes --> World
+    CAM -- changes --> CameraState
+    UIRUN -- changes --> UiState
+    UIRUN -- game commands --> NET
+    STREAM -- "load / unload, by the player's position" --> Content
+    Content -- collision shapes --> World
+    Content -- generic meshes, textures, materials --> FEED
+    FEED -- "1. build this frame's snapshot" --> SCENE
+    SCENE -- "2. snapshot (read only)" --> FEED
+    FEED -- "3. create / update / submit / render" --> IFACE
+    IFACE -- implemented by --> AB
+    IFACE -- implemented by --> AW
+    IFACE -. implemented by .-> AC
+    Controller -- "reads FrameResults (a copy), end of frame" --> IFACE
+```
+
+**Plain English.**
+- **The Model holds the truth; the Controller does the work.** Every Controller class can be
+  replaced without losing anything, because nothing it alone knows is part of the game.
+- **The Model has three parts with one-way dependencies.** *World* is the game itself and its
+  rules, physics included. *Camera* is where the eye is. *UI state* is what the interface shows and
+  how it is set up. UI state may read World ("show the target's health"); Camera depends on World
+  (physics keeps it out of walls); World refers to neither. That keeps the UI swappable and
+  moddable: replacing FrameXML with a modern UI swaps the UI state part and its Controller class,
+  and World stays untouched.
+- **The UI is owned by the Model.** The UI script runner (a Controller class) runs the scripts;
+  their effects land in UI state, and game commands (cast a spell, open a bag) go to the server
+  through the Network class. A script never draws. The UI's layout goes into the scene snapshot;
+  the renderer feeder turns it into the overlay draw list and forwards it through the Renderer
+  interface, like everything else.
+- **The Model decides what is seen.** Whether a unit is visible or stealthed, which model it
+  wears, whether it is faded or highlighted, which lights are on, what the UI shows: these are game
+  rules, so the Model's **scene snapshot** decides them. It lists every visible object by its game
+  id and asset name, with position, pose and appearance, plus the lights, the camera, the UI layout
+  and what changed since the last frame. It contains **no handles** and uses no renderer types, so
+  it can be tested with no renderer at all.
+- **The Controller only delivers.** The **renderer feeder** asks the Model for the snapshot,
+  translates it (asset name to mesh and material handle, game id to instance handle) and calls the
+  interface. It makes no game decisions; its only memory is its handle cache.
+- **Content reaches two places.** The World streaming class decides what is loaded around the
+  player (today's `terrain_stream`). Loaders give the World its **collision shapes** (physics needs
+  them) and give the renderer feeder the **meshes, textures and materials** to register for
+  drawing. When streaming unloads an area, both go: the World drops its shapes, the feeder releases
+  its handles.
+- **Everything that wants something drawn goes through the Renderer interface.** Nothing on the game
+  side knows which engine is plugged in (see "The build check" in section 1b).
+- **Each engine gets one adapter** that implements the interface and translates it into that
+  engine's own calls (the Adapter pattern). Adding an engine means writing one adapter.
+- **The Bevy adapter is temporary.** Bevy's renderer expects to read Bevy's own entities, so this
+  adapter turns our calls back into Bevy objects. It is the messiest piece, and it shrinks as
+  Option B moves drawing to our own engine. When nothing draws through Bevy any more, it is deleted.
+- WoW file formats are *loaders* that turn files into generic meshes, textures and materials. A
+  mod's glTF model takes the same road.
+
+## 1b. Where today's code goes
+
+**The Model lives in Bevy's ECS** (its game database: entities, components, resources), as agreed
+on 2026-12-13. Bevy stays the app host and the ECS; only Bevy's *rendering* parts are kept away
+from the game side.
+
+**The build check.** The game side (Model and Controller crates) may depend on `bevy_ecs` and
+`bevy_app` (the database and the app host), **never on `bevy_render`, `bevy_pbr` or wgpu**, and
+never on an engine crate. **The Model does not depend on `benilla-render` either**: its scene
+snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
+interface. `benilla-render` (the interface and its records) depends on **neither Bevy nor wgpu**.
+Each engine and its adapter depend on `benilla-render`, never the other way. The build fails if any
+of these is broken, so the rule cannot slowly erode.
+
+| Crate today | What it holds today | Where it goes |
+|---|---|---|
+| `benilla-protocol`, `benilla-formats`, `benilla-mpq`, `benilla-blp`, `benilla-dbc`, `benilla-adt`, `benilla-wdt`, `benilla-wmo`, `benilla-m2`, `benilla-bytes` | Wire protocol, file formats | Already clean: Controller support (network) and content loaders. No change. |
+| `benilla-ui` | Engine-free FrameXML parsing, anchors, z-order | Already engine-free: becomes part of the UI state (Model) and the UI script runner (Controller). |
+| `benilla-assets` | Bevy asset loaders over the MPQs, and the shaders | Splits: the loaders become content loaders; the shaders move to the engine side. |
+| `benilla-world` | **Mixed**: rendering (`static_gx`, `lighting`, `model_render`, `mesh_tag.rs`, sky, particles) next to game rules (`collision`, `terrain_stream`, `interact`, `rig_anim`) | Splits over time: rendering moves behind the interface (engine + Bevy adapter); collision and other rules go to the Model; `terrain_stream` becomes the World streaming class. |
+| `benilla-water` | Improved water rendering + wave simulation | Engine side (the wave simulation that only looks good is rendering, not game rules). |
+| `benilla-app` | **Mixed**: everything else, in one crate: net, player, camera, UI glue (`ui_*`), entities, and render reach-ins (`post`, `portrait`, `torch_shadow`, ~31 files spawning Bevy meshes) | Splits over time into Model, Controller and the Bevy adapter, area by area (section 6). |
+| `benilla-worldview` | The world viewer: the engine with no game attached | Stays useful: a second user of the interface, proving the engine works without the game. |
+| `benilla`, `benilla-buildstamp` | Launcher, build stamp | No change. |
+| `benilla-visual`, `benilla-depthgen` | Test and offline tools | No change. |
+
+M creates `benilla-render`. The splits of `benilla-world` and `benilla-app` happen gradually, one
+area at a time (section 6), never as one big move.
+
+## 2. The rules
+
+> **The Model holds every ground truth and the rules that change it. Only Controller classes and
+> the Model's own rules change the Model. Rendering is reached only through the Renderer
+> interface, and it never changes the Model. The Model never names a rendering detail.**
+
+### Where state lives: the test
+
+Something belongs in the **Model** if **both** are true:
+1. the game, the UI, saving, or another class needs it, **and**
+2. it is safe for any UI script or mod to read.
+
+Otherwise it stays **inside its Controller class**, as working memory or as a secret.
+
+| Area | In the Model | Inside the Controller class |
+|---|---|---|
+| **Input** | Key bindings (saved, the UI edits them); cursor position (UI hover and picking need it); input mode, typing in chat or moving; what the player is doing (moving forward, turning, jumping: physics uses it, the server is told, animation shows it) | Which keys are physically down this instant (raw scratch; it becomes "moving forward" in the Model) |
+| **Camera** | Position, angles, zoom, mode (follow, first person); staying out of walls is a physics rule in the Model | Turning a mouse drag into an angle change (no state of its own) |
+| **Server messages** | Connection status, realm, character list, logged in or not (the login screens show them); server time (day and night lighting); everything the server tells us (units, positions, auras, chat) | Half-received packets, the outgoing queue; **the session key, password and encryption state: sealed, never in the Model**, because any addon could read them there |
+| **World streaming** | What is loaded (the World's collision shapes) | Its load queue |
+| **UI** | Open windows, layout, text, addon settings | The script runner's own interpreter state while a script runs |
+| **What is seen** | The scene snapshot: visible objects by game id and asset name, position, pose, appearance; lights; camera; UI layout; what changed | — |
+| **Renderer feeder** | Nothing of its own | Its **handle cache**: asset name to mesh/material handle, game id to instance handle. Handles are rendering details, so the Model may not hold them; nothing else needs them, so the test allows them here. |
+
+**Mods read the Model and change it only through commands.** A mod (or any UI script) may read
+anything in the Model, which by the test holds nothing secret. It never writes the Model directly:
+it asks, through the same commands the UI uses, and Controller classes decide. That leaves room for
+WoW-style protected actions (for example, an addon may not cast a spell by itself).
+
+**Visual facts are allowed in the Model.** Fade, tint and highlight are things the game decides
+("this unit is a ghost", "this is the target"), so they are Model facts. What is *not* allowed is
+engine data: materials, GPU bits, render layers, handles.
+
+### Rendering reach-ins today, and under the rules
+
+| Today (game code does this) | Under the rules |
+|---|---|
+| Swaps a model's GPU material to fade it, highlight it, or make it a ghost | Sets a plain **Appearance** fact on the unit in the Model: `fade 0.4`, `highlighted`, `tint`; the scene snapshot reports the change and the feeder sends it as an instance change; the adapter turns it into engine data |
+| Packs or reads bits of `MeshTag` (highlight bit, fade alpha, rig slot, indoor weight), mentioned in 18 app files (some only read it) and 19 `benilla-world` files | `MeshTag` lives in one place, inside the Bevy adapter; game code never sees it, and it disappears with that adapter |
+| Picks `RenderLayers` for portraits and UI models (17 app files) | Asks for a **View** ("a portrait of unit X", "a model preview in this UI box"); the engine owns layers |
+| Spawns Bevy meshes/materials directly (`Mesh3d`, `MeshMaterial3d` in 31 app files, 24 in `benilla-world`, 4 in `benilla-water`) | The object exists in the Model; the scene snapshot lists it, and the feeder registers it once, then sends only changes |
+| Each off-world picture registers its own GPU light buffer | A View carries its own light; the engine fills the shared parts (already one registry, `5e60a39e`) |
+| Game code reads Bevy picking / render state directly | Reads **FrameResults** at the end of the frame, then changes the Model itself |
+
+**Building the snapshot changes nothing.** It is a question the Model answers about itself
+("what is seen this frame?"), so it reads World, Camera and UI state and never changes them.
+
+**How the snapshot finds what changed.** The Model marks what changed since the last frame. Bevy's
+ECS already does this for every component (its built-in change detection), so this costs no copy
+of the world. The snapshot lists objects that are **new**, **changed** or **gone**; the feeder turns
+them into `create_instance`, `update_instance` and `release_instance`.
+
+**The feeder holds no game logic.** It only translates and delivers. If a decision about what is
+seen needs making, it is made in the Model's snapshot rules, never in the feeder.
+
+**The server has the final say.** Our physics is the client's local version: it predicts the
+player's own movement and settles creatures on the ground. Server messages correct it; the Network
+class hands the correction to the Model, and the Model applies it.
+
+**Testing gets easier.** Game rules can be tested with no renderer and no input: step the Model and
+check where things end up.
+
+New code follows the rules from now on. Old code is moved over gradually (section 6), one area at
+a time, each step tested in game. We do not stop the lighting plan for it. Today's FrameXML keeps
+its UI state inside its own scripting engine; moving that state into the Model is part of the later
+UI step, not of M.
+
+## 3. The renderer interface
+
+### 3a. Who talks to whom
+
+```mermaid
+classDiagram
+    direction LR
+    namespace Controller {
+        class InputHandler {
+            keys held this instant
+        }
+        class NetworkClient {
+            packets in flight
+            session key: sealed
+        }
+        class CameraControl
+        class WorldStreaming {
+            load queue
+        }
+        class UiScriptRunner
+        class RendererFeeder {
+            handle cache
+            translates, no game decisions
+        }
+    }
+    namespace Model {
+        class World {
+            game state and rules
+            physics, collision shapes
+        }
+        class CameraState
+        class UiState
+        class SceneSnapshot {
+            what is seen, in game terms
+            new, changed, gone
+            no handles
+        }
+    }
+    class Renderer {
+        <<interface>>
+    }
+    class BevyAdapter {
+        temporary
+        keeps latest FrameResults
+    }
+    class WgpuEngineAdapter {
+        keeps latest FrameResults
+    }
+    class CppEngineAdapter {
+        later
+    }
+    InputHandler --> World : changes
+    InputHandler --> UiState : cursor, input mode
+    NetworkClient --> World : changes
+    CameraControl --> CameraState : changes
+    WorldStreaming --> World : loads collision shapes
+    UiScriptRunner --> UiState : changes
+    UiScriptRunner --> NetworkClient : game commands
+    UiState ..> World : reads
+    CameraState ..> World : physics keeps it out of walls
+    SceneSnapshot ..> World : reads
+    SceneSnapshot ..> CameraState : reads
+    SceneSnapshot ..> UiState : reads
+    RendererFeeder --> SceneSnapshot : triggers, receives
+    RendererFeeder --> Renderer : calls
+    InputHandler ..> Renderer : asks for FrameResults
+    Renderer <|.. BevyAdapter : implements
+    Renderer <|.. WgpuEngineAdapter : implements
+    Renderer <|.. CppEngineAdapter : implements
+```
+
+**Plain English.** The game side holds a Renderer and nothing else. Which adapter is behind it is
+chosen once, at start-up. No arrow goes from an adapter to the Controller or the Model. (Picking
+results are shown here read by the input handler, since "what is under the mouse" is input; any
+Controller class may ask for FrameResults.)
+
+### 3b. What the interface offers
+
+```mermaid
+classDiagram
+    direction TB
+    class Renderer {
+        <<interface>>
+        create_mesh(MeshData) MeshHandle
+        create_texture(TextureData) TextureHandle
+        create_render_target(size, format) TextureHandle
+        create_material(MaterialData) MaterialHandle
+        update_material(MaterialHandle, MaterialData)
+        create_instance(InstanceData) InstanceHandle
+        update_instance(InstanceHandle, InstanceChange)
+        release_mesh / release_texture / release_material / release_instance
+        submit(FrameDescription)
+        render(Surface)
+        results() FrameResults
+    }
+    class Handle {
+        index
+        generation : detects a stale handle
+    }
+    class FrameDescription {
+        frame : number
+        views : list of View
+        light : FrameLight
+        lights : list of PointLight
+        settings : RenderSettings
+        overlay : OverlayDrawList
+    }
+    class View {
+        camera : position, direction, lens
+        target : the screen, or a render-target TextureHandle
+        light : FrameLight of its own, or the world's
+        takes : which shared data it uses
+    }
+    class FrameLight {
+        sun, moon : direction, colour, strength
+        sky : colours
+        fog : colour, distances
+        exposure
+        emissive switch
+    }
+    class PointLight {
+        position, colour, strength, reach
+        casts shadows
+    }
+    class InstanceData {
+        owner : the game's id for its object
+        mesh : MeshHandle
+        material : MaterialHandle
+        transform
+        pose : bone set, or none
+        appearance : fade, tint, highlight
+        flags : indoors, wind, etc.
+    }
+    class InstanceChange {
+        changed : a bit mask of the fields below
+        transform, pose, appearance, visible
+    }
+    class OverlayDrawList {
+        rectangles : position, colour, TextureHandle, UV
+        text runs : font, size, colour, string
+        clip rectangles
+        in draw order
+    }
+    class MaterialData {
+        base colour texture
+        normal map, depth map
+        roughness, metal, emissive
+        blend : opaque, cutout, blended, additive
+        WoW extras : named fields, no coded numbers
+    }
+    class FrameResults {
+        frame : which frame these came from
+        status : ok, or device lost
+        picking : owner id under the mouse
+        timings
+    }
+    Renderer ..> FrameDescription : submit
+    Renderer ..> InstanceData : create_instance
+    Renderer ..> InstanceChange : update_instance
+    Renderer ..> FrameResults : results returns a copy
+    Renderer ..> Handle : every handle is one
+    FrameDescription *-- View
+    FrameDescription *-- FrameLight
+    FrameDescription *-- PointLight
+    FrameDescription *-- OverlayDrawList
+    InstanceData --> MaterialData : by handle
+```
+
+**Plain English.**
+- **Handles.** The game side never holds GPU objects. It asks the interface to create a mesh, a
+  texture, a material or an instance and gets back a handle: a number plus a **generation** stamp.
+  When a handle is released and its number reused, the generation changes, so an old handle (for
+  example in a late result) is recognised as stale instead of pointing at the wrong thing. Each
+  kind has its own release call, which a C boundary needs.
+- **Instances are registered once, then only changes are sent.** A scene has thousands of objects;
+  most do not change in a given frame. The feeder creates each instance once, sends a small
+  change when it moves, animates, fades or hides, and releases it when it goes. An `InstanceChange`
+  carries a bit mask saying which fields changed, so it crosses C as one plain record.
+- **Each instance carries its owner,** the game's own id for the object it shows. Picking reports
+  that id, so "what is under the mouse" leads straight back to a unit.
+- **One frame description per frame,** for what is cheap and changes every frame: the views, the
+  light, the settings and the UI overlay. **Point lights are a deliberate exception** to "register
+  once": there are at most a few hundred, they are small, and the engine re-bins them every frame
+  anyway, so they are resent each frame. The description is a *description*, not commands, so the
+  engine is free to sort, cull, batch and bin lights its own way (this is where leftovers row 26's
+  light binning lives).
+- **Views.** The world camera is one view, built from the Model's camera state. A portrait, the
+  character pane, the login scene and a UI model preview are views too, each with its own light,
+  drawn into a **render target** made with `create_render_target`. That returns an ordinary
+  TextureHandle, so the UI overlay shows the picture like any other texture. The registry we built
+  (`5e60a39e`) is the first piece of this.
+- **Materials are generic.** A WoW M2 material, a WMO material, terrain layers and a mod's glTF
+  material all become the same kind of record with named fields. The old "value-coded float lanes"
+  (a number meaning a mode when it is above 1.5) go: modes become named flags.
+- **Overlay.** The 2D draw list the feeder makes from the UI layout in the scene snapshot: rectangles
+  (coloured or textured), text runs and clip rectangles, in draw order. Fonts and the exact layout
+  are defined in the UI step; the outline above is what M reserves.
+- **FrameResults is kept by the adapter.** An interface cannot hold anything; the adapter keeps the
+  latest results it has, and `results()` returns a **copy**. It is labelled with the frame it came
+  from, because GPU results normally arrive one or two frames after that frame was submitted
+  (every modern engine works this way). Its `status` also reports a lost GPU device (see 3c).
+
+### 3c. Lifetimes, timing and errors
+
+- **Data is copied on the call.** `create_mesh`, `create_texture` and the other create and update
+  calls copy what they are given; the caller may free its data as soon as the call returns. Nothing
+  crosses the boundary as a borrowed pointer that must stay alive.
+- **Releasing something still in use is safe.** Releasing a mesh, texture or material that
+  instances still use, or that the GPU is still drawing, only marks it: the engine frees it once
+  nothing uses it any more. The handle is dead at once (its generation is retired).
+- **One thread calls the interface.** The frame loop calls it from one thread, in this order each
+  frame: create/update/release calls, `submit`, `render(Surface)`, `results()`. The engine may
+  draw frame N on its own render thread while the game builds frame N+1 (pipelining, as Bevy does
+  today); that is the engine's business and invisible to the game side.
+- **Errors are returned, never thrown across the boundary.** A create call that fails (out of
+  memory, a bad format) returns an error code instead of a handle; the feeder logs it and
+  skips that object. Nothing panics or unwinds across the interface, which a C boundary forbids.
+- **A lost GPU device is recoverable.** If the device is lost, `FrameResults.status` says so. The
+  Controller clears the feeder's handle cache and registers everything again **from the
+  Model**. This works precisely because the Model holds every ground truth: nothing is lost with
+  the GPU.
+
+## 4. One frame, end to end
+
+```mermaid
+sequenceDiagram
+    box Game side
+        participant C as «package» Controller
+        participant M as «package» Model
+    end
+    participant R as «interface» Renderer (the only door)
+    box Rendering side (swappable)
+        participant A as Engine adapter (one per engine)
+        participant E as Rendering engine (Bevy's today, ours next, C++ later)
+    end
+    Note over C,E: frame N
+    C->>M: 1. hand over inputs and server updates (moving forward, unit X is here)
+    M->>M: 2. step the rules: physics, camera out of walls
+    C->>M: 3. build this frame's scene snapshot (renderer feeder asks)
+    M->>M: the snapshot rules decide what is seen (reads only)
+    M-->>C: snapshot: new, changed, gone, lights, camera, UI layout
+    C->>R: 4. create_* for new things, update_instance for changes, release_* for gone things
+    C->>R: 5. submit(FrameDescription for frame N, incl. the UI overlay)
+    C->>R: 6. render(Surface)
+    R->>A: 7. the same calls, implemented by the chosen adapter
+    A->>E: 8. translated into the engine's own calls
+    E->>E: 9. cull, sort, bin lights, shadows, draw every view on the GPU
+    E-->>A: 10. results of an EARLIER frame (N-1 or N-2) arrive from the GPU
+    A->>A: 11. keep them as the latest FrameResults
+    C->>R: 12. results()
+    R->>A: 12. results(), implemented by the chosen adapter
+    A-->>R: a copy of its latest FrameResults
+    R-->>C: the copy, labelled with its frame (e.g. N-1)
+    C->>M: 13. update state (e.g. the hovered unit)
+    Note over C,E: the change of step 13 is drawn in frame N+1
+```
+
+**Plain English.**
+1. Controller classes (input, network, camera control, UI scripts) hand what happened to the Model:
+   "the player is moving forward", "unit X is now here", "the camera was dragged".
+2. The Model steps its own rules: physics moves things and keeps the camera out of walls.
+3. The renderer feeder asks the Model for this frame's scene snapshot. The Model decides what is
+   seen (reading only) and hands back the snapshot in its own terms.
+4. The feeder translates it into handles: it registers new things, sends changes for objects that
+   changed, and releases what is gone.
+5. It submits one FrameDescription for the frame, including the UI overlay.
+6. It asks for the frame to be drawn to the window.
+7. The interface's calls are carried out by whichever adapter is plugged in.
+8. The adapter translates them into its engine's own calls.
+9. The engine does its own work: culling, sorting, lights, shadows, drawing every view on the GPU.
+10. Results come back from the GPU a frame or two late, so what arrives now belongs to an earlier
+    frame.
+11. The adapter keeps them as its latest FrameResults.
+12. At the end of the frame, the Controller calls `results()` on the interface. Like every other
+    call, it is carried out by the adapter, which hands back a copy of its latest FrameResults,
+    labelled with the frame it came from.
+13. The Controller hands the result to the Model, for example which unit the mouse is over. That
+    change is drawn in the next frame.
+
+No arrow from the rendering side reaches the Model or the Controller.
+
+## 5. Modding check (asked of every design step)
+
+- A mod adds a model: a loader turns its file (glTF) into mesh + texture + material data. The
+  interface does not care where it came from. **Yes.**
+- A mod restyles light or materials: material records have named fields, not hidden codes. **Yes.**
+- A mod replaces the UI: it swaps the Model's UI state part and its script runner; the World is
+  untouched, and drawing still goes through the overlay. **Yes, later** (UI step).
+- A mod reads game state: it reads the Model, which by the test in section 2 holds nothing secret.
+  **Yes, safely.** It changes the game only through commands, never by writing the Model.
+- A mod adds gameplay content: needs a server we host. Out of the client's scope.
+
+## 6. How we get there (no big rewrite)
+
+```mermaid
+flowchart LR
+    D[THIS DESIGN<br/>approved] --> M[M: benilla-render is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
+    M --> L3[L3 / L4: sun cascades and<br/>light cubes as engine internals]
+    L3 --> H[H: linear HDR frame,<br/>tone + exposure for every View]
+    H --> B[Option B: terrain + models<br/>drawn by our engine like static_gx]
+    B --> OFF[Bevy adapter deleted:<br/>Bevy = app and ECS host only]
+    M -.-> MV[Gradual Model–View cleanup:<br/>Appearance instead of material swaps,<br/>MeshTag packing into the Bevy adapter,<br/>Views instead of render layers,<br/>FrameResults instead of direct reads,<br/>ground truths moved into the Model,<br/>benilla-world and benilla-app split]
+    MV -.-> OFF
+```
+
+**What M builds, against this design:**
+1. `benilla-render`: the Renderer interface and its records, with **no Bevy and no wgpu
+   dependency**, and the build check of section 1b.
+2. `FrameLight` and the point-light table in that crate, as plain records. This closes leftovers
+   rows 13 and 15, and gives row 26's binning its home.
+3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
+   visibility, point lights, later indirect light), never through binding numbers.
+4. Material parameters as named fields and flags defined once for Rust and the shaders.
+5. Today's Bevy materials keep drawing, but they *read* these records through the Bevy adapter. That
+   is what makes Option B later a change of which adapter draws, not of what is drawn.
+
+**What M does not do:** move every game system onto the rules. That is the gradual cleanup, which
+runs alongside the lighting plan, area by area (equipment, spells, portraits, UI models, then the
+camera, input and UI state moving into the Model, and the splits of section 1b), each one deleting
+its old reach-in code in the same step. As each area moves, the Bevy adapter gets simpler.
+
+## 7. Decisions (the user, 2026-12-14)
+
+1. **Name of the interface crate:** `benilla-render`.
+2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
+   material swaps and `MeshTag` writes in game code, right after M.
+3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
+   gets its own diagram file next to its code (like `crates/benilla-world/src/lighting/off_world.md`).
+4. **Instances are handles** (registered once, then only changes sent) and **FrameResults are
+   labelled with their frame**: approved.
+5. **The fresh review's findings are all taken** (third revision, below).
+6. **The Model decides what is seen** (scene snapshot in the Model; a thin renderer feeder in the
+   Controller delivers it): the user's idea, fourth revision.
+
+## What changed
+
+### Fourth revision, correction (2026-12-14, the user's review)
+- Sequence diagram: `results()` now goes through the interface **to the adapter**, which returns
+  the copy. The interface never answers by itself; every call reaches the adapter.
+
+### Fourth revision (2026-12-14, the user's idea)
+- **The Model decides what is seen.** The frame builder is gone. In its place: a **scene
+  snapshot** built by the Model (what is visible, by game id and asset name, with position, pose,
+  appearance, lights, camera, UI layout and what changed; no handles, no renderer types), and a
+  thin Controller class, the **renderer feeder**, that triggers the snapshot, translates it into
+  handles and delivers it through the interface. Game decisions about what is seen can no longer
+  leak into the Controller.
+- **Build check tightened:** the Model does not depend on `benilla-render`; only the feeder does.
+
+### Third revision (2026-12-14, after a fresh independent review; the user asked for all of it)
+- **New section 1b:** the Model lives in Bevy's ECS; a table placing every crate of today; the build
+  check (game side may use `bevy_ecs`/`bevy_app`, never `bevy_render`/`bevy_pbr`/wgpu;
+  `benilla-render` uses neither Bevy nor wgpu).
+- **The handle cache** (now the renderer feeder's) is allowed working memory; changes are found through the
+  Model's change marks (Bevy's built-in change detection).
+- **Every instance carries its owner id**; picking reports it. **Handles carry a generation** so
+  stale ones are detected; **typed release calls**; `InstanceChange` has a **field mask**.
+- **New section 3c:** data copied on the call, safe deferred release, one calling thread with the
+  engine free to pipeline, errors returned (never thrown), device loss recovered from the Model.
+- **FrameResults is kept by the adapter** and `results()` returns a copy; the sequence diagram now
+  shows results of an earlier frame, `render(Surface)`, and that step 13's change is drawn next frame.
+- **`create_render_target`** for portraits and previews; an outline of the **overlay draw list**.
+- **Physics gets its geometry:** loaders give the World its collision shapes; a **World streaming**
+  Controller class decides what loads and unloads.
+- Small fixes: Camera depends on World (stated); the FrameResults arrow reads as a pull; point
+  lights are a stated exception to "register once"; the engine today is Bevy's renderer; code counts
+  corrected (31 app files spawn Bevy meshes, plus 24 in `benilla-world` and 4 in `benilla-water`;
+  `MeshTag` is in 18 app files, some only reading it).
+- Also taken: **visual facts** (fade, tint, highlight) are allowed in the Model, engine data is not;
+  **mods read the Model and change it only through commands**.
+
+### Second revision (2026-12-14, the user's decisions on the packages)
+- **Physics is in the Model.** Rules live with the state they change.
+- **Every ground truth is in the Model; Controller classes do the work.** Input, camera control,
+  server messages and UI scripts are Controller classes; their state (key bindings, cursor, what
+  the player is doing, camera position, connection status, server time, UI layout) is in the Model.
+- **The UI is owned by the Model.** The Controller runs the scripts and forwards UI state to the
+  renderer as the overlay.
+- **The Model has three parts:** World, Camera, UI state; UI state reads World, never the reverse.
+- **The test for where state lives** (section 2), with its exception: **secrets** (session key,
+  password, encryption state) stay sealed in the Network class, because the Model is readable by
+  UI scripts and mods.
+- The sequence diagram gained a step where the Model steps its own rules.
+
+### First revision (2026-12-14, from the user's review of the sequence diagram)
+- **Controller and Model are packages** of classes, not single classes, in every diagram.
+- **The Renderer interface is the only door** between the system and rendering. Adapters moved
+  *behind* it: one per engine (the Adapter pattern). The first draft had one "Bevy adapter" between
+  the game and the interface; that is gone.
+- **The rendering side never changes the Model.** FrameResults come back through the interface; the
+  Controller reads them at the end of the frame and updates the Model. The first draft's arrow
+  "adapter publishes facts into the Model" is deleted.
+- **The frame builder** is a read-only class in the Controller package.
+- Added by Claude, approved by the user 2026-12-14: **instances are handles** (created once, then only
+  changes sent) instead of resending every instance each frame; FrameResults **labelled with their
+  frame**, since GPU results arrive one or two frames late.
