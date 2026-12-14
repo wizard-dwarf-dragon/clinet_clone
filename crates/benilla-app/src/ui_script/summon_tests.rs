@@ -41,7 +41,7 @@ fn setup() -> UiScript {
 /// composes the line; Accept's `ConfirmSummon()` becomes `CMSG_SUMMON_RESPONSE`.
 #[test]
 fn the_confirm_names_the_summoner_and_accept_queues_the_response() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_SUMMON", Vec::new());
     assert!(
@@ -74,7 +74,7 @@ fn the_confirm_names_the_summoner_and_accept_queues_the_response() {
 /// Under a minute the line counts seconds, singular at one (`StaticPopup.lua:1748`).
 #[test]
 fn the_countdown_line_switches_to_seconds_and_singularises() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_summon_confirm(SummonConfirmUiState {
         summoner: "Twomage".into(),
@@ -101,7 +101,7 @@ fn the_countdown_line_switches_to_seconds_and_singularises() {
 /// A name still resolving paints blank; the tick re-reads the getters, so it fills in on arrival.
 #[test]
 fn a_summoner_whose_name_is_still_resolving_fills_in_on_a_later_tick() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_summon_confirm(SummonConfirmUiState {
         summoner: String::new(),
@@ -134,7 +134,7 @@ fn a_summoner_whose_name_is_still_resolving_fills_in_on_a_later_tick() {
 /// OnUpdate disables Accept in combat but leaves the dialog up (`StaticPopup.lua:1346`).
 #[test]
 fn combat_locks_accept_without_taking_the_dialog_down() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_unit("player", Some(player(false)));
     s.fire_event("CONFIRM_SUMMON", Vec::new());
@@ -180,7 +180,7 @@ fn combat_locks_accept_without_taking_the_dialog_down() {
 /// 1.12 has no decline opcode and no `CancelSummon`: only Accept sends.
 #[test]
 fn declining_and_expiring_both_send_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_SUMMON", Vec::new());
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();

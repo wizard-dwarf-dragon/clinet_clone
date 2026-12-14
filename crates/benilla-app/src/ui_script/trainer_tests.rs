@@ -214,7 +214,7 @@ fn menu() -> TrainerState {
 
 #[test]
 fn shipped_trainer_frame_drives_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
 
     assert!(!s
@@ -310,7 +310,7 @@ fn shipped_trainer_frame_drives_end_to_end() {
 
 #[test]
 fn clicking_a_header_row_collapses_its_group() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(menu()));
@@ -344,7 +344,7 @@ fn clicking_a_header_row_collapses_its_group() {
 
 #[test]
 fn filter_hides_a_state_keeping_headers() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(menu()));
@@ -374,7 +374,7 @@ fn filter_hides_a_state_keeping_headers() {
 /// click, re-click and re-open must agree on screen and in the engine.
 #[test]
 fn filter_rows_toggle_through_the_dropdown_kit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(menu()));
@@ -456,7 +456,7 @@ fn long_menu() -> TrainerState {
 
 #[test]
 fn wheel_over_a_row_scrolls_the_list() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(long_menu()));
@@ -519,7 +519,7 @@ fn wheel_over_a_row_scrolls_the_list() {
 /// writes only the normal font, so both states read white.
 #[test]
 fn a_selected_or_hovered_service_row_paints_its_name_white() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(menu()));
@@ -576,7 +576,7 @@ fn a_selected_or_hovered_service_row_paints_its_name_white() {
 /// arrow buttons play `UChatScrollButton`.
 #[test]
 fn wheel_scroll_is_silent_but_the_arrows_click() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(long_menu())); // 16 rows > 11 visible → the bar + arrows show
@@ -615,7 +615,7 @@ fn wheel_scroll_is_silent_but_the_arrows_click() {
 /// `UIPanelTemplates.xml:137-149`), several rows at a time, and stop at the top.
 #[test]
 fn the_scrollbar_arrows_step_the_list_the_way_they_point() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(long_menu())); // 16 rows > 11 visible → the bar shows
@@ -650,7 +650,7 @@ fn the_scrollbar_arrows_step_the_list_the_way_they_point() {
 /// runs the files, the saved file, then `ADDON_LOADED`, whose arm pushes it into the engine.
 #[test]
 fn the_state_filter_survives_a_restart_through_the_saved_variables_file() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let toc =
         super::reference_ui::read("Interface/AddOns/Blizzard_TrainerUI/Blizzard_TrainerUI.toc")
             .map(|b| benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&b)))
@@ -741,7 +741,7 @@ fn the_state_filter_survives_a_restart_through_the_saved_variables_file() {
 /// mount trainer, and clears the collapse set, as the reference's list builder does (`0x4d75d9`).
 #[test]
 fn a_new_list_packet_resets_the_filter_mask_and_the_collapse_set() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_trainer(Some(menu()));
     s.fire_event(
@@ -823,7 +823,7 @@ fn recipe_menu() -> TrainerState {
 /// right edge (`Blizzard_TrainerUI.lua:157`).
 #[test]
 fn a_long_row_name_stays_on_one_line_and_carries_its_rank_along() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(5000);
     s.set_trainer(Some(recipe_menu()));
@@ -917,7 +917,7 @@ fn a_long_row_name_stays_on_one_line_and_carries_its_rank_along() {
 /// player's filter and collapse stand; only a fresh list resets the mask (`0x4d75d9`).
 #[test]
 fn learning_a_spell_keeps_the_filter_and_the_collapse_a_re_open_still_resets() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::ui_trainer::TrainerOpen;
     const DAZALAR: u64 = 0xabc;
 
@@ -1031,7 +1031,7 @@ fn learning_a_spell_keeps_the_filter_and_the_collapse_a_re_open_still_resets() {
 /// `ClassTrainer_SetSelection` on it — so the pane and the highlight follow the row.
 #[test]
 fn learning_a_spell_takes_the_detail_pane_with_it_instead_of_stranding_the_last_one() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::ui_trainer::TrainerOpen;
     const DAZALAR: u64 = 0xabc;
 
@@ -1128,7 +1128,7 @@ fn learning_a_spell_takes_the_detail_pane_with_it_instead_of_stranding_the_last_
 /// (`0x4d8c90`: `mov ecx,0x136; jmp 0x703e50`), whose arm runs `ClassTrainerFrame_Update`.
 #[test]
 fn a_filter_click_repaints_the_rows_the_player_is_looking_at() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = trainer_script();
     s.set_money(50);
     s.set_trainer(Some(menu()));

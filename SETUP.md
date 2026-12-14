@@ -45,7 +45,7 @@ It is safe to run again: it skips whatever is already done. To update later: `gi
 ## 3. Start the game
 
 ```sh
-./target/release/benilla
+./target/release/modernclient
 ```
 
 The first start writes `benilla-config/config.toml`: the realm `play.octowow.st`, and the
@@ -71,14 +71,14 @@ The game writes `logs/latest.log` in the `benilla-octo` folder. Look for:
 - **Game files:** put (or link) your game folder inside `benilla-octo/` as `WoW`, or set
   `dataPath` in `benilla-config/config.toml` to the full path of its `Data` folder, or let the game
   ask for the folder on its first start.
-- **Build and start in one step:** `cargo run --release -p benilla`.
+- **Build and start in one step:** `cargo run --release -p launcher`.
 
 ## For advanced users
 
 Environment variables override the search: `WOW_DATA` (the `Data` folder), `WOW_NORMALS` (the
 `NormalMaps` folder), `WOW_DEPTHMAPS` (the `DepthMaps` folder), `WOW_HOST` (the server).
 
-`DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p benilla-depthgen`,
+`DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p depthgen`,
 which writes it next to `NormalMaps`. Players get it ready-made; the tool is for tuning the maps.
 
 [`README.md`](README.md) has the rest. Developer instructions inherited from upstream (the test

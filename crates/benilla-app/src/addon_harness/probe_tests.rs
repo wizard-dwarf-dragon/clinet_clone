@@ -146,7 +146,7 @@ fn a_folder_without_a_manifest_is_refused() {
 /// fixture's own scan to walk, which is also why a plate addon can do nothing in that VM.
 #[test]
 fn the_plate_step_seats_plates_and_counts_the_ones_an_addon_adopted() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let fx = Fixtures::new("plates");
     fx.addon(
         "Plater",

@@ -3,11 +3,11 @@
 //! create, re-sent on every re-create.
 //!
 //! - Type 15 (`MO_TRANSPORT`, boats and zeppelins): a timetable from `TaxiPathNode.dbc` and the
-//!   template's `(taxiPathId, moveSpeed, accelRate)` ([`benilla_formats::TransportTimetable`]),
+//!   template's `(taxiPathId, moveSpeed, accelRate)` ([`formats::TransportTimetable`]),
 //!   sampled at `(anchor + elapsed) % period`.
 //! - Type 11 (`TRANSPORT`, elevators and trams): the `TransportAnimation.dbc` keyframe path keyed
 //!   by template entry, at `spawn + R(spawn_quat)·lerp(keyframes, (anchor + elapsed) % period)`
-//!   ([`benilla_formats::elevator_sample`], the reference's `0x5f6280`; vmangos does the same in
+//!   ([`formats::elevator_sample`], the reference's `0x5f6280`; vmangos does the same in
 //!   `ElevatorTransport::Update`, `Transport.cpp:396`).
 //!
 //! This module only moves the streamed GameObject; riding keys on [`Transport`], not the drive.
@@ -19,11 +19,11 @@ use std::time::Instant;
 // avian's own AABB and collider-tree refresh, run a second time each frame in the chain below.
 use avian3d::collider_tree::update_moved_collider_aabbs as republish_moved_collider_aabbs;
 use avian3d::prelude::{Collider, Position, RigidBody, Rotation};
-use benilla_formats::{
+use bevy::prelude::*;
+use formats::{
     elevator_period_ms, elevator_sample, load_elevator_paths, load_taxi_path_nodes,
     ElevatorKeyframe, ElevatorPaths, TaxiPathNodes, TransportSample, TransportTimetable,
 };
-use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
 use crate::net::Guid;
@@ -691,12 +691,12 @@ fn stamp_ride_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::ElevatorKeyframe;
+    use formats::ElevatorKeyframe;
 
     /// The Ratchet–Booty Bay ferry's real timetable (taxi path 241): the builder can truncate a
     /// short synthetic cycle so the far continent's legs are never reached.
-    fn ferry_241(chain: &mut benilla_formats::Chain) -> Transport {
-        let cat = benilla_formats::load_taxi_path_nodes(chain).expect("TaxiPathNode.dbc");
+    fn ferry_241(chain: &mut formats::Chain) -> Transport {
+        let cat = formats::load_taxi_path_nodes(chain).expect("TaxiPathNode.dbc");
         let nodes = cat.path(241).expect("taxi path 241 (Ratchet–Booty Bay)");
         let tt = TransportTimetable::build(nodes, 30.0, 1.0).expect("path 241 builds");
         Transport {
@@ -709,8 +709,8 @@ mod tests {
     /// cycle wrap, not an interior map change.
     #[test]
     fn the_seam_reanchor_lands_on_the_new_map_and_leaves_an_agreeing_clock_alone() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let transport = ferry_241(&mut chain);
         let period = transport.period_ms();
 

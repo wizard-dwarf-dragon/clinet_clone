@@ -9,7 +9,7 @@ use crate::wmo_portal::{
     CameraInteriorClaim, PlayerWmoRoom, UnitWmoRoom, WmoPortalInstance, WmoRoom,
 };
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_formats::{LiquidKind, LiquidMesh};
+use formats::{LiquidKind, LiquidMesh};
 
 /// The placements a claim reads its room's whole-group override from, baked onto
 /// [`WmoPortalInstance`] at spawn, so the answer leaves with the placement.
@@ -63,7 +63,7 @@ pub fn unit_claim(room: Option<&UnitWmoRoom>, placements: &RoomPlacements) -> Li
 /// submerged atmosphere from it, with no overlay quad: water and ocean take the zone's underwater
 /// `LightParams` slot, magma and slime fixed global rows (`0x6d2371`).
 #[derive(Resource, Default)]
-pub struct Underwater(pub(crate) benilla_formats::Submersion);
+pub struct Underwater(pub(crate) formats::Submersion);
 
 /// Where a surface came from and, for WMO liquid, whose room it is: the scope key for
 /// [`liquid_at`]. The reference's terrain query `0x69b6d0` tries the map-object leg `0x69b520`
@@ -99,7 +99,7 @@ impl WmoPool {
     pub(crate) fn new(
         owner: Option<WmoRoom>,
         transform: &Transform,
-        bounds: Option<&benilla_formats::WmoGroupInfo>,
+        bounds: Option<&formats::WmoGroupInfo>,
     ) -> Self {
         let Some(g) = bounds else {
             return Self {
@@ -712,8 +712,8 @@ pub fn water_surface_at<'a>(
 const SUBMERSION_EPS: f32 = 0.01;
 
 /// The submerged atmosphere a liquid kind selects.
-fn submersion_of(kind: LiquidKind) -> benilla_formats::Submersion {
-    use benilla_formats::Submersion;
+fn submersion_of(kind: LiquidKind) -> formats::Submersion {
+    use formats::Submersion;
     match kind {
         LiquidKind::Still | LiquidKind::Rapids => Submersion::Water,
         // Ocean alone runs the depth ramp; only ADT MCLQ authors it (`(b & 0x0f) & 3 == 1`).
@@ -729,7 +729,7 @@ pub(super) fn submersion_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
     claim: LiquidClaim,
-) -> benilla_formats::Submersion {
+) -> formats::Submersion {
     submersion_claim_at(liquids, wow, claim).map_or_else(Default::default, |(s, _)| s)
 }
 
@@ -741,7 +741,7 @@ pub(super) fn submersion_claim_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
     claim: LiquidClaim,
-) -> Option<(benilla_formats::Submersion, f32)> {
+) -> Option<(formats::Submersion, f32)> {
     liquids
         .filter(|w| w.answers(claim, wow[2]))
         .filter_map(|w| {
@@ -767,7 +767,7 @@ pub struct EyeLiquid<'w> {
 
 impl EyeLiquid<'_> {
     /// What the eye is in; `Dry` before the probe first runs.
-    pub fn submersion(&self) -> benilla_formats::Submersion {
+    pub fn submersion(&self) -> formats::Submersion {
         self.verdict.as_ref().map_or_else(Default::default, |v| v.0)
     }
 
@@ -1347,7 +1347,7 @@ mod tests {
     /// The floor is the lowest of the eight placed corners, under a lift and under a roll.
     #[test]
     fn the_floor_follows_the_placement_transform() {
-        let bounds = benilla_formats::WmoGroupInfo {
+        let bounds = formats::WmoGroupInfo {
             interior: true,
             show_skybox: false,
             bbox_min: [-10.0, -10.0, 0.0],

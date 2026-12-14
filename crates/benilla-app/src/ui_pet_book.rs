@@ -17,9 +17,9 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 
-use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::PetActionEntry;
 use benilla_ui::script::{PetBookState, SpellSlotView, UiScript};
+use formats::SpellDisplay;
 
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::target::Selection;

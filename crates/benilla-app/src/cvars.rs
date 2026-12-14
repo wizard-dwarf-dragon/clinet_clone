@@ -4023,7 +4023,7 @@ mod tests {
         assert_eq!(d["WorldDetail"], 1.0);
         assert_eq!(
             d["frillDensity"],
-            (d["WorldDetail"] + 1.0) * benilla_formats::FRILL_DENSITY as f32
+            (d["WorldDetail"] + 1.0) * formats::FRILL_DENSITY as f32
         );
         // `FoV`'s whole point is that upstream's own documented default is a no-op here: π/2 over
         // π/2 is 1.0, and the lens does not move for a player who never touched it.
@@ -5453,7 +5453,7 @@ mod tests {
         for (n, frill) in benilla_ui::script::WORLD_DETAIL_STOPS.iter().enumerate() {
             assert_eq!(
                 *frill,
-                benilla_formats::FRILL_DENSITY * (n as u32 + 1),
+                formats::FRILL_DENSITY * (n as u32 + 1),
                 "stop {n}: the reference's own 0x804518 entry must be this knob's unit times the stop"
             );
             apply(&mut app, "WorldDetail", &n.to_string());

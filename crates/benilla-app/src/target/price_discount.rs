@@ -56,11 +56,11 @@ pub(crate) fn vendor_price_discount(
 /// (`UNIT_FIELD_BYTES_0` = [`HUMAN_WARRIOR`]) at `total` standing with it.
 #[cfg(test)]
 pub(crate) fn stormwind_fixture(
-    chain: &mut benilla_formats::Chain,
+    chain: &mut formats::Chain,
     total: i32,
 ) -> (Factions, u32, Reputations) {
     const STORMWIND: u32 = 72;
-    let catalog = benilla_formats::load_faction_catalog(chain).expect("Faction.dbc");
+    let catalog = formats::load_faction_catalog(chain).expect("Faction.dbc");
     let template = (1u32..4096)
         .find(|&id| catalog.template(id).is_some_and(|t| t.faction == STORMWIND))
         .expect("a Stormwind template");
@@ -185,8 +185,8 @@ mod tests {
     /// 4 at both (not at war), so the other direction never discounts.
     #[test]
     fn the_reputation_term_is_the_vendors_reaction_to_the_player() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         for (total, want) in [(8999, ZERO), (9000, D10), (42000, D10)] {
             let (factions, template, reps) = stormwind_fixture(&mut chain, total);
             let vendor = ObjectStore(ObjectFields::from_pairs(&[(

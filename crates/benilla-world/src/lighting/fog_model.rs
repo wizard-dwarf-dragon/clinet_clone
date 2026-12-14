@@ -22,7 +22,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_formats::{FogBand, FogBandCatalog};
+use formats::{FogBand, FogBandCatalog};
 
 use super::{LightSampler, MonkeyFrame, WowLighting};
 use crate::terrain_stream::SPAWN_XY;
@@ -177,7 +177,7 @@ pub(super) fn update_fog_model(
     let mut next = *frame;
     fill_frame(&mut next, &lighting, &band);
     // MONKEY (leftovers): a `0x10` skybox fades the sun-fog lobe out by its weight.
-    let no_sun = sky.map_or(0.0, |s| s.flag_weight(benilla_formats::SKYBOX_NO_SUN_FOG));
+    let no_sun = sky.map_or(0.0, |s| s.flag_weight(formats::SKYBOX_NO_SUN_FOG));
     next.sun_fog_strength *= 1.0 - no_sun.clamp(0.0, 1.0);
     if *frame != next {
         *frame = next;

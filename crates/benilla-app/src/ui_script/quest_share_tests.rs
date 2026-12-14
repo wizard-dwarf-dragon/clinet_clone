@@ -34,7 +34,7 @@ fn confirm(s: &mut UiScript, who: &str, quest: &str) {
 /// `QUEST_ACCEPT` takes the player's name, then the quest title (`GlobalStrings.lua:3227`).
 #[test]
 fn the_confirm_names_the_player_first_and_the_quest_second() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     confirm(&mut s, "Thrall", "Escort Duty");
     assert!(
@@ -51,7 +51,7 @@ fn the_confirm_names_the_player_first_and_the_quest_second() {
 
 #[test]
 fn yes_answers_once() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     confirm(&mut s, "Thrall", "Escort Duty");
     s.run("StaticPopup_OnClick(StaticPopup1, 1)").unwrap();
@@ -67,7 +67,7 @@ fn yes_answers_once() {
 /// next thing that touches it.
 #[test]
 fn no_and_escape_send_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     confirm(&mut s, "Thrall", "Escort Duty");
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
@@ -84,7 +84,7 @@ fn no_and_escape_send_nothing() {
 /// player: a newer question replaces the older.
 #[test]
 fn a_second_confirm_replaces_the_first() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     confirm(&mut s, "Thrall", "Escort Duty");
     confirm(&mut s, "Jaina", "Deeper Still");

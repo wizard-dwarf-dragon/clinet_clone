@@ -28,7 +28,7 @@
 //! * **The hard problem is not where probes go, it is which probe a fragment reads.** A metric
 //!   selector hands a fragment the cube of a pond behind a bank, and the failure is invisible in a
 //!   screenshot because a cube of somewhere else is still a plausible picture. So a fragment reads
-//!   only the probes of the fixed spots its own cell names (`benilla_formats::PlanarMap`).
+//!   only the probes of the fixed spots its own cell names (`formats::PlanarMap`).
 //!
 //! ## What is Bevy's and what is ours
 //!
@@ -65,8 +65,8 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice};
 use bevy::render::texture::GpuImage;
 
-use benilla_formats::CellWater;
 use benilla_world::liquid::{ProbeCull, ProbeFace, ProbeMark, ProbeMarks};
+use formats::CellWater;
 
 /// How far ABOVE the water the cube is captured from, in yards.
 ///
@@ -922,7 +922,7 @@ fn setup_probe(mut commands: Commands, mut images: ResMut<Assets<Image>>, probe:
     }
 }
 
-/// Aim the probes at the map's fixed spots nearest the player (`benilla_formats::PlanarMap`), each
+/// Aim the probes at the map's fixed spots nearest the player (`formats::PlanarMap`), each
 /// serving its own region, and put them to sleep while none is near.
 fn place_probes(
     maps: Query<&super::WaterMapRef>,
@@ -1902,7 +1902,7 @@ mod tests {
     /// other water however near, and none on dry ground.
     #[test]
     fn the_overlay_lights_the_probes_the_water_underfoot_reads() {
-        use benilla_formats::NO_SPOT;
+        use formats::NO_SPOT;
         // Spot 2's probe is the nearest and holds no share of this cell.
         let slots = [
             holding(0, Vec3::new(300.0, 0.0, 0.0)),

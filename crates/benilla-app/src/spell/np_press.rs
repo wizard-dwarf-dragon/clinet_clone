@@ -37,8 +37,8 @@
 
 use std::time::{Duration, Instant};
 
-use benilla_formats::SpellDisplay;
 use bevy::prelude::*;
+use formats::SpellDisplay;
 
 use crate::net::ObjectStore;
 
@@ -1159,9 +1159,9 @@ mod tests {
     /// exactly the class of mistake a data-gated assertion is for.
     #[test]
     fn the_mount_aura_is_what_this_realms_mount_spells_actually_carry() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
 
         // Three mounts from three sources: a vendor horse (Brown Horse 458), a paladin's summon
         // (Summon Warhorse 13819) and a warlock's (Summon Felsteed 5784). Any one of them alone

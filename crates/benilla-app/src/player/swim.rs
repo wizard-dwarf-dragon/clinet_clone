@@ -382,7 +382,7 @@ mod tests {
     use super::*;
 
     /// `CreatureModelData.collisionHeight × displayScale` for three shipped bodies, as
-    /// `benilla_formats`' `collision_height_is_the_m2_collision_box` pins them.
+    /// `formats`' `collision_height_is_the_m2_collision_box` pins them.
     const HUMAN_MALE: f32 = 2.031;
     const GNOME_FEMALE: f32 = 1.150; // 1.000 column × 1.15 display scale
     const NIGHT_ELF_MALE: f32 = 2.438;

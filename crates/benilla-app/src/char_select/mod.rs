@@ -1088,8 +1088,8 @@ mod tests {
     /// `CHAR_LOGIN_DISABLED`: the reference's table skips `CHAR_LOGIN_FAILED` (0x41).
     #[test]
     fn every_refusal_byte_resolves_in_the_real_glue_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let strings = crate::glue_strings::table_from_chain(&mut chain);
 
         assert_eq!(char_login_refusal_text(&strings, 1), "World server is down");
@@ -1156,8 +1156,8 @@ mod tests {
     /// The delete refusals resolve to the sentences 1.12 ships, each off a real key.
     #[test]
     fn every_delete_result_resolves_in_the_real_glue_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let strings = crate::glue_strings::table_from_chain(&mut chain);
 
         assert_eq!(char_delete_refusal_text(&strings, 0x39), None);

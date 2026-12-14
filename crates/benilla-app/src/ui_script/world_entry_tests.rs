@@ -382,7 +382,7 @@ fn logging_out_leaves_no_in_game_frames_behind() {
 /// and login edges, run without leaving the world.
 #[test]
 fn reload_ui_is_a_fresh_login_in_place() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -438,7 +438,7 @@ fn reload_ui_is_a_fresh_login_in_place() {
 /// test's VM may advance it between two of these lines, but "unchanged" cannot be faked.
 #[test]
 fn a_reload_ends_the_session_without_building_a_vm_to_throw_away() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -596,7 +596,7 @@ fn reload_outside_the_world_is_dropped() {
 /// A file-scope raise drops only its addon, and the error reaches the stock `ScriptErrors` dialog.
 #[test]
 fn an_addon_error_while_entering_world_reports_on_screen_and_the_sibling_loads() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -643,7 +643,7 @@ fn an_addon_error_while_entering_world_reports_on_screen_and_the_sibling_loads()
 /// The load's instruction budget fails the looping addon; the test finishing is the claim.
 #[test]
 fn a_looping_addon_cannot_freeze_world_entry() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -888,7 +888,7 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
 /// in the log, readable from Lua by the error window, and announced in chat.
 #[test]
 fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1228,7 +1228,7 @@ fn a_placed_window_comes_back_after_a_reload() {
 /// a new gap fails here, and closing one deletes its line.
 #[test]
 fn a_clean_world_entry_raises_only_the_warnings_we_have_named() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1422,12 +1422,11 @@ JoinProbe.lua
     let (tmp, _c, _h) = hermetic_addon("joinprobe", "JoinProbe", TOC, LUA);
     let mut world = booted_world();
     world.insert_resource(crate::ui_chat::ChannelState {
-        channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
+        channels: formats::ChatChannelsCatalog::from_rows(vec![
             // Row 1 as `ChatChannels.dbc` has it: auto-joined, its `%s` the zone's name.
-            benilla_formats::ChatChannelRow {
+            formats::ChatChannelRow {
                 id: 1,
-                flags: benilla_formats::chat_channel_flags::INITIAL
-                    | benilla_formats::chat_channel_flags::ZONE_DEP,
+                flags: formats::chat_channel_flags::INITIAL | formats::chat_channel_flags::ZONE_DEP,
                 pattern: "General - %s".into(),
                 shortcut: "General".into(),
             },
@@ -1584,7 +1583,7 @@ fn taken_kit_names(world: &mut World) -> Vec<String> {
 /// `TargetFrame_OnHide` plays at load.
 #[test]
 fn a_login_and_a_reload_load_without_the_lost_target_sound() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

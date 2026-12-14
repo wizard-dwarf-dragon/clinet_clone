@@ -108,7 +108,7 @@ mod tests {
     use super::super::{FaderState, GxFadeSeed, StaticGx};
     use super::*;
     use crate::interact::PickSource;
-    use benilla_formats::ModelBlend;
+    use formats::ModelBlend;
 
     /// Cast straight down through `tri([0,0,0])`, which bakes into the Bevy XZ plane at y = 0 over
     /// x, z in [-1, 0].

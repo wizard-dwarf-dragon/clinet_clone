@@ -7,7 +7,7 @@ use bevy::reflect::TypePath;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use serde::{Deserialize, Serialize};
 
-use benilla_formats::{blp_bytes_to_native_chain, blp_to_rgba};
+use formats::{blp_bytes_to_native_chain, blp_to_rgba};
 
 use crate::gpu_blp::{for_upload, UploadChain};
 

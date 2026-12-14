@@ -40,8 +40,8 @@ impl NoInstall {
     }
 }
 
-/// The install the boot goes on with, or the fatal error: `found` is [`benilla_formats::wow_data`]
-/// and `looked_in` its [`benilla_formats::candidates`], named in order in the message.
+/// The install the boot goes on with, or the fatal error: `found` is [`formats::wow_data`]
+/// and `looked_in` its [`formats::candidates`], named in order in the message.
 pub(crate) fn require(found: Option<PathBuf>, looked_in: &[PathBuf]) -> Result<PathBuf, NoInstall> {
     found.ok_or_else(|| NoInstall {
         title: "benilla: no WoW install found",
@@ -89,9 +89,9 @@ pub(crate) fn fail(err: &NoInstall, unattended: bool) -> AppExit {
 /// `~/` there is the home folder).
 pub(crate) fn resolve() -> Result<PathBuf, NoInstall> {
     if let Some(path) = crate::cvars::boot_cvar(crate::cvars::DATA_PATH_KEY) {
-        benilla_formats::set_configured_data(expand_home(path.trim()));
+        formats::set_configured_data(expand_home(path.trim()));
     }
-    require(benilla_formats::wow_data(), &benilla_formats::candidates())
+    require(formats::wow_data(), &formats::candidates())
 }
 
 /// No install was found and a person is at the screen: ask for the folder, remember it as
@@ -119,7 +119,7 @@ pub(crate) fn pick_and_remember() -> Option<PathBuf> {
             data.display()
         ),
     }
-    benilla_formats::set_configured_data(data.clone());
+    formats::set_configured_data(data.clone());
     Some(data)
 }
 

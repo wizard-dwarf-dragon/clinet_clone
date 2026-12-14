@@ -382,7 +382,7 @@ fn feed_item_text(
 
 /// `PageTextMaterial.dbc`; absent without client data, leaving every reader on Parchment.
 #[derive(Resource)]
-pub(crate) struct PageMaterials(pub(crate) benilla_formats::PageTextMaterialCatalog);
+pub(crate) struct PageMaterials(pub(crate) formats::PageTextMaterialCatalog);
 
 /// Drain the reader's intents: `CloseItemText()` clears the session and fires `ITEM_TEXT_CLOSED`;
 /// a page turn re-runs the feed from `ITEM_TEXT_READY`, as the reference does not re-fire BEGIN.
@@ -510,7 +510,7 @@ mod quest_material_tests {
         let mut gos = GameObjectTemplates::default();
         let (tx, rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let catalog = PageMaterials(benilla_formats::PageTextMaterialCatalog::from_rows(&[
+        let catalog = PageMaterials(formats::PageTextMaterialCatalog::from_rows(&[
             (1, "Parchment"),
             (2, "Stone"),
             (3, "Marble"),

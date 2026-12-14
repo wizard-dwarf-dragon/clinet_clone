@@ -6,10 +6,10 @@
 //! never commit the output.
 //! `cargo run --release -p benilla-water --example body_optics [-- <map> <x> <y> <z> <minute>]`
 
-use benilla_formats::{LightCatalog, LiquidKind, Submersion};
 use benilla_water::body::{body_light, deep_stop, kind_optics, luma, BodyLook};
 use benilla_world::lighting::{celestial_sun_direction, sun_direction, WowLighting};
 use benilla_world::sky::dome_uniforms;
+use formats::{LightCatalog, LiquidKind, Submersion};
 
 /// The golden water scenes' eyes and minutes (`benilla-app`'s `capture/scenarios.rs`), one per
 /// distinct spot: name, map, WoW x, y, z, minute.
@@ -81,8 +81,8 @@ fn bytes(c: [f32; 3]) -> [i32; 3] {
 }
 
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data_or_skip!(Ok(()));
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let data = formats::wow_data_or_skip!(Ok(()));
+    let mut chain = formats::open_chain(&data)?;
     let catalog = LightCatalog::load(&mut chain)?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let one;

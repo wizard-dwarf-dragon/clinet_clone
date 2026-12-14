@@ -25,7 +25,7 @@ pub(crate) struct ClickedItem {
     pub(crate) subclass: u32,
     pub(crate) inventory_type: u32,
     /// `0x5da2c0`: `ITEM_FIELD_FLAGS & 1` (soulbound), or any of the seven enchantment slots names
-    /// a row that [`benilla_formats::EnchantCatalog::binds_the_item`].
+    /// a row that [`formats::EnchantCatalog::binds_the_item`].
     pub(crate) already_bound: bool,
     /// `ITEM_FIELD_ENCHANTMENT` PERM (0) and TEMP (1); `None` for empty, a negative id, or an id
     /// with no `SpellItemEnchantment` row.
@@ -68,16 +68,16 @@ pub(crate) enum ItemBind {
 ///    enchant name a row. It ignores the confirmed flag, so the bind popup's Yes can raise it next.
 ///
 /// A spell with no enchant effect (Disenchant, the `0x4000` lockbox openers) binds outright.
-/// The reference walks all three effect slots; [`benilla_formats::SpellDisplay`] carries only
+/// The reference walks all three effect slots; [`formats::SpellDisplay`] carries only
 /// slot 0, and a formats test fails if any item-target row puts its enchant in slot 1 or 2.
 pub(crate) fn item_bind_verdict(
-    def: &benilla_formats::SpellDisplay,
+    def: &formats::SpellDisplay,
     item: &ClickedItem,
     new: Option<NewEnchant>,
     confirmed: bool,
 ) -> ItemBind {
-    let perm = def.effects[0] == benilla_formats::SPELL_EFFECT_ENCHANT_ITEM;
-    if !perm && def.effects[0] != benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY {
+    let perm = def.effects[0] == formats::SPELL_EFFECT_ENCHANT_ITEM;
+    if !perm && def.effects[0] != formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY {
         return ItemBind::Bind;
     }
     if def.equipped_item_subclass_mask != 0 {
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn the_item_bind_gate_mirrors_0x495d60() {
-        use benilla_formats::SpellDisplay;
+        use formats::SpellDisplay;
         fn item_target_refusal(
             def: &SpellDisplay,
             class: u32,
@@ -283,7 +283,7 @@ mod tests {
         const SUB_SHIELD: u32 = 6;
         const INVTYPE_WRIST: u32 = 9;
         const INVTYPE_CHEST: u32 = 5;
-        const ENCHANT: u32 = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM;
+        const ENCHANT: u32 = formats::SPELL_EFFECT_ENCHANT_ITEM;
 
         // Enchant Bracer - Minor Health (7418): armor, any subclass, WRIST only.
         let bracer = SpellDisplay {
@@ -311,7 +311,7 @@ mod tests {
 
         // Instant Poison (8679): weapon class, a subclass mask, NO inventory-type requirement.
         let poison = SpellDisplay {
-            effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+            effects: [formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
             equipped_item_class: CLASS_WEAPON as i32,
             equipped_item_subclass_mask: 0x2a5f3,
             equipped_item_inventory_type_mask: 0,
@@ -359,9 +359,9 @@ mod tests {
     /// raise the replace popup because only the bind confirm reads the confirmed flag.
     #[test]
     fn the_two_confirms_chain_in_the_references_order() {
-        use benilla_formats::SpellDisplay;
-        const ENCHANT: u32 = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM;
-        const TEMP: u32 = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY;
+        use formats::SpellDisplay;
+        const ENCHANT: u32 = formats::SPELL_EFFECT_ENCHANT_ITEM;
+        const TEMP: u32 = formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY;
         const INVTYPE_WEAPON: u32 = 13;
 
         // A permanent weapon enchant whose row binds the item (`Flags & 1`).

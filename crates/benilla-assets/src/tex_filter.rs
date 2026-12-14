@@ -408,8 +408,8 @@ mod tests {
     #[test]
     fn exactly_the_reference_s_apply_global_lanes_are_governed() {
         use crate::gpu_blp::{for_upload, UploadChain};
-        use benilla_formats::{BlpMipChain, BlpTexels};
         use bevy::render::render_resource::TextureFormat;
+        use formats::{BlpMipChain, BlpTexels};
 
         let chain = |w: u32, h: u32| BlpMipChain {
             width: w,

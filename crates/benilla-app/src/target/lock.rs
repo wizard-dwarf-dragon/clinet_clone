@@ -5,20 +5,20 @@
 //! click agree by construction.
 //!
 //! The Action gate judges each `Lock.dbc` slot on the object's state and its `GO_FLAG_LOCKED` bit
-//! ([`benilla_formats::LockSlot::available`]). It alone keeps a keyed door such as Scholomance's
+//! ([`formats::LockSlot::available`]). It alone keeps a keyed door such as Scholomance's
 //! shut: its spare Quick Open slot (Action 0), which 6247 "Opening" satisfies for every character,
 //! applies only while the door is not flagged locked.
 //!
 //! A slot is satisfied when the matched spell's `OPEN_LOCK` value
-//! ([`benilla_formats::SpellDisplay::open_lock_skill`]) reaches the requirement (`0x5f850f`),
+//! ([`formats::SpellDisplay::open_lock_skill`]) reaches the requirement (`0x5f850f`),
 //! `Skill[i]` or `GAMEOBJECT_LEVEL × 5` when that is zero (`0x5f84be`). The value's level term is
 //! the player's skill in the spell's own line (`0x6e384d → 0x6e3130 → [vtbl+0xa8] = 0x5ea690`,
 //! [`spell_skill_value`]), not the character level.
 
 use std::collections::BTreeSet;
 
-use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL};
 use bevy::prelude::*;
+use formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL};
 
 use crate::net::ObjectStore;
 
@@ -84,7 +84,7 @@ pub(crate) fn go_facts(go: Option<(&ObjectStore, u32)>) -> GoFacts {
             level: store.0.gameobject_level(),
         },
         None => GoFacts {
-            state: benilla_formats::GO_STATE_ACTIVE,
+            state: formats::GO_STATE_ACTIVE,
             flag_locked: false,
             level: 0,
         },
@@ -116,7 +116,7 @@ pub(crate) fn resolve_lock(
     slots: &[LockSlot],
     known: &BTreeSet<u32>,
     spells: Option<&crate::ui_action::Spells>,
-    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    skill_lines: Option<&formats::SkillLineCatalog>,
     me: Option<&ObjectStore>,
     objects: &crate::net::Objects,
     go: GoFacts,
@@ -171,7 +171,7 @@ pub(crate) fn resolve_lock(
 /// `PLAYER_SKILL_INFO` slot. Every missing input reads 0, like the reference's null paths.
 fn spell_skill_value(
     me: Option<&ObjectStore>,
-    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    skill_lines: Option<&formats::SkillLineCatalog>,
     spell_id: u32,
 ) -> u32 {
     let Some(line) = skill_lines.and_then(|c| c.spell_to_line(spell_id)) else {
@@ -210,7 +210,7 @@ fn line_skill_value(
 /// against a KEY slot; the catalog lacks its per-effect id.
 pub(crate) fn spell_opens_lock(
     slots: &[LockSlot],
-    spell: &benilla_formats::SpellDisplay,
+    spell: &formats::SpellDisplay,
     go: GoFacts,
 ) -> bool {
     let Some(lock_type) = spell.open_lock_type() else {
@@ -234,7 +234,7 @@ pub(crate) fn skill_margin(
     slot: &LockSlot,
     opener: u32,
     spells: Option<&crate::ui_action::Spells>,
-    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    skill_lines: Option<&formats::SkillLineCatalog>,
     me: Option<&ObjectStore>,
     go_level: u32,
 ) -> Option<(u32, u32)> {
@@ -273,7 +273,7 @@ fn holds_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::{GO_STATE_ACTIVE, GO_STATE_READY, LOCK_KEY_NONE};
+    use formats::{GO_STATE_ACTIVE, GO_STATE_READY, LOCK_KEY_NONE};
 
     fn skill_slot(index: u32, skill: u32, action: u32) -> LockSlot {
         LockSlot {
@@ -287,10 +287,10 @@ mod tests {
     /// `0x5f8260` against `0x5f83d0`: the cursor's question differs from the resolver's.
     #[test]
     fn the_cursor_lock_predicate_ignores_skill_and_refuses_the_lockless() {
-        use benilla_formats::SpellDisplay;
+        use formats::SpellDisplay;
         // Pick Lock: LockType 1, Lockpicking.
         let pick_lock = SpellDisplay {
-            open_lock: Some(benilla_formats::OpenLock {
+            open_lock: Some(formats::OpenLock {
                 effect: 0,
                 lock_type: 1,
             }),
@@ -372,8 +372,8 @@ mod tests {
     /// `0x5ea520` sum counts both bonus halves.
     #[test]
     fn the_lock_value_tracks_the_players_skill_not_their_level() {
-        use benilla_formats::{OpenLock, SkillLineCatalog, SpellCatalog, SpellDisplay};
         use benilla_protocol::messages::{ObjectFields, FIELD_PLAYER_SKILL_INFO_1_1};
+        use formats::{OpenLock, SkillLineCatalog, SpellCatalog, SpellDisplay};
 
         // Mining 2575, real shape: `−1 + 1 + 5.0·Δ`, baseLevel 0, LockType 3.
         let mining = SpellDisplay {
@@ -481,12 +481,12 @@ mod tests {
         assert!(!out.blocks_usable(false));
     }
 
-    /// Shipped `Lock.dbc` and `Spell.dbc` values, which `benilla-formats`'
+    /// Shipped `Lock.dbc` and `Spell.dbc` values, which `formats`'
     /// `real_lock_catalog_reads_the_action_column` and
     /// `real_spell_catalog_computes_the_lock_skill_an_opener_provides` pin against the files.
     #[test]
     fn a_keyed_door_refuses_the_universally_known_opening_spell() {
-        use benilla_formats::{OpenLock, SpellCatalog, SpellDisplay};
+        use formats::{OpenLock, SpellCatalog, SpellDisplay};
 
         // Scholomance Door, lock 1159: key 13704, Pick Lock 280, Quick Open, Quick Close, Blasting
         // 300; the template ships `GO_FLAG_LOCKED`.
@@ -665,7 +665,7 @@ mod tests {
     /// Text" to every race and class.
     #[test]
     fn two_sufficient_openers_pick_the_lower_spell_id() {
-        use benilla_formats::{OpenLock, SpellCatalog, SpellDisplay};
+        use formats::{OpenLock, SpellCatalog, SpellDisplay};
 
         let mut mushroom = [LockSlot::default(); 8];
         mushroom[0] = skill_slot(13, 0, 0);

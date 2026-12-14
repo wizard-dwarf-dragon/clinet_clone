@@ -15,8 +15,8 @@
 //! retry. Probe by moving into the volume instead.
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::AreaTriggerCatalog;
 use bevy::prelude::*;
+use formats::AreaTriggerCatalog;
 
 use crate::net::{ClientCommand, NetCommands};
 use crate::player::Player;
@@ -75,7 +75,7 @@ impl Plugin for AreaTriggerPlugin {
 fn load_area_triggers(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let mut chain = assets.chain.lock_recover();
-    match benilla_formats::load_area_trigger_catalog(&mut chain) {
+    match formats::load_area_trigger_catalog(&mut chain) {
         Ok(cat) => {
             info!("area_trigger: {} triggers", cat.len());
             commands.insert_resource(AreaTriggers(cat));
@@ -116,9 +116,9 @@ mod tests {
     use super::*;
 
     fn real_catalog() -> Option<AreaTriggerCatalog> {
-        let data = benilla_formats::wow_data_or_skip!(None);
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        Some(benilla_formats::load_area_trigger_catalog(&mut chain).expect("AreaTrigger.dbc"))
+        let data = formats::wow_data_or_skip!(None);
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        Some(formats::load_area_trigger_catalog(&mut chain).expect("AreaTrigger.dbc"))
     }
 
     /// The state machine over the real table: the Darnassus portal pair and the Southshore inn's

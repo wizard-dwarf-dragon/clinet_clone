@@ -46,7 +46,7 @@ impl TestCtx {
         &'a mut self,
         objects: &'a Objects<'w, 's>,
         form: u8,
-        sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+        sub_classes: Option<&'a formats::ItemSubClassCatalog>,
     ) -> ViewCtx<'a, 'w, 's> {
         self.ctx_for(objects, form, sub_classes, None)
     }
@@ -66,7 +66,7 @@ impl TestCtx {
         &'a mut self,
         objects: &'a Objects<'w, 's>,
         form: u8,
-        sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+        sub_classes: Option<&'a formats::ItemSubClassCatalog>,
         store: Option<&'a ObjectStore>,
     ) -> ViewCtx<'a, 'w, 's> {
         ViewCtx {
@@ -100,15 +100,15 @@ fn empty_player() -> ObjectStore {
 /// Fireball rank 1 (133) end to end: description 138, cast index 18 (1500 ms), duration 30.
 #[test]
 fn fireball_view_on_real_data() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let spells = Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
     };
     let mut t = TestCtx::new();
     let mut objs = no_objects();
@@ -179,15 +179,15 @@ fn fireball_view_on_real_data() {
 
 #[test]
 fn cost_and_cast_cells_on_real_data() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let spells = Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
     };
     let mut t = TestCtx::new();
     let mut objs = no_objects();
@@ -290,15 +290,15 @@ fn cost_and_cast_cells_on_real_data() {
 /// authored row its own, and the on-next-swing and self rows nothing.
 #[test]
 fn range_cell_on_real_data() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let spells = Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
     };
     let mut t = TestCtx::new();
     let mut objs = no_objects();
@@ -368,17 +368,17 @@ fn range_cell_on_real_data() {
 /// The required-item, chance-to-X and reagents lines on the real data.
 #[test]
 fn the_required_item_chance_and_reagent_lines_on_real_data() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let spells = Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
     };
-    let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
+    let subs = formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
     let mut t = TestCtx::new();
     let mut objs = no_objects();
     let objects = objs.get();
@@ -645,15 +645,15 @@ fn a_late_creature_answer_still_rebuilds_the_plate() {
 /// read, which is what reading the row directly got wrong.
 #[test]
 fn a_talent_shortened_cast_line_shows_its_talented_length() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let spells = Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
     };
     const SLAM: u32 = 1464;
     /// Slam's `SpellFamilyFlags` bit, and the warrior family it is gated by.

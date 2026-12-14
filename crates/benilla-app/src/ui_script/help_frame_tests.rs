@@ -79,7 +79,7 @@ fn open_ticket_args(
 /// With a ticket the form is an editor (Save Changes, Exit); a bare `arg1 = 0` makes it a form.
 #[test]
 fn an_open_ticket_turns_the_form_into_an_editor_and_a_zero_turns_it_back() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowUIPanel(HelpFrame) HelpFrame_ShowFrame(\"OpenTicket\")")
         .unwrap();
@@ -123,7 +123,7 @@ fn an_open_ticket_turns_the_form_into_an_editor_and_a_zero_turns_it_back() {
 
 #[test]
 fn the_ticket_toast_follows_the_ticket() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event(
         "UPDATE_TICKET",
@@ -145,7 +145,7 @@ fn the_ticket_toast_follows_the_ticket() {
 /// `TicketStatus_OnUpdate` re-asks every `GMTICKET_CHECK_INTERVAL`, 600 s (`HelpFrame.lua:162`).
 #[test]
 fn the_toast_repolls_the_server_only_after_the_full_interval() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event(
         "UPDATE_TICKET",
@@ -171,7 +171,7 @@ fn the_toast_repolls_the_server_only_after_the_full_interval() {
 /// `HelpFrame_OnShow` asks the server for the queue status (`HelpFrame.lua:180`).
 #[test]
 fn toggling_the_window_opens_it_and_asks_for_the_queue_status() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleHelpFrame()").unwrap();
     assert!(s.eval::<bool>("return HelpFrame:IsVisible()").unwrap());
@@ -194,7 +194,7 @@ fn toggling_the_window_opens_it_and_asks_for_the_queue_status() {
 /// (`0x77d4d0` @`0x77d8ad`), so `ScrollingEdit_OnTextChanged`'s recompute ranges over all of it.
 #[test]
 fn the_ticket_text_grows_with_its_lines_and_its_scroll_frame_ranges_over_them() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     // Wide glyphs and the stand-in's 12-unit line: the box's 500-letter cap must still wrap
     // past the frame.

@@ -162,7 +162,7 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
 /// Shared with the addon survey (`addon_harness`), which builds its VMs outside this lifecycle and
 /// loads its own catalog — that harness is how the `C_Spell` coverage is measured, so the two must
 /// install the same probe.
-pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_formats::SpellCatalog) {
+pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &formats::SpellCatalog) {
     let displays = catalog.displays_shared();
     script.set_spell_probe(Box::new(move |spell_id| {
         displays
@@ -479,11 +479,11 @@ fn install_spell_catalog_probe(world: &World, script: &mut UiScript) {
 /// The side tables a spell row only indexes, copied for the probes
 /// [`install_spell_detail_probes`] installs. Static DBC data, so a copy at VM build is right.
 pub(crate) struct SpellDetailTables {
-    pub(crate) cast_times: benilla_formats::SpellCastTimeCatalog,
-    pub(crate) radii: benilla_formats::SpellRadiusCatalog,
-    pub(crate) durations: benilla_formats::SpellDurationCatalog,
+    pub(crate) cast_times: formats::SpellCastTimeCatalog,
+    pub(crate) radii: formats::SpellRadiusCatalog,
+    pub(crate) durations: formats::SpellDurationCatalog,
     /// `None` when `SkillLine.dbc` did not load: the skill-line answers go quiet, nothing else.
-    pub(crate) skill_lines: Option<benilla_formats::SkillLineCatalog>,
+    pub(crate) skill_lines: Option<formats::SkillLineCatalog>,
 }
 
 /// The joins ClassicAPI's spell getters read through a second table: the cast time and radius
@@ -492,7 +492,7 @@ pub(crate) struct SpellDetailTables {
 /// [`install_spell_extras_probes`] gives.
 pub(crate) fn install_spell_detail_probes(
     script: &mut UiScript,
-    catalog: &benilla_formats::SpellCatalog,
+    catalog: &formats::SpellCatalog,
     tables: SpellDetailTables,
 ) {
     let SpellDetailTables {
@@ -533,14 +533,14 @@ pub(crate) fn install_spell_detail_probes(
     script.set_spell_description_probe(Box::new(move |spell_id, text| {
         let d = displays.get(&spell_id)?;
         let description = d.description.as_deref()?;
-        let ctx = benilla_formats::TokenContext {
+        let ctx = formats::TokenContext {
             durations: &durations,
             radii: &radii,
             lookup: &|id| displays.get(&id),
             home_area: None,
             text,
         };
-        Some(benilla_formats::substitute(description, d, &ctx))
+        Some(formats::substitute(description, d, &ctx))
     }));
 }
 
@@ -551,9 +551,9 @@ pub(crate) fn install_spell_detail_probes(
 /// a harness artefact (`install_spell_probe` carries the same note).
 pub(crate) fn install_spell_extras_probes(
     script: &mut UiScript,
-    catalog: &benilla_formats::SpellCatalog,
-    durations: benilla_formats::SpellDurationCatalog,
-    names: Option<benilla_formats::SpellMechanicCatalog>,
+    catalog: &formats::SpellCatalog,
+    durations: formats::SpellDurationCatalog,
+    names: Option<formats::SpellMechanicCatalog>,
 ) {
     {
         let displays = catalog.displays_shared();
@@ -1714,8 +1714,8 @@ mod custom_file_access_tests {
 #[cfg(test)]
 mod spell_modifier_probe_tests {
     use super::*;
-    use benilla_formats::{SpellCatalog, SpellDisplay};
     use bevy::ecs::system::RunSystemOnce;
+    use formats::{SpellCatalog, SpellDisplay};
     use std::collections::HashMap;
 
     /// Improved Fireball-shaped: a mage spell (family 3) with family bit 0 set.

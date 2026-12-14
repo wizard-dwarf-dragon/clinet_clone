@@ -36,7 +36,7 @@
 //! that file's business, not this one's. The reason recorded here before, that the loose/mpq axis
 //! could not be answered because `Model::macro_icons` carries no provenance, was answered rather
 //! than worked around: benilla reads only the archive chain and has no loose-file scan at all, so
-//! `loose` is empty by construction, and `benilla_formats::load_macro_icon_catalog` classifies the
+//! `loose` is empty by construction, and `formats::load_macro_icon_catalog` classifies the
 //! spell and item buckets out of the same single walk the chooser list already pays for.
 
 use mlua::{Lua, MultiValue, Table, Value};

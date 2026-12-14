@@ -8,7 +8,7 @@ use super::query::{
 };
 use crate::wmo_portal::WmoRoom;
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
-use benilla_formats::{parse_wmo_root, wmo_group_liquid_mesh, LiquidMesh, Submersion};
+use formats::{parse_wmo_root, wmo_group_liquid_mesh, LiquidMesh, Submersion};
 
 /// The world-placed, owner-tagged liquid around a position: its tiles' MCLQ and every WMO
 /// placement's MLIQ, each placement under a synthetic instance id for the app's entity.
@@ -58,9 +58,9 @@ impl LiquidScene {
 
 /// The [`LiquidScene`] around a position; `None` without an install.
 fn liquid_scene(map: &str, wow: [f32; 3]) -> Option<LiquidScene> {
-    let data = benilla_formats::wow_data()?;
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let (cx, cy) = benilla_formats::world_to_tile(wow[0], wow[1]);
+    let data = formats::wow_data()?;
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let (cx, cy) = formats::world_to_tile(wow[0], wow[1]);
     let mut scene = LiquidScene {
         surfaces: Vec::new(),
         placements: Vec::new(),
@@ -70,7 +70,7 @@ fn liquid_scene(map: &str, wow: [f32; 3]) -> Option<LiquidScene> {
     for dx in -1i32..=1 {
         for dy in -1i32..=1 {
             let (tx, ty) = ((cx as i32 + dx) as u32, (cy as i32 + dy) as u32);
-            let Ok(tile) = benilla_formats::load_tile_mesh(&mut chain, map, tx, ty) else {
+            let Ok(tile) = formats::load_tile_mesh(&mut chain, map, tx, ty) else {
                 continue;
             };
             for lq in tile.chunks.iter().flat_map(|c| c.liquids.iter()) {

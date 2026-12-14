@@ -22,7 +22,7 @@ const REQUIRE_REWARN_SECS: f32 = 5.0;
 ///
 /// `WOW_LIVE_SHOT_COUNT=<n>` makes a burst of `<stem>-000.png`, ... spaced `WOW_LIVE_SHOT_EVERY`
 /// seconds (default 0, adjacent frames), so a flicker from a parked camera (`WOW_PROBE_CAM`) can
-/// be measured with `benilla-visual flicker <dir>`.
+/// be measured with `image-compare flicker <dir>`.
 ///
 /// `WOW_SHOT_REQUIRE=<name>` (case-insensitive substring; range `WOW_SHOT_REQUIRE_DIST`, default
 /// 60) holds every shot until a unit so named has its feet in the viewport and in range, and warns

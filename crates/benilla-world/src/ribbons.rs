@@ -8,10 +8,10 @@ use std::collections::VecDeque;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::ModelRibbon;
-use benilla_formats::ParticleBlend;
 use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::camera::Projection;
 use bevy::prelude::*;
+use formats::ParticleBlend;
 
 use crate::particles::buffer::{EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::view::WorldCamera;
@@ -49,7 +49,7 @@ fn gravity_step(gravity: f32, age: f32, dt: f32) -> f32 {
 /// A live ribbon trail riding `owner`, drawn in world space; its translation is the sort anchor.
 #[derive(Component)]
 pub struct RibbonTrail {
-    def: benilla_formats::RibbonEmitterDef,
+    def: formats::RibbonEmitterDef,
     /// The emission origin in the owner's frame (`position − bone_pivot` for a joint owner).
     local_offset: Vec3,
     /// The node source; `None` once the owner is gone and the trail drains. The reference frees a

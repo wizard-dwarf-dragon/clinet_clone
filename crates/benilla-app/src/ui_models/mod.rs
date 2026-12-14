@@ -21,7 +21,6 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{m2_url, quantize, M2Model, WorldAssets};
-use benilla_formats::{SeqLoops, UvAnim};
 use benilla_ui::script::{ModelPaneFrame, UiScript};
 use benilla_ui::widget::{FrameHandle, ModelFileFacts, ModelFog, ModelLight, SequenceFacts};
 use benilla_world::doodad_anim::spawn_anim_host;
@@ -35,6 +34,7 @@ use benilla_world::particles::{
 };
 use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
+use formats::{SeqLoops, UvAnim};
 
 use crate::portrait::{
     booth_view_shape, material_variant, new_target_image_sized, pane_projection, StageRig,
@@ -248,7 +248,7 @@ pub(crate) struct TileRoot;
 /// reads the paused player, which has no node for a sequence that keys no bone, the cooldown's.
 struct AlphaPart {
     entity: Entity,
-    anim: Arc<benilla_formats::AlphaAnim>,
+    anim: Arc<formats::AlphaAnim>,
 }
 
 /// A batch whose texture transform animates, with the table rows it writes off the pane's play
@@ -1872,7 +1872,7 @@ mod tests {
         );
     }
 
-    /// `UI-Cooldown-Indicator.m2` as `benilla-extract m2seq` reads it: two clamped 1000 ms
+    /// `UI-Cooldown-Indicator.m2` as `extract m2seq` reads it: two clamped 1000 ms
     /// sequences, ids 0 (the sweep) and 1 (the flash).
     const COOLDOWN_FILE: &str = r"Interface\Cooldown\UI-Cooldown-Indicator.mdx";
     fn cooldown_facts() -> ModelFileFacts {
@@ -2074,7 +2074,7 @@ mod tests {
         }
     }
 
-    /// `HumanMale`'s camera 1 as `benilla-extract m2cam` reads it, matching the reference to the
+    /// `HumanMale`'s camera 1 as `extract m2cam` reads it, matching the reference to the
     /// digit.
     fn human_male_cam1() -> benilla_assets::PortraitCamera {
         let wow = benilla_assets::coords::wow_to_bevy;

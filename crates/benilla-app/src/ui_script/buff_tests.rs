@@ -106,7 +106,7 @@ fn tex_quad<'a>(quads: &'a [ExtractedQuad], leaf: &str) -> Option<&'a ExtractedQ
 
 #[test]
 fn buffs_and_debuffs_fill_their_own_rows_with_counts_and_the_dispel_tint() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -184,7 +184,7 @@ fn buffs_and_debuffs_fill_their_own_rows_with_counts_and_the_dispel_tint() {
 
 #[test]
 fn a_timed_aura_counts_down_and_a_permanent_one_shows_no_timer() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -229,7 +229,7 @@ fn a_timed_aura_counts_down_and_a_permanent_one_shows_no_timer() {
 
 #[test]
 fn the_warning_flash_pulses_a_low_aura_but_leaves_a_long_one_solid() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -277,7 +277,7 @@ fn the_warning_flash_pulses_a_low_aura_but_leaves_a_long_one_solid() {
 
 #[test]
 fn right_clicking_a_cancelable_buff_queues_its_spell_cancel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -307,7 +307,7 @@ fn right_clicking_a_cancelable_buff_queues_its_spell_cancel() {
 
 #[test]
 fn an_emptied_bar_hides_every_button() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -337,7 +337,7 @@ fn an_emptied_bar_hides_every_button() {
 /// (recast, pushback, the replay at world entry), which fires no aura event, still reaches the bar.
 #[test]
 fn a_refreshed_duration_reaches_the_bar_with_no_aura_event() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     let mark = |expiry: f64| {
         aura(
@@ -394,7 +394,7 @@ fn a_refreshed_duration_reaches_the_bar_with_no_aura_event() {
 /// (`BuffFrame.lua:152-160`); the warning pulse runs regardless of it (`BuffFrame.lua:131-135`).
 #[test]
 fn the_duration_switch_hides_the_timers_and_closes_their_gutter() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -505,7 +505,7 @@ fn mixed_bar() -> Vec<AuraState> {
 /// and under the default `HELPFUL|HARMFUL` filter it sees the debuffs too.
 #[test]
 fn the_buttons_and_the_corpus_walk_agree_on_the_cache_positions() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(&mut s, mixed_bar());
     frame(&mut s, 0.1);
@@ -576,7 +576,7 @@ fn the_buttons_and_the_corpus_walk_agree_on_the_cache_positions() {
 /// position, and a stance or a debuff queues nothing.
 #[test]
 fn right_clicking_cancels_the_aura_under_the_cursor_by_its_cache_position() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(&mut s, mixed_bar());
     frame(&mut s, 0.1);
@@ -610,7 +610,7 @@ fn right_clicking_cancels_the_aura_under_the_cursor_by_its_cache_position() {
 /// bar; enchanted, it counts down from milliseconds and slides the top buff row left.
 #[test]
 fn the_temporary_enchant_row_shows_a_weapon_enchant_and_moves_the_top_row_aside() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     // Auras up, so one leaking into an enchant slot would show.
     push(&mut s, mixed_bar());
@@ -699,7 +699,7 @@ fn the_temporary_enchant_row_shows_a_weapon_enchant_and_moves_the_top_row_aside(
 /// (`BuffFrame.lua:166-173`), so the sentinels below are overwritten.
 #[test]
 fn an_idle_enchant_row_rewrites_the_bar_as_the_reference_does() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(&mut s, mixed_bar());
     frame(&mut s, 0.1);
@@ -779,7 +779,7 @@ fn an_idle_enchant_row_rewrites_the_bar_as_the_reference_does() {
 /// (`BuffFrame.lua:130-138`), so the sentinels (alpha 0.42, text "X") are overwritten.
 #[test]
 fn a_settled_buff_button_rewrites_alpha_and_duration_as_the_reference_does() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     push(
         &mut s,
@@ -865,8 +865,8 @@ fn a_settled_buff_button_rewrites_alpha_and_duration_as_the_reference_does() {
 /// `tooltip::duration_text` on the reference's ladder (`0x52fa50`).
 #[test]
 fn the_duration_line_reads_the_real_global_strings() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");

@@ -11,9 +11,9 @@ use std::time::Instant;
 use bevy::prelude::*;
 
 use benilla_assets::MapCatalogRes;
-use benilla_formats::MapCatalog;
 use benilla_protocol::messages::{BattlefieldList, BattlefieldStatus};
 use benilla_ui::script::{BattlefieldListView, BattlefieldMapInfo, BattlefieldQueueSlot, UiScript};
+use formats::MapCatalog;
 
 use crate::names::NameCache;
 use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands};
@@ -425,9 +425,9 @@ mod tests {
 
     #[test]
     fn the_group_gate_reads_both_counts() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_map_catalog(&mut chain).expect("Map.dbc");
         assert!(group_fits(Some(&catalog), 489, None));
         let member = |guid: u64| benilla_protocol::messages::GroupMemberEntry {
             name: format!("m{guid}"),
@@ -458,9 +458,9 @@ mod tests {
 
     #[test]
     fn the_list_view_resolves_the_listed_map_or_map_zero() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_map_catalog(&mut chain).expect("Map.dbc");
         let mut state = Battlefield::default();
         let v = list_view(&state, Some(&catalog), Some("Horde"));
         assert!(v.instances.is_empty());

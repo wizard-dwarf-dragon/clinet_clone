@@ -1,10 +1,10 @@
 //! The WoW loader's material description (step M3): an M2 or WMO batch's facts, translated into
-//! a general [`MaterialData`] (`crates/view/visual/benilla-render/DESIGN.md`, "What each WoW fact
+//! a general [`MaterialData`] (`crates/view/visual/render-records/DESIGN.md`, "What each WoW fact
 //! really means"). This is the one place WoW's material words (WMO, MOMT, MOBA, render flags)
 //! become general terms; both draw paths take the result.
 
-use benilla_formats::{FogPolicy, ModelBlend, WmoBatchClass};
-use benilla_render::{
+use formats::{FogPolicy, ModelBlend, WmoBatchClass};
+use render_records::{
     Blend, EmissionBloom, EmissionMask, EmissionWhen, FogColor, MaterialData, UvSource,
     VertexColors, Wind,
 };
@@ -83,7 +83,7 @@ impl<'a> WowBatch<'a> {
     pub fn of_model(
         sub: &benilla_assets::ModelSubmesh,
         texture_path: Option<&'a str>,
-        uv: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
+        uv: Option<&std::sync::Arc<formats::UvAnim>>,
     ) -> Self {
         Self {
             texture_path,
@@ -110,9 +110,9 @@ impl<'a> WowBatch<'a> {
 }
 
 impl<'a> WowBatch<'a> {
-    /// A decoded batch's facts ([`benilla_formats::RenderSubmesh`], the skybox lane's); the caller
+    /// A decoded batch's facts ([`formats::RenderSubmesh`], the skybox lane's); the caller
     /// seeds the loops it plays and sets its order and lane.
-    pub fn of_render(sub: &benilla_formats::RenderSubmesh, texture_path: Option<&'a str>) -> Self {
+    pub fn of_render(sub: &formats::RenderSubmesh, texture_path: Option<&'a str>) -> Self {
         Self {
             texture_path,
             blend: sub.blend,
@@ -200,7 +200,7 @@ pub fn describe(b: &WowBatch<'_>) -> MaterialData {
         } else {
             EmissionBloom::Standard
         },
-        second_layer: benilla_render::SecondLayer::None,
+        second_layer: render_records::SecondLayer::None,
         relief: may_show_relief(b.texture_path, blend, b.env_map, b.emissive, b.sky),
         distance_fade: [0.0; 2],
         wind: if b.foliage_wind {

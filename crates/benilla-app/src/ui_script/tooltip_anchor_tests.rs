@@ -46,7 +46,7 @@ fn wolf() -> UnitState {
 /// `UIParent` is a named, full-screen frame (`UIParent.xml:5`).
 #[test]
 fn uiparent_is_a_real_full_screen_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     s.resolve();
     let ok: bool = s
@@ -65,7 +65,7 @@ fn uiparent_is_a_real_full_screen_frame() {
 /// `UIParent` at (-13, 70).
 #[test]
 fn world_hover_seats_the_default_corner() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     s.set_unit("mouseover", Some(wolf()));
     assert!(s.world_tooltip_unit("mouseover"), "the hover shows");
@@ -85,7 +85,7 @@ fn world_hover_seats_the_default_corner() {
 /// (`UnitFrame.lua:84-88`).
 #[test]
 fn unit_frame_hover_takes_the_default_corner_and_drops_on_leave() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     // The dropdown kit and popups precede the unit frames, whose dropdowns initialize at OnLoad.
     let mut s = harness(&[
         // The unit frames read GlobalStrings at load, and `UnitFrame_OnEnter` passes
@@ -144,7 +144,7 @@ fn unit_frame_hover_takes_the_default_corner_and_drops_on_leave() {
 /// replaces it.
 #[test]
 fn a_pending_name_hover_titles_the_chains_unknownobject() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness(&["Interface\\FrameXML\\GlobalStrings.lua"]);
     // Before `SMSG_CREATURE_QUERY_RESPONSE`: the descriptor is in, the name and type word are not.
     s.set_unit(
@@ -183,7 +183,7 @@ fn a_pending_name_hover_titles_the_chains_unknownobject() {
 /// while the target is another player-controlled unit.
 #[test]
 fn your_own_portrait_explains_the_menu_instead_of_showing_your_health() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[
         // The unit frames read GlobalStrings at load, and `UnitFrame_OnEnter` passes
         // `PARTY_OPTIONS_LABEL` to `SetText`, which raises on nil.
@@ -250,7 +250,7 @@ fn your_own_portrait_explains_the_menu_instead_of_showing_your_health() {
 /// empty slot draws nothing, so the anchor is read through `GetPoint`.
 #[test]
 fn action_button_hover_takes_the_default_corner() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness(&[
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
@@ -288,7 +288,7 @@ fn action_button_hover_takes_the_default_corner() {
 /// button's TOPRIGHT, and `ANCHOR_LEFT` as its mirror.
 #[test]
 fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
@@ -371,7 +371,7 @@ fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
 /// `UberTooltips` is on, `ANCHOR_RIGHT` when off.
 #[test]
 fn ubertooltips_off_seats_stance_plates_beside_the_button() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
@@ -424,7 +424,7 @@ fn ubertooltips_off_seats_stance_plates_beside_the_button() {
 /// TOPRIGHT on the button's BOTTOMLEFT.
 #[test]
 fn buff_hover_hangs_below_left_of_the_button() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
@@ -491,7 +491,7 @@ fn buff_hover_hangs_below_left_of_the_button() {
 /// which is what the addon's own comment at `:294` asks for.
 #[test]
 fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hover_built() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     // `map.lua:228` + `:253-305`, with the node index seeded for one object entry.
     s.run(
@@ -559,7 +559,7 @@ fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hove
 /// `+0x314`). The cursor arm fires no `OnTooltipSetDefaultAnchor`, so no Lua sets it.
 #[test]
 fn a_cursor_seated_gameobject_plate_is_owned() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     assert!(s.world_tooltip_gameobject("Brill", Some(2900), None, &[], Some((512.0, 384.0))));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
@@ -575,7 +575,7 @@ fn a_cursor_seated_gameobject_plate_is_owned() {
 /// (`0x530a60`), and the publisher sets the owner before the plate shows.
 #[test]
 fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     // Questie's hook, in one line: the plate's own show event calls Show() again.
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
@@ -597,7 +597,7 @@ fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
 /// (`0x530a60`) is `SetOwner(NULL, 0, 0, 0)`.
 #[test]
 fn a_corner_seated_gameobject_plate_is_owned_and_shown() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), None, &[], None));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
@@ -611,7 +611,7 @@ fn a_corner_seated_gameobject_plate_is_owned_and_shown() {
 /// The corner plate survives the same `OnShow` hook through the existence gate `0x530a80`.
 #[test]
 fn a_corner_seated_gameobject_plate_survives_an_addons_on_show_hook() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
         .unwrap();

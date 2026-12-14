@@ -22,8 +22,8 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::NpcGreetingCatalog;
 use benilla_protocol::EntityKind;
+use formats::NpcGreetingCatalog;
 
 use crate::net::{GuidIndex, NetEntity, ObjectStore};
 use crate::ui_gossip::GossipState;
@@ -121,7 +121,7 @@ fn load_npc_greetings(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_npc_greeting_catalog(&mut chain)
+        formats::load_npc_greeting_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -137,7 +137,7 @@ fn resolve(
     npc: Entity,
     units: &Query<(&NetEntity, &Transform, Option<&ObjectStore>)>,
     greetings: &NpcGreetings,
-) -> Option<(benilla_formats::NpcGreeting, Vec3)> {
+) -> Option<(formats::NpcGreeting, Vec3)> {
     let (net, transform, store) = units.get(npc).ok()?;
     if !matches!(net.kind, EntityKind::Unit) {
         return None;

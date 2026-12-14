@@ -82,7 +82,7 @@ fn level_text(s: &UiScript) -> Option<String> {
 /// raise "attempt to concatenate a nil value" at `PetStable.lua:129`.
 #[test]
 fn call_pet_repaints_the_closed_stable_with_unknownobject_while_the_name_is_in_flight() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_stable();
 
     // No stable visited: `GetStablePetInfo` misses and `GetSelectedStablePet()` is -1.
@@ -127,7 +127,7 @@ fn call_pet_repaints_the_closed_stable_with_unknownobject_while_the_name_is_in_f
 /// With no pet and no stable row 0, the paint takes its empty arm (`PetStable.lua:151`).
 #[test]
 fn dismissing_the_pet_empties_the_closed_stable_without_raising() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_stable();
     s.set_unit("pet", Some(pet(None)));
     s.set_pet_stats(true, hunter_pet_stats());

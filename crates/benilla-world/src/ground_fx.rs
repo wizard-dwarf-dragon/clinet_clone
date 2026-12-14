@@ -1,4 +1,4 @@
-//! Ground-level spell-effect quads ([`benilla_formats::GroundQuad`]: Battle Shout's crescents, the
+//! Ground-level spell-effect quads ([`formats::GroundQuad`]: Battle Shout's crescents, the
 //! paladin auras' rings, Consecration's burn disc) drawn as decals through the shared projector.
 //!
 //! Deviation: the 1.12 client draws these flat quads as ordinary depth-tested M2 batches, so an
@@ -7,9 +7,9 @@
 
 use avian3d::prelude::Collider;
 use benilla_assets::coords::wow_to_bevy;
-use benilla_formats::GroundQuad;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
+use formats::GroundQuad;
 
 use crate::collision::GroundDecalSurface;
 use crate::decal::{project_decal, DecalFrame};
@@ -32,7 +32,7 @@ pub(crate) struct GroundFxDecal {
     /// The part's `0x70baf0` fog policy (from the shared material's baked marker bits).
     fog: EffectFog,
     /// The part's M2Color RGB loop and its attach-time origin, sampled into the tint at push time.
-    rgb_anim: Option<(std::sync::Arc<benilla_formats::RgbAnim>, f32)>,
+    rgb_anim: Option<(std::sync::Arc<formats::RgbAnim>, f32)>,
     /// The static M2Color tint ([`GroundQuad::tint`]) the mesh path bakes into vertex colours;
     /// white whenever [`Self::rgb_anim`] is `Some`, so the two never double-apply.
     tint: [f32; 3],
@@ -50,10 +50,10 @@ pub fn spawn_ground_fx_decal(
     commands: &mut Commands,
     texture: Handle<Image>,
     // The authored blend and packed fog bits, not the lane enums: the mapping is this lane's.
-    blend: benilla_formats::ModelBlend,
+    blend: formats::ModelBlend,
     additive: bool,
     fog_policy_bits: u32,
-    rgb_anim: Option<(std::sync::Arc<benilla_formats::RgbAnim>, f32)>,
+    rgb_anim: Option<(std::sync::Arc<formats::RgbAnim>, f32)>,
     quad: &GroundQuad,
     joint: Entity,
     ibp: Mat4,

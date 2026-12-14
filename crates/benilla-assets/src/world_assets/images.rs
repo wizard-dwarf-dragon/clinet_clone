@@ -8,7 +8,7 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 
-use benilla_formats::BlpMipChain;
+use formats::BlpMipChain;
 
 /// Albedo format, non-sRGB: the reference multiplies gamma texture bytes by gamma light bytes.
 pub fn color_texture_format() -> TextureFormat {
@@ -390,7 +390,7 @@ mod tests {
         let frame = |base: u8| BlpMipChain {
             width: 2,
             height: 2,
-            texels: benilla_formats::BlpTexels::Rgba8Unorm,
+            texels: formats::BlpTexels::Rgba8Unorm,
             mips: vec![
                 // 2x2: four texels around `base`.
                 vec![

@@ -99,7 +99,7 @@ list) — the `Lua` namespace entries below for those four are therefore also al
   answers from so the two cannot disagree. The nine `PlayerLocation`-keyed members have no source
   here.
 - **`GetClassInfo`'s class table is a new app→VM feed** of the player's own `ChrClasses.dbc`
-  (`benilla-formats`' `chr_classes.rs` fields 5 and 14 → `benilla-app`'s `ui_chr_classes.rs` →
+  (`formats`' `chr_classes.rs` fields 5 and 14 → `benilla-app`'s `ui_chr_classes.rs` →
   `UiScript::set_class_info`), the same shape the race feed takes and for the same reason. Nil for
   a gap is load-bearing: 1.12 leaves ids 6 and 10 empty and pfQuest walks `1, 32` straight through
   them. Worth knowing before touching it: all nine shipped enUS rows satisfy

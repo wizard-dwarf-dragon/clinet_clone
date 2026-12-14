@@ -7,8 +7,8 @@ use bevy::math::Rect;
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{LockCatalog, ShapeshiftForm, LOCK_KEY_SKILL};
 use benilla_protocol::EntityKind;
+use formats::{LockCatalog, ShapeshiftForm, LOCK_KEY_SKILL};
 
 use crate::go_templates::GameObjectTemplates;
 use crate::names::NameCache;
@@ -505,7 +505,7 @@ mod tests {
     /// Bit `1 << (n − 1)`, `n` the lock's skill-slot `LockType` or the creature type.
     #[test]
     fn tracking_predicates_follow_the_mask_bit_law() {
-        use benilla_formats::{LockSlot, LOCK_KEY_ITEM, MAX_LOCK_SLOTS};
+        use formats::{LockSlot, LOCK_KEY_ITEM, MAX_LOCK_SLOTS};
         // A Mining (LockType 3) skill slot, and a key-item slot with the same index.
         let mut vein = [LockSlot::default(); MAX_LOCK_SLOTS];
         vein[0] = LockSlot {
@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn creature_type_resolver_prefers_the_shapeshift_override() {
-        use benilla_formats::ShapeshiftForm;
+        use formats::ShapeshiftForm;
         let names = NameCache::default();
         let forms: HashMap<u32, ShapeshiftForm> = [
             (
@@ -668,12 +668,11 @@ mod tests {
     /// skill slot, on the install's data.
     #[test]
     fn real_find_minerals_lights_a_copper_vein_not_an_herb() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let spells = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
-        let locks = benilla_formats::load_lock_catalog(&mut chain).expect("Lock.dbc");
-        let forms =
-            benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let spells = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let locks = formats::load_lock_catalog(&mut chain).expect("Lock.dbc");
+        let forms = formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc");
 
         // Bit `1 << (MiscValue − 1)` of the aura-`kind` effect (44 creatures, 45 resources).
         let mask_of = |spell_id: u32, kind: u32| -> u32 {

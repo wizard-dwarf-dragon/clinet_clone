@@ -105,8 +105,8 @@ fn variants_of(family: Family) -> &'static [Variant] {
 /// no `…SELFSELF`, for which the reference's selector returns NULL.
 #[test]
 fn every_family_matches_the_shipped_template() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -142,8 +142,8 @@ fn every_family_matches_the_shipped_template() {
 /// is a wrong stem.
 #[test]
 fn every_family_has_the_three_core_keys() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -169,8 +169,8 @@ fn every_family_has_the_three_core_keys() {
 
 #[test]
 fn the_school_and_power_words_resolve() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -202,8 +202,8 @@ fn the_school_and_power_words_resolve() {
 /// cannot.
 #[test]
 fn the_reported_sentences_read_correctly() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");

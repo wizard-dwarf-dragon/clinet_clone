@@ -774,8 +774,8 @@ mod tests {
     /// over `GlueStrings.lua`, so this asserts what the running client shows.
     #[test]
     fn every_char_create_result_resolves_in_the_real_glue_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let strings = crate::glue_strings::table_from_chain(&mut chain);
 
         // The shipped `0x36` string has a second sentence.
@@ -805,8 +805,8 @@ mod tests {
     /// The two keys share their enUS text, so the key is asserted by name through a sentinel.
     #[test]
     fn the_reserved_name_code_names_the_reserved_key_not_the_in_use_one() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let map = crate::glue_strings::table_from_chain(&mut chain).into_map();
 
         let reserved = map.get("CHAR_NAME_RESERVED").expect("CHAR_NAME_RESERVED");

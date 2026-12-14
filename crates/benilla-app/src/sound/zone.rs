@@ -20,7 +20,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::AreaSoundCatalog;
+use formats::AreaSoundCatalog;
 
 use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -38,7 +38,7 @@ pub(crate) struct AreaSounds(pub(crate) AreaSoundCatalog);
 /// The race to exploration-jingle catalog (`ChrRaces.dbc` column 3), played on
 /// `SMSG_EXPLORATION_EXPERIENCE`; absent when the client data did not load.
 #[derive(Resource)]
-pub(crate) struct ExplorationSounds(pub(crate) benilla_formats::ExplorationSoundCatalog);
+pub(crate) struct ExplorationSounds(pub(crate) formats::ExplorationSoundCatalog);
 
 /// How long after a cinematic ends the zone track comes back: `[0x836400] = tick + 0xbb8` at
 /// `0x4603b0(0)`.
@@ -213,7 +213,7 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_area_sound_catalog(&mut chain)
+        formats::load_area_sound_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -224,7 +224,7 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_exploration_sound_catalog(&mut chain)
+        formats::load_exploration_sound_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -458,7 +458,7 @@ fn apply_music_suppression(zone: &mut ZoneAudio, suppressed: bool, now: f64) {
     }
 }
 
-fn zone_music_row(cat: &AreaSoundCatalog, _id: u32) -> Option<&benilla_formats::ZoneMusicEntry> {
+fn zone_music_row(cat: &AreaSoundCatalog, _id: u32) -> Option<&formats::ZoneMusicEntry> {
     cat.zone_music(_id)
 }
 

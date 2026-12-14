@@ -50,8 +50,8 @@
 use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;
 
-use benilla_formats::AreaTableCatalog;
 use benilla_ui::script::UiScript;
+use formats::AreaTableCatalog;
 
 use crate::net::{ObjectStore, SelfPlayer};
 use crate::target::Factions;
@@ -66,7 +66,7 @@ fn load_area_table(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_area_table_catalog(&mut chain)
+        formats::load_area_table_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -486,9 +486,9 @@ mod tests {
     /// The `0x67e670` override skip (abbey) and fire (inn) branches on the install's data.
     #[test]
     fn indoor_naming_matches_the_byte_law_on_real_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let cat = formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
 
         // Abbey (WMO 59, name-set 1): the default name equals the yard subzone, so no override.
         let default = cat.default_row(59, 1).expect("abbey default row");

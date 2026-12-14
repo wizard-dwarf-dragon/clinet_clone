@@ -1879,8 +1879,8 @@ mod tests {
     /// `WTF\DefaultBindings.wtf`.
     #[test]
     fn the_registry_matches_the_installs_own_bindings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open the 1.12 patch chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open the 1.12 patch chain");
 
         let xml = String::from_utf8_lossy(
             &chain
@@ -2045,7 +2045,7 @@ mod tests {
     /// pass every [`ABSENT`] row.
     #[test]
     fn the_global_scanner_sees_both_kinds_of_definition() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let defined = lua_globals_defined();
         for host in ["TargetUnit", "UseAction", "SetBinding"] {
             assert!(
@@ -2063,7 +2063,7 @@ mod tests {
             );
         }
         // Stock ContainerFrame.lua's, sourced off the chain by `benilla.toc`.
-        if benilla_formats::wow_data().is_some() {
+        if formats::wow_data().is_some() {
             for sourced in ["ToggleKeyRing", "ToggleBag", "OpenAllBags"] {
                 assert!(
                     defined.contains(sourced),
@@ -2109,8 +2109,8 @@ mod tests {
 
     /// The install's own `Bindings.xml`, parsed.
     fn install_bindings() -> Option<Vec<benilla_ui::bindings_xml::AddonBinding>> {
-        let data = benilla_formats::wow_data_or_skip!(None);
-        let mut chain = benilla_formats::open_chain(&data).expect("open the 1.12 patch chain");
+        let data = formats::wow_data_or_skip!(None);
+        let mut chain = formats::open_chain(&data).expect("open the 1.12 patch chain");
         let xml = String::from_utf8_lossy(
             &chain
                 .read_file("Interface\\FrameXML\\Bindings.xml")
@@ -2230,10 +2230,10 @@ mod tests {
             scan_lua(&text, &mut names);
         }
 
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             return names;
         };
-        let Ok(mut chain) = benilla_formats::open_chain(&data) else {
+        let Ok(mut chain) = formats::open_chain(&data) else {
             return names;
         };
         let manifest =

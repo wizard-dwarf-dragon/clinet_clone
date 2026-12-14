@@ -1,5 +1,5 @@
 //! The dev/player seam and its two instrument groups. Dev may see anything; nothing may depend on
-//! dev. The player build (`cargo build -p benilla --no-default-features` in `scripts/gates.sh`)
+//! dev. The player build (`cargo build -p launcher --no-default-features` in `scripts/gates.sh`)
 //! holds the direction: a fact gameplay needs from an instrument goes to [`crate::run_mode`], never
 //! through a `use` from gameplay.
 //!

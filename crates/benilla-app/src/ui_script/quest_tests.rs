@@ -8,7 +8,7 @@ use super::test_ui::load_ui as load_xml;
 /// (`QuestFrame.lua:285`, `:294`).
 #[test]
 fn questgiver_show_hide_plays_open_and_close_kits() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -68,7 +68,7 @@ fn questgiver_show_hide_plays_open_and_close_kits() {
 /// hide play a sound.
 #[test]
 fn panel_events_show_exactly_one_child_panel_and_hide_the_others() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -159,7 +159,7 @@ fn panel_events_show_exactly_one_child_panel_and_hide_the_others() {
 /// fixed rewards, so two choices and one reward are `Item1`, `Item2` and `Item3`.
 #[test]
 fn detail_panel_reward_grid_follows_the_refs_two_per_row_layout() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -258,7 +258,7 @@ fn detail_panel_reward_grid_follows_the_refs_two_per_row_layout() {
 /// A reward row click selects its choice (`QuestFrame.lua:136-139`).
 #[test]
 fn reward_panel_choice_click_selects_and_completes_with_zero_based_index() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -336,7 +336,7 @@ fn reward_panel_choice_click_selects_and_completes_with_zero_based_index() {
 /// Goodbye only hides the window, with no `DeclineQuest()` (`QuestFrame.xml:748-752`).
 #[test]
 fn greeting_goodbye_button_closes_the_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -384,7 +384,7 @@ fn greeting_goodbye_button_closes_the_window() {
 /// disabled Accept; the test plants `QUEST_FADING_DISABLE = "1"`, the default being `"0"`.
 #[test]
 fn detail_panel_action_buttons_resolve_to_real_onscreen_rects() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -507,7 +507,7 @@ fn detail_panel_action_buttons_resolve_to_real_onscreen_rects() {
 /// tick with Accept disabled, then the block fades in (`QuestFrame.lua:5-6`, `:554-568`).
 #[test]
 fn write_on_still_fades_when_instant_text_is_off() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -581,7 +581,7 @@ fn write_on_still_fades_when_instant_text_is_off() {
 /// re-reads `UnitName("npc")` into the title bar (`QuestFrame.lua:26`, `:62-63`).
 #[test]
 fn npc_name_reaches_the_title_bar_on_open_and_on_refresh() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -655,7 +655,7 @@ fn npc_name_reaches_the_title_bar_on_open_and_on_refresh() {
 /// the rows below overlap it.
 #[test]
 fn greeting_panel_title_rows_grow_to_their_wrapped_titles() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // Stock sizes each row right after `SetText`, `GetTextHeight() + 2` (`QuestFrame.lua:245`), so
@@ -750,7 +750,7 @@ fn greeting_panel_title_rows_grow_to_their_wrapped_titles() {
 /// questgiver window's left slot (`UIParent.lua:24`, `:41`).
 #[test]
 fn reward_rows_preview_and_post_without_selecting_the_choice() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");

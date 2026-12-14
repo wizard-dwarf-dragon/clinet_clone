@@ -42,7 +42,7 @@ tree_key() {
     printf '%s|%s|%s' "$t" "$(rustc -V 2>/dev/null)" \
         "$(shasum "$root/scripts/gates.sh" 2>/dev/null | cut -d' ' -f1)"
 }
-resolve_wow() { cargo run -q -p benilla-formats --example where 2>/dev/null || true; }
+resolve_wow() { cargo run -q -p formats --example where 2>/dev/null || true; }
 # A delta only under docs/ or in top-level *.md files keeps the stamped verdict, since no gate
 # reads those paths; a gate that starts to read one must narrow this pattern.
 docs_only_delta() { # $1 = stamped tree, $2 = current tree
@@ -139,37 +139,37 @@ run pass-span-lint scripts/pass-span-lint.py
 
 # player-build: `benilla` without `dev`, which compiles out the debug panel, perf HUD, inspector,
 # capture harness and probes, so it fails when any other code names one of them.
-run player-build cargo build -p benilla --no-default-features
+run player-build cargo build -p launcher --no-default-features
 
 # player-clippy: the player build's own lints, which no other gate sees -- `clippy` runs the dev
 # feature set, and player-tests compiles under `cfg(test)`, where test code names items the shipped
 # library does not.
-run player-clippy cargo clippy -p benilla -p benilla-app --no-default-features -- -D warnings
+run player-clippy cargo clippy -p launcher -p benilla-app --no-default-features -- -D warnings
 
 # player-tests: the unit tests of the `cfg(not(feature = "dev"))` code (the resolver skips the
 # source tree; the state folder sits beside the binary), which no other gate runs. WOW_DATA, which
 # a player build reads too, goes in for the shipped-UI tests that read FrameXML off the install; no
 # BENILLA_REQUIRE_DATA, since without `dev` only $BENILLA_ADDON_CORPUS finds the addon corpus.
 run player-tests env ${wow_data:+WOW_DATA="$wow_data"} BENILLA_SKIP_LOG="$skips" \
-    cargo test -p benilla-formats -p benilla-app --no-default-features --lib
+    cargo test -p formats -p benilla-app --no-default-features --lib
 report_skips player-tests
 
-# enforcer: `benilla-worldview` boots the engine plugins with no server, login, UI or player, in a
+# enforcer: `world-viewer` boots the engine plugins with no server, login, UI or player, in a
 # small window, and refuses any system whose parameters need a gameplay resource, a coupling no
 # compiler sees. The client's own resolver decides whether there is an install, so it skips
 # exactly where the client could not run.
-if cargo run -q -p benilla-formats --example where >/dev/null 2>&1; then
-    run enforcer env WOW_WORLDVIEW_CHECK=10 cargo run -q -p benilla-worldview
+if cargo run -q -p formats --example where >/dev/null 2>&1; then
+    run enforcer env WOW_WORLDVIEW_CHECK=10 cargo run -q -p world-viewer
 else
     echo "gate SKIPPED: enforcer (no WoW install found — the engine boot check needs one;"
-    echo "             \`cargo run -p benilla-formats --example where\` says where it looked)"
+    echo "             \`cargo run -p formats --example where\` says where it looked)"
     note_timing enforcer 0 SKIPPED
 fi
 
 # enforcer-no-install: the engine boot with no client data, which a dev build reaches only under
 # `WOW_DATA=`; refuses a system that needs a resource inserted only when there is client data.
 # Five seconds suffice: with nothing to stream, every system validates in the first frames.
-run enforcer-no-install env WOW_DATA= WOW_WORLDVIEW_CHECK=5 cargo run -q -p benilla-worldview
+run enforcer-no-install env WOW_DATA= WOW_WORLDVIEW_CHECK=5 cargo run -q -p world-viewer
 
 echo "ALL GATES GREEN ($((SECONDS - chain_t0)) s; per-gate seconds in $timing)"
 note_timing chain "$((SECONDS - chain_t0))" ok

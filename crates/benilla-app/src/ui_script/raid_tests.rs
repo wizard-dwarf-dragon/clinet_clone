@@ -106,7 +106,7 @@ fn open_raid_tab(s: &mut UiScript) {
 
 #[test]
 fn the_fourth_tab_opens_the_raid_pane() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     assert_eq!(
         s.eval::<i64>("return FriendsFrame.numTabs").unwrap(),
@@ -133,7 +133,7 @@ fn the_fourth_tab_opens_the_raid_pane() {
 /// `FriendsFrame_OnHide` hides `RaidInfoFrame` too (`FriendsFrame.lua:136`).
 #[test]
 fn hiding_the_window_closes_the_raid_info_panel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     s.run("RaidInfoFrame:Show()").unwrap();
@@ -151,7 +151,7 @@ fn hiding_the_window_closes_the_raid_info_panel() {
 /// (`RaidFrame.lua:62-69`).
 #[test]
 fn convert_to_raid_is_live_only_for_a_party_leader() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     assert!(visible(&s, "RaidFrameRaidDescription"), "solo: the blurb");
@@ -213,7 +213,7 @@ fn convert_to_raid_is_live_only_for_a_party_leader() {
 /// Row order and slot order differ; every drag, kick and menu action addresses a row by row index.
 #[test]
 fn the_grid_seats_each_row_in_its_own_subgroups_next_free_slot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -286,7 +286,7 @@ fn the_grid_seats_each_row_in_its_own_subgroups_next_free_slot() {
 /// (`Blizzard_RaidUI.lua:135-152`).
 #[test]
 fn a_rows_colour_is_offline_then_dead_then_class() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(
@@ -353,7 +353,7 @@ fn a_rows_colour_is_offline_then_dead_then_class() {
 /// (`Blizzard_RaidUI.lua:27-38`).
 #[test]
 fn a_units_health_and_level_repaint_only_that_row() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     let mut raid = twelve();
@@ -401,7 +401,7 @@ fn a_units_health_and_level_repaint_only_that_row() {
 /// Out of a raid both hide, sharing a seat with Convert To Raid (`Blizzard_RaidUI.lua:653-672`).
 #[test]
 fn ready_check_is_the_leaders_and_add_member_is_everyones() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -445,7 +445,7 @@ fn ready_check_is_the_leaders_and_add_member_is_everyones() {
 /// (`Blizzard_RaidUI.lua:257-273`); `TARGET_RAID_SLOT` stands in for the hover sweep.
 #[test]
 fn dragging_a_row_moves_swaps_or_springs_back() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -489,7 +489,7 @@ fn dragging_a_row_moves_swaps_or_springs_back() {
 /// `OnDragStart` and `OnDragStop` both return for a non-leader (`Blizzard_RaidUI.lua:236`, `:248`).
 #[test]
 fn only_the_leader_may_drag() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     let raid = twelve();
@@ -518,7 +518,7 @@ fn only_the_leader_may_drag() {
 
 #[test]
 fn left_clicking_a_row_targets_its_raid_token() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -532,7 +532,7 @@ fn left_clicking_a_row_targets_its_raid_token() {
 /// The RAID menu's rank rules re-read the row's rank by row index (`UnitPopup.lua:382-401`).
 #[test]
 fn the_row_menu_offers_the_rank_verbs_by_rank() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -577,7 +577,7 @@ fn the_row_menu_offers_the_rank_verbs_by_rank() {
 /// Three verbs go by name and the kick by row index (`UnitPopup.lua:624-631`).
 #[test]
 fn the_menu_verbs_queue_the_right_requests() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -614,7 +614,7 @@ fn the_menu_verbs_queue_the_right_requests() {
 
 #[test]
 fn the_raid_info_panel_lists_the_saved_lockouts() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     // The first `UPDATE_INSTANCE_INFO` only arms `RaidFrame.hasRaidInfo` (`RaidFrame.lua:43-47`).
@@ -682,7 +682,7 @@ fn the_raid_info_panel_lists_the_saved_lockouts() {
 /// the pane's OnShow; the first arms the latch, the second disables the button.
 #[test]
 fn a_player_with_no_lockouts_loses_the_raid_info_button_on_the_second_answer() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
 
@@ -734,7 +734,7 @@ fn a_player_with_no_lockouts_loses_the_raid_info_button_on_the_second_answer() {
 /// (`RaidFrame.lua:108-110`), centred on the trough art, not at the template's `(6, -16)`.
 #[test]
 fn the_scroll_bar_is_seated_on_the_trough_the_panel_draws_behind_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     s.fire_event("UPDATE_INSTANCE_INFO", Vec::new());
@@ -785,7 +785,7 @@ fn the_scroll_bar_is_seated_on_the_trough_the_panel_draws_behind_it() {
 /// with no argument (`Blizzard_RaidUI.xml:710`, `:728`).
 #[test]
 fn the_ready_check_popup_opens_and_answers() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -828,7 +828,7 @@ fn the_ready_check_popup_opens_and_answers() {
 /// next row still drags.
 #[test]
 fn a_drag_carried_off_the_window_edge_ends_instead_of_gluing_the_row_to_the_cursor() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     push_raid(&mut s, twelve());
@@ -901,7 +901,7 @@ fn a_drag_carried_off_the_window_edge_ends_instead_of_gluing_the_row_to_the_curs
 /// supplies in between.
 #[test]
 fn one_drag_does_not_cost_the_next_one() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open_raid_tab(&mut s);
     let mut raid = vec![row("Me", 2, 1, "Warrior", true, false)];

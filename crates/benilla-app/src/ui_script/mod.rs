@@ -806,7 +806,7 @@ pub(crate) fn fire_chat_login(s: &mut benilla_ui::script::UiScript) {
     }
 }
 
-/// The `benilla_formats::TokenContext::text` seam: a `GlobalStrings` key, its `%d` holes filled.
+/// The `formats::TokenContext::text` seam: a `GlobalStrings` key, its `%d` holes filled.
 pub(crate) fn token_text(
     script: &benilla_ui::script::UiScript,
 ) -> impl Fn(&str, &[i64]) -> Option<String> + '_ {

@@ -92,8 +92,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{AreaPoi, AreaPoiCatalog};
 use benilla_ui::script::UiScript;
+use formats::{AreaPoi, AreaPoiCatalog};
 
 use crate::go_templates::GameObjectTemplates;
 use crate::names::NameCache;
@@ -513,14 +513,14 @@ mod tests {
     /// The call site gives only the sequence id; the model says what it draws.
     #[test]
     fn each_rim_arrow_sequence_lights_exactly_its_own_layer() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::Chain::open(&data).expect("the patch chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::Chain::open(&data).expect("the patch chain");
         let bytes = chain
             .read_file("Interface\\Minimap\\Rotating-MinimapArrow.m2")
             .expect("the one rim-arrow model");
 
         for kind in RimArrow::ALL {
-            let shown = benilla_formats::m2_sequence_visible_textures(&bytes, kind.anim_id())
+            let shown = formats::m2_sequence_visible_textures(&bytes, kind.anim_id())
                 .unwrap_or_else(|| {
                     panic!(
                         "{kind:?}: the model authors no sequence {:#x} — the id \

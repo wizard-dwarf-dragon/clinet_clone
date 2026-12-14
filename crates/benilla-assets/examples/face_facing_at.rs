@@ -24,9 +24,9 @@ fn main() -> anyhow::Result<()> {
     let z: f32 = args.next().ok_or_else(usage)?.parse()?;
     let filter = args.next().unwrap_or_default().to_lowercase();
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
-    let tiles = benilla_formats::MapTiles::load(&mut chain, &map)?;
+    let data = formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
+    let mut chain = formats::open_chain(&data)?;
+    let tiles = formats::MapTiles::load(&mut chain, &map)?;
     let pin = wow_to_bevy([x, y, z]);
     // Falling: WoW −Z, which `wow_to_bevy` carries to Bevy −Y.
     let dir = Vec3::NEG_Y;
@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut placements: Vec<(String, Transform, u32)> = Vec::new();
     for (tx, ty) in tiles.existing_in_radius(x, y, 1) {
-        let tile = benilla_formats::load_tile_mesh(&mut chain, &map, tx, ty)?;
+        let tile = formats::load_tile_mesh(&mut chain, &map, tx, ty)?;
         for w in &tile.wmos {
             if !filter.is_empty() && !w.model.to_lowercase().contains(&filter) {
                 continue;
@@ -70,7 +70,7 @@ fn main() -> anyhow::Result<()> {
             misses = 0;
             // The walking gather, DETAIL (`0x04`) skipped, as the WMO loader makes it.
             let (mut pos, mut idx) = (Vec::new(), Vec::new());
-            benilla_formats::accumulate_wmo_group_collision(&gbytes, &mut pos, &mut idx);
+            formats::accumulate_wmo_group_collision(&gbytes, &mut pos, &mut idx);
             let verts: Vec<Vec3> = pos
                 .iter()
                 .map(|p| transform.transform_point(wow_to_bevy(*p)))

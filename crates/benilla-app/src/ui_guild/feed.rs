@@ -3,7 +3,6 @@
 //! engine-side as in the reference: `GetGuildRosterInfo 0x4d1200` returns the localized class and
 //! zone names, not ids (`0x4d1355`, `0x4d1391`), and the rank name from the cached guild record.
 
-use benilla_formats::AreaTableCatalog;
 use benilla_protocol::messages::{
     guild_presence, GuildInfo, GuildRosterMember, GUILD_RANKS_MAX_COUNT, GUILD_RANKS_MIN_COUNT,
     GUILD_RANK_MAX_LENGTH,
@@ -12,6 +11,7 @@ use benilla_ui::script::{
     GuildMemberInfo, GuildRankInfo, GuildRequest, GuildState as VmGuild, ScriptValue, UiScript,
 };
 use bevy::prelude::*;
+use formats::AreaTableCatalog;
 
 use crate::area::AreaTableRes;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};

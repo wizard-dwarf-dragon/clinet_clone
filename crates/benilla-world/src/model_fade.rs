@@ -2,7 +2,7 @@
 //! `0x681070`). `d` is the horizontal camera distance to the bounding-sphere centre
 //! (`rec+0x5c/0x60`) minus the radius (`rec+0x68`), and the radius alone picks the band: a candle
 //! fades at 40 to 50 yd, a fence (0.75 to 4.97 yd) or haystack at 100 to 125 or 150 to 200, a tree
-//! never (`cargo run -p benilla-formats --example fade_bucket -- <name>` measures a model). The
+//! never (`cargo run -p formats --example fade_bucket -- <name>` measures a model). The
 //! alpha reaches the fragment's `diffuse.a` (`CM2Model+0x180` → `+0x19c`), where the 224/255 alpha
 //! test erodes a cutout edge-first; a fading doodad draws blended. Constants: radius cutoffs
 //! `0x810188`/`0x81018c`/`0x810190`, band ends (start + range) `0x8101a0`/`a4`/`a8`, ranges
@@ -1120,7 +1120,7 @@ mod tests {
         let info = benilla_assets::BillboardInfo {
             pivot: Vec3::ZERO,
             bone: 1,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             scale_anim: None,
             seq_translations: Vec::new(),
         };

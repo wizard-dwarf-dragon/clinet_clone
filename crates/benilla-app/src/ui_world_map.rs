@@ -11,12 +11,12 @@ use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{
-    load_world_map_area_catalog, load_world_map_continent_catalog, load_world_map_overlay_catalog,
-    load_zone_map, WorldMapArea,
-};
 use benilla_ui::script::{
     UiScript, WorldMapContinentView, WorldMapLandmarkView, WorldMapOverlayView, WorldMapZoneView,
+};
+use formats::{
+    load_world_map_area_catalog, load_world_map_continent_catalog, load_world_map_overlay_catalog,
+    load_zone_map, WorldMapArea,
 };
 
 use crate::net::{ObjectStore, SelfPlayer};
@@ -138,8 +138,8 @@ fn map_row_view(
     wma_id: u32,
     a: &WorldMapArea,
     name: String,
-    areas: &benilla_formats::AreaTableCatalog,
-    wmo: &benilla_formats::WorldMapOverlayCatalog,
+    areas: &formats::AreaTableCatalog,
+    wmo: &formats::WorldMapOverlayCatalog,
 ) -> WorldMapZoneView {
     WorldMapZoneView {
         name,
@@ -183,8 +183,8 @@ fn map_row_view(
 /// The catalog off the patch chain, the pure half of [`seed_world_map_catalog`]; `None` when a
 /// DBC fails to load, which disables the map window.
 pub fn build_catalog(
-    chain: &mut benilla_formats::Chain,
-    areas: &benilla_formats::AreaTableCatalog,
+    chain: &mut formats::Chain,
+    areas: &formats::AreaTableCatalog,
     maps: &MapCatalogRes,
 ) -> Option<(Vec<WorldMapContinentView>, WorldMapUiData)> {
     let loaded = load_world_map_area_catalog(&mut *chain).and_then(|wma| {
@@ -541,9 +541,9 @@ fn is_degenerate(uv: (f32, f32)) -> bool {
 ///
 /// The loop reads no `ContinentID`, `Importance`, `FactionID` or `Icon`.
 fn landmark_gates_pass(
-    poi: &benilla_formats::AreaPoi,
+    poi: &formats::AreaPoi,
     level: MapLevel,
-    areas: &benilla_formats::AreaTableCatalog,
+    areas: &formats::AreaTableCatalog,
     explored: &[u32],
     world_states: &crate::world_state::WorldStates,
 ) -> bool {
@@ -577,7 +577,7 @@ fn explored_bit(explored: &[u32], bit: u32) -> bool {
 /// `GetMapLandmarkInfo`'s `textureIndex` (`0x4a8848`-`0x4a8877`): the row's `Icon`, but cell 15
 /// at zone level for a row without `Flags & 0x80`, which the shipped data sets on exactly the
 /// world-state rows.
-fn landmark_texture_index(poi: &benilla_formats::AreaPoi, level: MapLevel) -> u32 {
+fn landmark_texture_index(poi: &formats::AreaPoi, level: MapLevel) -> u32 {
     /// The generic zone-level POI cell of `Interface\Minimap\POIIcons`.
     const ZONE_SUBSTITUTE: u32 = 15;
     match poi.flags & 0x80 != 0 || level != MapLevel::Zone {
@@ -944,7 +944,7 @@ const SELECTION_LAG_GRACE: f32 = 1.0;
 /// but a direct area is selected (the battlegrounds), else the world view.
 fn map_label(
     data: &WorldMapUiData,
-    areas: &benilla_formats::AreaTableCatalog,
+    areas: &formats::AreaTableCatalog,
     c: u32,
     z: u32,
     direct: Option<u32>,
@@ -968,9 +968,9 @@ fn map_label(
 /// gates admit, projected onto the displayed map, the degenerate projection dropped. The
 /// guard-directions marker is appended by the caller, after this.
 fn build_landmarks(
-    pois: Option<&benilla_formats::AreaPoiCatalog>,
+    pois: Option<&formats::AreaPoiCatalog>,
     level: MapLevel,
-    areas: &benilla_formats::AreaTableCatalog,
+    areas: &formats::AreaTableCatalog,
     explored: &[u32],
     world_states: &crate::world_state::WorldStates,
     project: impl Fn(u32, f32, f32) -> Option<(f32, f32)>,
@@ -1423,7 +1423,7 @@ impl Plugin for WorldMapUiPlugin {
 mod tests {
     use super::*;
     use crate::world_state::WorldStates;
-    use benilla_formats::AreaPoi;
+    use formats::AreaPoi;
 
     /// A bare row; each test sets only the columns its gate reads.
     fn poi(flags: u32, area_id: u32, world_state_id: u32) -> AreaPoi {
@@ -1441,13 +1441,13 @@ mod tests {
         }
     }
 
-    fn empty_areas() -> benilla_formats::AreaTableCatalog {
-        benilla_formats::AreaTableCatalog::from_rows(Vec::new())
+    fn empty_areas() -> formats::AreaTableCatalog {
+        formats::AreaTableCatalog::from_rows(Vec::new())
     }
 
     /// A bare `AreaTable` row under the given id and name; the name column is all this feed reads.
-    fn area_row(zone_id: u32, name: &str) -> benilla_formats::AreaTableRow {
-        benilla_formats::AreaTableRow {
+    fn area_row(zone_id: u32, name: &str) -> formats::AreaTableRow {
+        formats::AreaTableRow {
             map_id: 0,
             zone_id,
             explore_flag: 0,
@@ -1465,7 +1465,7 @@ mod tests {
     fn the_whole_area_name_column_reaches_the_vm_including_the_unmapped_rows() {
         let mut world = World::new();
         world.insert_resource(crate::area::AreaTableRes(
-            benilla_formats::AreaTableCatalog::from_rows(vec![
+            formats::AreaTableCatalog::from_rows(vec![
                 // A top-level zone with a map…
                 (12, area_row(0, "Elwynn Forest")),
                 // …and two of its sub-areas, which have none.
@@ -1565,7 +1565,7 @@ mod tests {
 
     #[test]
     fn the_exploration_gate_reads_the_right_bit_and_exempts_the_right_rows() {
-        use benilla_formats::AreaTableRow;
+        use formats::AreaTableRow;
         let row = |explore_flag, exploration_level| AreaTableRow {
             map_id: 0,
             zone_id: 0,
@@ -1575,7 +1575,7 @@ mod tests {
             exploration_level,
             name: String::new(),
         };
-        let areas = benilla_formats::AreaTableCatalog::from_rows(vec![
+        let areas = formats::AreaTableCatalog::from_rows(vec![
             (139, row(40, 0)),  // gated
             (200, row(41, -1)), // exempt by ExplorationLevel
         ]);
@@ -1650,10 +1650,10 @@ mod tests {
 
     #[test]
     fn the_real_table_gates_the_epl_towers_and_the_city_icons() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let pois = benilla_formats::load_area_poi_catalog(&mut chain).expect("AreaPOI");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let pois = formats::load_area_poi_catalog(&mut chain).expect("AreaPOI");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
         let nothing_explored = vec![0u32; 64];
 
         // The towers: Northpass Tower's Alliance-held row.
@@ -1730,14 +1730,14 @@ mod tests {
 
     #[test]
     fn the_catalog_preserves_dbc_file_order() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let a: Vec<u32> = benilla_formats::load_area_poi_catalog(&mut chain)
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let a: Vec<u32> = formats::load_area_poi_catalog(&mut chain)
             .expect("AreaPOI")
             .rows()
             .map(|(id, _)| id)
             .collect();
-        let b: Vec<u32> = benilla_formats::load_area_poi_catalog(&mut chain)
+        let b: Vec<u32> = formats::load_area_poi_catalog(&mut chain)
             .expect("AreaPOI")
             .rows()
             .map(|(id, _)| id)
@@ -1932,12 +1932,11 @@ mod direct_area_tests {
 
     /// The real catalog off the player's own chain, or a skip.
     fn real_catalog() -> Option<(Vec<WorldMapContinentView>, WorldMapUiData)> {
-        let data = benilla_formats::wow_data_or_skip!(None);
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-        let maps = benilla_assets::MapCatalogRes(
-            benilla_formats::load_map_catalog(&mut chain).expect("Map"),
-        );
+        let data = formats::wow_data_or_skip!(None);
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let maps =
+            benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
         Some(build_catalog(&mut chain, &areas, &maps).expect("the real catalog"))
     }
 
@@ -2121,10 +2120,10 @@ mod direct_area_tests {
         let Some((_views, data)) = real_catalog() else {
             return;
         };
-        let chain_data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&chain_data).expect("chain");
-        let pois = benilla_formats::load_area_poi_catalog(&mut chain).expect("AreaPOI");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let chain_data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&chain_data).expect("chain");
+        let pois = formats::load_area_poi_catalog(&mut chain).expect("AreaPOI");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
 
         // The engine's selection for a body on Alterac Valley (map 30, its WMA row 401).
         let player = resolve_player_selection(&data, 30, Some(2597));

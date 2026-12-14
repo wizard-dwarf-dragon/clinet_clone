@@ -115,7 +115,7 @@ fn row_bg(s: &mut UiScript, i: u32) -> [f32; 4] {
 
 #[test]
 fn a_single_rank_line_paints_gray_with_no_rank_text() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_skills_page();
     assert!(
         s.eval::<bool>("return SkillFrame:IsVisible()").unwrap(),
@@ -198,9 +198,9 @@ fn a_single_rank_line_paints_gray_with_no_rank_text() {
 /// `Dual Wield`, `Tauren Racial` or `GENERIC (DND)`, though the server sends them.
 #[test]
 fn a_real_hunters_block_lists_exactly_what_the_reference_client_lists() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let catalog = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let catalog = formats::load_skill_line_catalog(&mut chain).expect("skill lines");
 
     // (skill line, value, max) for a tauren (race 6) hunter (class 3) at level 60.
     const BLOCK: &[(u16, u16, u16)] = &[
@@ -293,7 +293,7 @@ fn a_real_hunters_block_lists_exactly_what_the_reference_client_lists() {
 /// above it (`SkillFrame.xml:338-339`). It is 80x22, centred at the page's TOPLEFT + (305, -422).
 #[test]
 fn the_pages_close_button_sits_where_the_reference_seats_it_and_closes_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_skills_page();
 
     assert!(
@@ -364,7 +364,7 @@ fn the_pages_close_button_sits_where_the_reference_seats_it_and_closes_the_windo
 /// right edge (`SkillFrame.xml:292-300`).
 #[test]
 fn the_collapse_all_fold_wears_the_row_font_and_the_references_seat() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = shown_skills_page();
 
     // Its `OnLoad` sets `ALL`, which is "All" (`SkillFrame.xml:305`, `GlobalStrings.lua:45`).
@@ -417,7 +417,7 @@ fn the_collapse_all_fold_wears_the_row_font_and_the_references_seat() {
 /// (`SkillFrame.xml:314`), so the measurer must be seated before the load.
 #[test]
 fn the_expand_tab_fits_its_label_at_load() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_skills_page_with(Some(Box::new(super::FixedWidthFont(7.0))));
     assert_eq!(
         s.eval::<f64>("return SkillFrameExpandButtonFrame:GetWidth()")
@@ -453,7 +453,7 @@ fn the_expand_tab_fits_its_label_at_load() {
 /// (`0x786db0`), so the bar's end shows the last line.
 #[test]
 fn the_list_reaches_its_last_row_at_the_bars_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::CHARACTER_UI {

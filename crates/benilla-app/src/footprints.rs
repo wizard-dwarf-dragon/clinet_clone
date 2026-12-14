@@ -95,7 +95,7 @@ fn load_ink(
     let Some(assets) = assets else { return };
     let table = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_footprint_textures(&mut chain)
+        formats::load_footprint_textures(&mut chain)
     };
     match table {
         Ok(table) => {

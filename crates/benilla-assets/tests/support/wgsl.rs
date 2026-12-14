@@ -174,11 +174,11 @@ fn collect_modules(root: &Path, into: &mut HashMap<String, (PathBuf, String)>) {
 }
 
 /// The importable Bevy modules, by name. Where the sources are not on disk this is the project's
-/// data-gated skip ([`benilla_formats::skipped`]): printed, counted under `$BENILLA_SKIP_LOG`, and
+/// data-gated skip ([`formats::skipped`]): printed, counted under `$BENILLA_SKIP_LOG`, and
 /// a failure under `BENILLA_REQUIRE_DATA=1`.
 pub fn bevy_modules() -> Option<HashMap<String, (PathBuf, String)>> {
     let Some(roots) = bevy_sources() else {
-        benilla_formats::skipped(
+        formats::skipped(
             "bevy sources not found (`cargo metadata --offline`)",
             &[PathBuf::from(env!("CARGO_MANIFEST_DIR"))],
         );

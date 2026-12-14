@@ -110,7 +110,7 @@ fn scale_to_bevy(s: [f32; 3]) -> Vec3 {
 impl SkyRig {
     /// Parse the rig out of the model bytes; an unparsable or boneless model has an empty rig.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        let Ok(skeleton) = benilla_formats::parse_m2_skeleton(bytes) else {
+        let Ok(skeleton) = formats::parse_m2_skeleton(bytes) else {
             return Self::default();
         };
         let n = skeleton.bones.len();
@@ -131,7 +131,7 @@ impl SkyRig {
             .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
         let rec = |i: usize| bone_ofs + i * 0x6c;
         // The armed sequence: animation id 0 (`0x70ebd0`), else the file's first.
-        let anims = benilla_formats::parse_m2_animations(bytes);
+        let anims = formats::parse_m2_animations(bytes);
         if let Some(seq) = anims
             .iter()
             .find(|a| a.anim_id == 0)
@@ -172,7 +172,7 @@ impl SkyRig {
             }
         }
         fn global<T, V>(
-            c: &Option<benilla_formats::GlobalSeqChannel<T>>,
+            c: &Option<formats::GlobalSeqChannel<T>>,
             linear: bool,
             conv: impl Fn(T) -> V,
         ) -> Option<GlobalChannel<V>>
@@ -192,7 +192,7 @@ impl SkyRig {
                 },
             })
         }
-        for g in benilla_formats::parse_m2_global_sequence_bones(bytes) {
+        for g in formats::parse_m2_global_sequence_bones(bytes) {
             let i = usize::from(g.bone);
             let Some(t) = rig.tracks.get_mut(i) else {
                 continue;
@@ -330,27 +330,27 @@ impl SkyRig {
 /// row for rotation/scale) and its colour track, each seeded at `t = 0` like the shared lane.
 #[derive(Default)]
 pub(crate) struct SkyMatLane {
-    pub(crate) uv: Option<(u16, [f32; 2], Arc<benilla_formats::UvAnim>)>,
+    pub(crate) uv: Option<(u16, [f32; 2], Arc<formats::UvAnim>)>,
     pub(crate) affine: Option<(u16, AffineLoops)>,
-    pub(crate) tint: Option<(u16, [f32; 3], Arc<benilla_formats::RgbAnim>)>,
+    pub(crate) tint: Option<(u16, [f32; 3], Arc<formats::RgbAnim>)>,
     /// Stage 1's translation row (absolute, no seed) and affine row.
-    pub(crate) stage1_uv: Option<(u16, benilla_formats::UvAnim)>,
+    pub(crate) stage1_uv: Option<(u16, formats::UvAnim)>,
     pub(crate) stage1_affine: Option<(u16, AffineLoops)>,
 }
 
 /// The rotation and scaling channels of a texture transform, slot 0's loops.
 pub(crate) struct AffineLoops {
-    pub(crate) rot: Option<benilla_formats::KeyAnim<[f32; 4]>>,
-    pub(crate) scale: Option<benilla_formats::KeyAnim<[f32; 2]>>,
+    pub(crate) rot: Option<formats::KeyAnim<[f32; 4]>>,
+    pub(crate) scale: Option<formats::KeyAnim<[f32; 2]>>,
 }
 
 impl SkyMatLane {
     /// Allocate the rows for a batch and write their slots into every material it draws with
     /// (`anim_rows.x` UV, `.y` tint, `.z` affine). A full table leaves the batch at its seed.
     pub(crate) fn register(
-        sub: &benilla_formats::RenderSubmesh,
-        uv: Option<Arc<benilla_formats::UvAnim>>,
-        tint: Option<Arc<benilla_formats::RgbAnim>>,
+        sub: &formats::RenderSubmesh,
+        uv: Option<Arc<formats::UvAnim>>,
+        tint: Option<Arc<formats::RgbAnim>>,
         table: &mut crate::mat_anim_table::MatAnimTable,
         materials: &mut Assets<benilla_assets::materials::WowModelMaterial>,
         mats: &mut [Handle<benilla_assets::materials::WowModelMaterial>],
@@ -586,12 +586,12 @@ mod tests {
     /// The Caverns of Time belts: the general rig reproduces the rigid spin the old lane drew.
     #[test]
     fn the_caverns_belts_spin_as_the_bone_spin_does() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::Chain::open(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::Chain::open(&data).expect("open chain");
         const SKY: &str = "Environments\\Stars\\CavernsOfTimeSky.m2";
         let bytes = chain.read_file(SKY).expect("read the sky");
         let rig = SkyRig::from_bytes(&bytes);
-        let spins = benilla_formats::m2_bone_spins(&bytes);
+        let spins = formats::m2_bone_spins(&bytes);
         assert!(!spins.is_empty());
         for t in [0.0f32, 3.3, 17.0, 50.0] {
             let pose = rig.pose(rig.band_time(t), f64::from(t));

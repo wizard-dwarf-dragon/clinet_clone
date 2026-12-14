@@ -154,8 +154,8 @@ pub(super) fn bind_target_corpse(
 pub(crate) mod fixture {
     use std::collections::HashMap;
 
-    use benilla_formats::{FactionCatalog, FactionTemplate};
     use benilla_protocol::ObjectFields;
+    use formats::{FactionCatalog, FactionTemplate};
 
     use crate::net::ObjectStore;
     use crate::target::Factions;
@@ -200,17 +200,17 @@ pub(crate) mod fixture {
     /// Resurrection on range row 4, 0 to 30 yd.
     pub(crate) fn spells() -> crate::ui_action::Spells {
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([(
             RESURRECTION,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 range_index: 4,
                 targets: 0x8000,
                 ..Default::default()
             },
         )]));
-        spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([(
+        spells.ranges = formats::SpellRangeCatalog::from_rows(HashMap::from([(
             4,
-            benilla_formats::SpellRange {
+            formats::SpellRange {
                 min: 0.0,
                 max: 30.0,
                 flags: 0,

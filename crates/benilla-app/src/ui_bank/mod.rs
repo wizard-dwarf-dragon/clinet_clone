@@ -14,7 +14,7 @@ use crate::ui_session::{close_npc_session_out_of_range, npc_switched, NpcSession
 /// `BankBagSlotPrices.dbc`, the client's own slot prices; absent, the purchase row shows 0 and
 /// the server still charges its own price.
 #[derive(Resource)]
-pub(crate) struct BankPrices(pub(crate) benilla_formats::BankBagSlotPrices);
+pub(crate) struct BankPrices(pub(crate) formats::BankBagSlotPrices);
 
 /// The open bank: the banker from `SMSG_SHOW_BANK`, until a close or a disconnect.
 #[derive(Resource, Default)]

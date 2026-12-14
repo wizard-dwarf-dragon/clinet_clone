@@ -122,7 +122,7 @@ impl WorldPoint<'_, '_> {
 
     /// Which liquid the camera eye is in: water reads the zone's underwater slot, magma and slime
     /// fixed global rows (`0x6d2371`).
-    pub fn submersion(&self) -> benilla_formats::Submersion {
+    pub fn submersion(&self) -> formats::Submersion {
         self.underwater.0
     }
 
@@ -131,7 +131,7 @@ impl WorldPoint<'_, '_> {
     /// space. `None` is the client's `-1`: silent, no print, no fallback to the other leg.
     pub fn terrain_type(
         &self,
-        catalog: &benilla_formats::FootstepCatalog,
+        catalog: &formats::FootstepCatalog,
         who: Subject,
         pos: Vec3,
     ) -> Option<u32> {
@@ -184,7 +184,7 @@ impl WorldPoint<'_, '_> {
     /// The `WMOAreaTable` row of the player's room (its `AreaTable` id and audio keys), by
     /// exact group row, then the whole-WMO default, then name set 0; `None` in the open world or
     /// without client data.
-    pub fn interior_row(&self) -> Option<benilla_formats::WmoArea> {
+    pub fn interior_row(&self) -> Option<formats::WmoArea> {
         let keys = self.interior()?;
         let areas = self.wmo_areas.as_ref()?;
         areas
@@ -200,8 +200,8 @@ impl WorldPoint<'_, '_> {
         &self,
     ) -> Option<(
         crate::wmo_portal::WmoInteriorKeys,
-        Option<benilla_formats::WmoArea>,
-        Option<benilla_formats::WmoArea>,
+        Option<formats::WmoArea>,
+        Option<formats::WmoArea>,
     )> {
         let keys = self.area_interior()?;
         let areas = self.wmo_areas.as_ref()?;

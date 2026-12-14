@@ -163,7 +163,7 @@ struct CacheStats {
 
 /// The two stores a font path can come from: the patch chain, then the AddOns folder.
 struct FontSource {
-    chain: Arc<Mutex<benilla_formats::Chain>>,
+    chain: Arc<Mutex<formats::Chain>>,
     /// `ui_script::addons::root()`; `None` under `$WOW_CAPTURE`, which keeps a capture hermetic.
     loose_root: Option<std::path::PathBuf>,
 }
@@ -820,8 +820,8 @@ fn read_font_bytes(source: &FontSource, path: &str) -> Option<Vec<u8>> {
 /// or when the chain or a face will not open, and every caller then skips.
 #[cfg(test)]
 pub(crate) fn test_engine(dpi: f32) -> Option<TextEngine> {
-    let data = benilla_formats::wow_data()?;
-    let chain = benilla_formats::open_chain(&data).ok()?;
+    let data = formats::wow_data()?;
+    let chain = formats::open_chain(&data).ok()?;
     let mut font_system = client_font_system();
     let mut faces: Vec<Face> = Vec::new();
     let mut path_to_face = HashMap::new();

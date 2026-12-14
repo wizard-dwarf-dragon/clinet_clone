@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use benilla_assets::coords::wow_to_bevy;
-use benilla_formats::RenderSubmesh;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
+use formats::RenderSubmesh;
 
 use super::WorldObject;
 
@@ -539,7 +539,7 @@ mod tests {
         .expect("the posed pick must hit the WOW-attributed mesh");
         assert!((t - 3.0).abs() < 1e-5);
     }
-    use benilla_formats::RenderSubmesh;
+    use formats::RenderSubmesh;
 
     const TRI: [Vec3; 3] = [
         Vec3::new(-1.0, 0.0, -1.0),
@@ -806,10 +806,10 @@ mod tests {
     fn billboard_card_picks_pivot_centred() {
         let mut sub = wow_tri();
         // Pivot at WoW (0, 0, 3) → Bevy (0, 3, 0): the baked card shifts down 3 in model-local y.
-        sub.billboard = Some(benilla_formats::Billboard {
+        sub.billboard = Some(formats::Billboard {
             pivot: [0.0, 0.0, 3.0],
             bone: 0,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             scale_anim: None,
             seq_translations: Vec::new(),
         });

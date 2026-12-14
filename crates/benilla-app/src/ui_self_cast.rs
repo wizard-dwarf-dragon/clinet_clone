@@ -331,7 +331,7 @@ mod tests {
             }]);
         }
         // Fireball-shaped: the ordinary 133/1500 GCD pair, armed at the send.
-        let spell = benilla_formats::SpellDisplay {
+        let spell = formats::SpellDisplay {
             start_recovery_category: 133,
             start_recovery_ms: 1_500,
             ..Default::default()

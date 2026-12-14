@@ -3,7 +3,7 @@
 //!
 //! **Why the `ui_` name**: `feed_race_info` pushes a model value into the VM, which is feed work,
 //! and `tests/ui_script_wall.rs` only lets the `ui_*` family hold `UiScript`. It was briefly
-//! `chr_races.rs` (note `benilla-formats`'s own `chr_races.rs` is a different thing — the DBC
+//! `chr_races.rs` (note `formats`'s own `chr_races.rs` is a different thing — the DBC
 //! reader this consumes).
 //!
 //! Read rather than carried because a modified realm's copy is the authority on what a race is
@@ -30,8 +30,8 @@ use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::ChrRaces;
 use benilla_ui::script::{RaceInfo, UiScript};
+use formats::ChrRaces;
 
 /// A race id to its `ChrRaces.dbc` `name_lang` and `clientFileString`, as [`chain_race_names`]
 /// hands them out.
@@ -56,7 +56,7 @@ fn pick_race_names(rows: Option<&RaceNameRows>, race: u8) -> Option<(&str, &str)
     (!name.is_empty() && !file.is_empty()).then_some((name.as_str(), file.as_str()))
 }
 
-/// The parsed table; [`benilla_formats::ChrRaces`] documents the two columns read.
+/// The parsed table; [`formats::ChrRaces`] documents the two columns read.
 #[derive(Resource)]
 pub(crate) struct ChrRaceTable(pub(crate) ChrRaces);
 
@@ -76,7 +76,7 @@ fn load_chr_races(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_chr_races(&mut chain)
+        formats::load_chr_races(&mut chain)
     };
     match loaded {
         Ok(table) => {
@@ -158,7 +158,7 @@ pub(crate) fn seed_race_info(script: &mut UiScript, table: &ChrRaceTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::ChrRace;
+    use formats::ChrRace;
 
     fn rows(pairs: &[(u8, &str, &str)]) -> RaceNameRows {
         pairs

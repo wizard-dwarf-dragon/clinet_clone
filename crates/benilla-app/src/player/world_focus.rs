@@ -112,7 +112,7 @@ pub(super) fn release_post_snap_hold(
     // a free-fly eye) the release and the stale-clear are refused and only the backstop runs.
     let focus_matches = p.focus_tile.is_some_and(|t| {
         let wow = benilla_assets::coords::bevy_to_wow(player.pos);
-        let (tx, ty) = benilla_formats::world_to_tile(wow[0], wow[1]);
+        let (tx, ty) = formats::world_to_tile(wow[0], wow[1]);
         t == (tx as i32, ty as i32)
     });
     // Residency means this map's own tile (a WMO-only map's one building) is spawned, which a
@@ -193,7 +193,7 @@ mod tests {
     /// The tile under `Player::default()`: the `focus_tile` when focus and avatar agree.
     fn own_tile() -> (i32, i32) {
         let wow = benilla_assets::coords::bevy_to_wow(Player::default().pos);
-        let (tx, ty) = benilla_formats::world_to_tile(wow[0], wow[1]);
+        let (tx, ty) = formats::world_to_tile(wow[0], wow[1]);
         (tx as i32, ty as i32)
     }
 

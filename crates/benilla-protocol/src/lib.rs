@@ -1,5 +1,5 @@
 //! The WoW 1.12.1 (build 5875) wire protocol: [`auth`] for realmd (login protocol version 3),
-//! [`world`] and [`events`] for the world server. SRP6 and the header crypto are `benilla-srp`'s.
+//! [`world`] and [`events`] for the world server. SRP6 and the header crypto are `srp`'s.
 
 pub mod auth;
 pub mod events;
@@ -26,7 +26,7 @@ pub use world::{
 use std::net::{SocketAddr, TcpStream};
 
 use anyhow::{anyhow, Context, Result};
-use benilla_srp::{NormalizedString, PublicKey, SrpClientChallenge, SESSION_KEY_LENGTH};
+use srp::{NormalizedString, PublicKey, SrpClientChallenge, SESSION_KEY_LENGTH};
 
 /// The port a stock vmangos `realmd` listens on.
 pub const AUTH_PORT: u16 = 3724;

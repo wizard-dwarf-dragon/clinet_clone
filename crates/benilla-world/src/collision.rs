@@ -153,7 +153,7 @@ impl WorldCollision<'_, '_> {
     ///   eye sees.
     ///
     /// The reference draws the same line: its BSP ray walk rejects `0x08` where its walking box
-    /// query keeps it (`benilla_formats`'s `accumulate_wmo_group_camera_collision_split`).
+    /// query keeps it (`formats`'s `accumulate_wmo_group_camera_collision_split`).
     pub fn weather_filter() -> SpatialQueryFilter {
         SpatialQueryFilter::from_mask(LayerMask(
             CollisionLayer::Default.to_bits() | CollisionLayer::Camera.to_bits(),

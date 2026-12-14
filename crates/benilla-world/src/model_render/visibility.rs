@@ -425,7 +425,7 @@ mod tests {
     use super::*;
     use crate::billboard::BillboardCard;
     use benilla_assets::BillboardInfo;
-    use benilla_formats::{BillboardKind, ModelBlend};
+    use formats::{BillboardKind, ModelBlend};
 
     #[test]
     fn a_card_follows_its_owners_verdict() {

@@ -1521,8 +1521,8 @@ fn upload_reflect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::LiquidKind;
     use benilla_world::liquid::LiquidSource;
+    use formats::LiquidKind;
 
     /// The block's layout is the shader's `WaterReflect`: twelve shared rows, the probe slot array,
     /// then the dome's seven rows. A lane written past the probe block, or a probe block that grew

@@ -512,8 +512,8 @@ mod tests {
     }
 
     /// One batch's per-sequence alpha, as the bake emits it: slot 0 hidden, slot 1 visible.
-    fn two_seq_alpha() -> std::sync::Arc<benilla_formats::AlphaAnim> {
-        let hidden = benilla_formats::ScalarAnim {
+    fn two_seq_alpha() -> std::sync::Arc<formats::AlphaAnim> {
+        let hidden = formats::ScalarAnim {
             period: 0.0,
             step: true,
             wrap: true, // period 0: a constant has no clock
@@ -521,12 +521,12 @@ mod tests {
             keys: vec![(0.0, 0.0)],
         };
         std::sync::Arc::new(
-            benilla_formats::AlphaAnim::new(vec![
-                benilla_formats::AlphaSeq {
+            formats::AlphaAnim::new(vec![
+                formats::AlphaSeq {
                     color: None,
                     weight: Some(hidden),
                 },
-                benilla_formats::AlphaSeq::default(),
+                formats::AlphaSeq::default(),
             ])
             .expect("a hiding sequence is worth carrying"),
         )

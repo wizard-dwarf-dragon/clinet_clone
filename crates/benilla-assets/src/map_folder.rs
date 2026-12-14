@@ -51,7 +51,7 @@ pub(crate) fn find(
         folder,
         std::env::var_os(env_var).map(PathBuf::from),
         preferred,
-        benilla_formats::search_bases(),
+        formats::search_bases(),
         data_dir,
     )
     .into_iter()

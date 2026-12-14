@@ -5,11 +5,11 @@
 //! filter, the composited body, the cloak, and the helm, shoulders and held weapons as riders
 //! (the select build `0x472950` holds weapons in the hands, `0x47a0c0`).
 
-use benilla_formats::CharSkinSlot;
 use benilla_protocol::{
     CharEnumItem, CHARACTER_FLAG_GHOST, CHARACTER_FLAG_HIDE_CLOAK, CHARACTER_FLAG_HIDE_HELM,
 };
 use bevy::prelude::*;
+use formats::CharSkinSlot;
 
 use crate::portrait::{
     BoothTwins, DressUpBake, DressUpBakes, DressUpLook, DressUpPreview, GhostKit, GlueLook,
@@ -74,7 +74,7 @@ pub(in crate::entities) struct PreviewSpec {
     pub(in crate::entities) facial_hair: u8,
     /// Worn ItemDisplayInfo ids by `EQUIPMENT_SLOT_*`.
     pub(in crate::entities) equipment: [CharEnumItem; 19],
-    pub(in crate::entities) emblem: Option<benilla_formats::GuildEmblem>,
+    pub(in crate::entities) emblem: Option<formats::GuildEmblem>,
     /// `CHARACTER_FLAG_*` bits; only hide-helm and hide-cloak are read.
     pub(in crate::entities) flags: u32,
     /// `false` for the select mannequin, whose equipment loop skips the ranged slot (`0x472950`,
@@ -560,7 +560,7 @@ struct GhostArm {
 /// `StartAlphaFade`.
 fn glue_ghost_arm(
     body: &super::super::DisplayModel,
-    visuals: &benilla_formats::SpellVisualCatalog,
+    visuals: &formats::SpellVisualCatalog,
     fx: &mut super::super::spell_fx::SpellFx,
     asset_server: &AssetServer,
     pending: &mut bool,
@@ -589,7 +589,7 @@ fn glue_ghost_arm(
     for (tag, effect_id) in kit_row.effects() {
         // The select build hangs models on the character alone (`0x472780` to `0x712f70`), so a
         // world-planted effect has nowhere to go.
-        if tag == benilla_formats::WORLD_EFFECT_TAG {
+        if tag == formats::WORLD_EFFECT_TAG {
             continue;
         }
         let Some(path) = visuals.effect_path(effect_id) else {
@@ -1217,10 +1217,10 @@ mod tests {
     /// one effect slot, at Base (`0x13`); `0x472780` rejects the other eight `-1`s.
     #[test]
     fn the_shipped_ghost_kit_decodes_to_the_verified_row() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open the install's MPQ chain");
-        let catalog = benilla_formats::load_spell_visual_catalog(&mut chain)
-            .expect("SpellVisual/SpellVisualKit");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open the install's MPQ chain");
+        let catalog =
+            formats::load_spell_visual_catalog(&mut chain).expect("SpellVisual/SpellVisualKit");
         let kit = catalog
             .kit(GLUE_GHOST_KIT)
             .expect("the reference hard-codes kit 989; the shipped table has it");
@@ -1260,14 +1260,14 @@ mod tests {
     #[test]
     fn a_pet_carries_every_emitter_its_display_authored() {
         let emitter = |bone: u16, billboard: Option<u16>| benilla_assets::ModelEmitter {
-            def: benilla_formats::ParticleEmitterDef {
+            def: formats::ParticleEmitterDef {
                 bone,
                 ..benilla_world::testing::plain_particle_def()
             },
             texture: None,
             bone_pivot: [0.0; 3],
             billboard: billboard.map(|b| benilla_assets::EmitterBillboard {
-                kind: benilla_formats::BillboardKind::Spherical,
+                kind: formats::BillboardKind::Spherical,
                 pivot: [0.0, 0.0, 1.0],
                 bone: b,
             }),

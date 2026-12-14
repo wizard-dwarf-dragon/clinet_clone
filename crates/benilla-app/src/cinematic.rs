@@ -2,7 +2,7 @@
 //!
 //! A cinematic is an in-engine camera flight: the trigger's `CinematicSequences.dbc` row names its
 //! `CinematicCamera.dbc` shots, each an eye/target/roll path in a `Cameras\*.m2`, evaluated by
-//! [`benilla_formats::CinematicPath`]. This module is the playback.
+//! [`formats::CinematicPath`]. This module is the playback.
 //!
 //! - A trigger before the world is up waits in a single-slot latch (`0xc4d75c`), last write wins,
 //!   and starts when the world-load gate opens (`0x5deb78`); here the gate is the loading screen.
@@ -27,11 +27,11 @@
 use std::time::Duration;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::{CinematicCatalog, CinematicPath};
 use benilla_ui::script::UiScript;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
+use formats::{CinematicCatalog, CinematicPath};
 
 use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
@@ -257,7 +257,7 @@ fn drive_letterbox(
 fn load_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let mut chain = assets.chain.lock_recover();
-    match benilla_formats::load_cinematics(&mut chain) {
+    match formats::load_cinematics(&mut chain) {
         Ok(cat) => {
             info!(
                 "cinematic: {} sequences, {} cameras",

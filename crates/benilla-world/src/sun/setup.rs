@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::LockRecover;
 use benilla_assets::WorldAssets;
-use benilla_formats::load_m2_mesh;
+use formats::load_m2_mesh;
 
 use super::materials::{CelestialExt, CelestialMaterial, StarExt, StarMaterial, DISC_HORIZON_FADE};
 use super::mesh::{quad_mesh, radial_sprite, star_field_mesh};

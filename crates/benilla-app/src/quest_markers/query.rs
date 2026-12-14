@@ -605,9 +605,9 @@ mod tests {
         const TPL_FRIENDLY: u32 = 35;
         const TPL_MONSTER: u32 = 14;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_faction_catalog(&mut chain).expect("dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_faction_catalog(&mut chain).expect("dbc");
 
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();

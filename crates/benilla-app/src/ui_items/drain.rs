@@ -1372,7 +1372,7 @@ mod bind_confirm_tests {
     /// input pass, where the reference defers inside the call. A later cursor change retires it.
     #[test]
     fn placing_a_boe_on_the_doll_asks_and_survives_its_own_cursor_update() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_on_the_doll();
         assert!(
             rx.try_iter().next().is_none(),
@@ -1433,7 +1433,7 @@ mod bind_confirm_tests {
     /// The accept re-issues the place (1.12 has no confirm opcode); `suppress` stops a second ask.
     #[test]
     fn accepting_re_issues_the_place_and_does_not_ask_again() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_on_the_doll();
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -1480,7 +1480,7 @@ mod bind_confirm_tests {
     /// already free.
     #[test]
     fn cancelling_sends_nothing_and_the_doubled_cancel_is_harmless() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_on_the_doll();
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -1506,7 +1506,7 @@ mod bind_confirm_tests {
     /// The equip predicate is `bonding == 2` alone, with no quality leg (`0x5e0e54`).
     #[test]
     fn only_bind_on_equip_defers_the_place() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         for (bonding, why) in [
             (0u32, "no bind"),
             (1, "bind on PICKUP is the loot arm's value, not this one"),
@@ -1530,7 +1530,7 @@ mod bind_confirm_tests {
 
     #[test]
     fn a_white_bind_on_equip_item_still_asks() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_with(2, 1, false);
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -1545,7 +1545,7 @@ mod bind_confirm_tests {
     /// `0x5da2c0`, the predicate the tooltip's Soulbound override also uses.
     #[test]
     fn an_already_bound_item_places_without_asking() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_with(2, 4, true);
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -1560,7 +1560,7 @@ mod bind_confirm_tests {
     /// The auto-equip arm (`0x5e1480`, event 289): the same predicate and re-issue, its own dialog.
     #[test]
     fn auto_equipping_a_boe_asks_and_the_accept_re_issues() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<PendingItemOps>()
@@ -1647,7 +1647,7 @@ mod bind_confirm_tests {
     /// The `0x5ea930` conjunct, driven by its level leg.
     #[test]
     fn an_unusable_item_is_never_asked_about() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = place_the_axe_with(2, 4, false);
         // A real player level (the fixture's 0 declines to judge) and a template it refuses.
         {
@@ -1783,7 +1783,7 @@ mod bind_confirm_tests {
 
     #[test]
     fn right_clicking_a_bind_on_use_item_asks_before_using_it() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = right_click_a_bind_on_use_item(false);
         assert!(
             rx.try_iter().next().is_none(),
@@ -1820,7 +1820,7 @@ mod bind_confirm_tests {
 
     #[test]
     fn a_bind_on_use_item_with_no_on_use_spell_still_asks() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let (mut app, rx) = right_click_a_bind_on_use_item(true);
         app.world_mut()
             .non_send_resource_mut::<UiScript>()

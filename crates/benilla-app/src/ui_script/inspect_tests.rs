@@ -141,7 +141,7 @@ fn armed() -> UiScript {
 /// The window, its 19 slots and the model pane load with no errors.
 #[test]
 fn shipped_inspect_frame_loads_clean() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     // The files `armed` loads, in the same order.
     load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
@@ -190,7 +190,7 @@ fn shipped_inspect_frame_loads_clean() {
 /// Out of range, `InspectUnit` neither requests nor opens; in range it does both.
 #[test]
 fn inspect_unit_refuses_out_of_range() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = armed();
     // 11 yards (d² = 121), past the 100.0 threshold.
     s.set_unit_reach(HashMap::from([("target".to_string(), reach(121.0))]));
@@ -223,7 +223,7 @@ fn inspect_unit_refuses_out_of_range() {
 /// `CheckInteractDistance` admits only when `d² < table[type - 1]` (`0x48bb0a`), so 100.0 is out.
 #[test]
 fn range_predicates_transcribe_the_verified_thresholds() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = armed();
     for (d2, can_inspect, interact1) in [
         (99.9_f64, true, true),
@@ -307,7 +307,7 @@ fn range_predicates_transcribe_the_verified_thresholds() {
 /// The inspected token reads the foreign view, and `"player"` still reads our own equipment.
 #[test]
 fn inventory_bindings_route_by_unit_token() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = armed();
     s.set_inventory_slots(own_slots());
 
@@ -340,7 +340,7 @@ fn inventory_bindings_route_by_unit_token() {
 /// `UNIT_INVENTORY_CHANGED` repaint, the rotate buttons and `ClearInspectPlayer` on close.
 #[test]
 fn shipped_inspect_frame_drives_end_to_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = armed();
 
     assert!(!s.eval::<bool>("return InspectFrame:IsVisible()").unwrap());
@@ -461,7 +461,7 @@ fn shipped_inspect_frame_drives_end_to_end() {
 /// is reached only by calling it directly.
 #[test]
 fn the_active_tab_is_inert_and_toggle_inspect_closes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = armed();
     s.run(r#"InspectUnit("target")"#).unwrap();
     let _ = s.take_sounds();
@@ -493,7 +493,7 @@ fn the_active_tab_is_inert_and_toggle_inspect_closes() {
 /// outside the hidden window's own tabs, so only an addon or a macro gets here.
 #[test]
 fn toggle_inspect_reopens_after_a_close_and_raises_like_the_reference() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = armed();
     s.run(r#"InspectUnit("target")"#).unwrap();
     s.run(r#"ToggleInspect("InspectPaperDollFrame")"#).unwrap();

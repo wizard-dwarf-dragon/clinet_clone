@@ -2,7 +2,7 @@
 //! ranged auto-repeat shots (`0x4e6990`). A weapon swap changes the icon without touching the
 //! action table, so the feed refreshes these every frame.
 
-use benilla_formats::SpellDisplay;
+use formats::SpellDisplay;
 
 use crate::creature_anim::UNIT_FLAG_DISARMED;
 use crate::entities::ItemDisplays;
@@ -46,7 +46,7 @@ fn main_hand_item(
 /// icon, then `Spell-Reset` for an empty hand.
 pub(crate) fn melee_auto_attack_icon(
     store: &ObjectStore,
-    forms: &std::collections::HashMap<u32, benilla_formats::ShapeshiftForm>,
+    forms: &std::collections::HashMap<u32, formats::ShapeshiftForm>,
     objects: &Objects,
     items: &Items,
     icons: Option<&ItemDisplays>,
@@ -103,7 +103,7 @@ pub(super) fn substitutes_weapon_icon(spell: &SpellDisplay) -> bool {
 pub(super) fn auto_attack_icon(
     spell: &SpellDisplay,
     store: Option<&ObjectStore>,
-    forms: &std::collections::HashMap<u32, benilla_formats::ShapeshiftForm>,
+    forms: &std::collections::HashMap<u32, formats::ShapeshiftForm>,
     objects: &Objects,
     items: &Items,
     icons: Option<&ItemDisplays>,
@@ -125,8 +125,8 @@ pub(super) fn auto_attack_icon(
 mod tests {
     use std::collections::HashMap;
 
-    use benilla_formats::{ItemDisplay, ItemDisplayCatalog, ShapeshiftForm};
     use benilla_protocol::messages::{ItemInfo, ObjectFields};
+    use formats::{ItemDisplay, ItemDisplayCatalog, ShapeshiftForm};
 
     use super::*;
     use crate::items::TestDeps;

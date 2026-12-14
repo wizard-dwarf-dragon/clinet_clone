@@ -3,7 +3,7 @@
 
 use benilla_protocol::auth;
 
-const N: [u8; 32] = benilla_srp::LARGE_SAFE_PRIME_LITTLE_ENDIAN;
+const N: [u8; 32] = srp::LARGE_SAFE_PRIME_LITTLE_ENDIAN;
 
 /// The `crc_salt` a mangos-family realmd sends: its fixed `VersionChallenge` bytes.
 const CRC_SALT: [u8; 16] = [

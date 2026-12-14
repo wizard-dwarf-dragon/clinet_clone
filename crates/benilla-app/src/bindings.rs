@@ -1553,7 +1553,7 @@ mod tests {
     /// notch, then the bound chord dispatching.
     #[test]
     fn a_wheel_notch_binds_through_the_real_page_and_then_dispatches() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let by_name =
             |n: &str| Cmd(SPECS.iter().position(|s| s.name == n).expect("registered") as u16);
         let mut s = crate::ui_script::keybindings_tests::harness();
@@ -2157,7 +2157,7 @@ mod tests {
     /// interface loads through [`crate::ui_script::load_default_ui`], so it needs client data.
     #[test]
     fn b_opens_the_backpack_and_shift_b_opens_every_bag() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut script = UiScript::new().expect("VM");
         script.register_bindings(&registry_commands());
         script.set_screen_size(1024.0, 768.0);

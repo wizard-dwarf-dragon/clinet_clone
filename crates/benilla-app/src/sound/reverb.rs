@@ -12,7 +12,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::SoundProviderCatalog;
+use formats::SoundProviderCatalog;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
@@ -28,7 +28,7 @@ fn load_providers(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_sound_provider_catalog(&mut chain)
+        formats::load_sound_provider_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

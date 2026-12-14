@@ -121,7 +121,7 @@ pub(crate) fn material_variant(
         // Fog off, keeping every surface bit `specialize` keys on.
         benilla_world::model_render::set_fog_colour(
             &mut twin.extension,
-            benilla_render::FogColor::Off,
+            render_records::FogColor::Off,
         );
     }
     let handle = materials.add(twin);

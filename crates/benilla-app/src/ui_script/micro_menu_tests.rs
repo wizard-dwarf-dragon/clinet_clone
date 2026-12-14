@@ -63,7 +63,7 @@ fn left_of(s: &UiScript, name: &str) -> f64 {
 /// (`MainMenuBarMicroButtons.lua:139`), so past its first pass at 10+ the tail sits 1 px right.
 #[test]
 fn the_micro_row_sits_where_the_reference_puts_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.resolve();
 
@@ -97,7 +97,7 @@ fn the_micro_row_sits_where_the_reference_puts_it() {
 /// `HitRectInsets top="18"` (`MainMenuBarMicroButtons.xml:8`): the art fills the lower 40 of 58.
 #[test]
 fn the_transparent_top_of_a_micro_button_does_not_capture_the_mouse() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.resolve();
 
@@ -119,7 +119,7 @@ fn the_transparent_top_of_a_micro_button_does_not_capture_the_mouse() {
 /// region shows a face; pushing swaps the window and dims it (`MainMenuBarMicroButtons.lua:109`).
 #[test]
 fn the_character_button_carries_the_player_portrait_through_the_reference_crop() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.resolve();
 
@@ -176,7 +176,7 @@ fn the_character_button_carries_the_player_portrait_through_the_reference_crop()
 /// anchor (`MainMenuBarMicroButtons.lua:133`).
 #[test]
 fn the_talent_button_appears_at_level_ten_and_the_row_closes_up_below_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
 
     set_player_level(&mut s, 9);
@@ -213,7 +213,7 @@ fn the_talent_button_appears_at_level_ten_and_the_row_closes_up_below_it() {
 /// through the engine; a bound label gains its key on `UPDATE_BINDINGS`.
 #[test]
 fn every_micro_button_hovers_with_its_reference_explanation() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("SHOW_NEWBIE_TIPS = \"1\"").unwrap();
     s.register_bindings(&crate::bindings::registry_commands());
@@ -311,7 +311,7 @@ fn every_micro_button_hovers_with_its_reference_explanation() {
 /// button for 60 s unless the character sheet is open (`MainMenuBarMicroButtons.lua:120`).
 #[test]
 fn a_micro_button_pushes_while_its_panel_is_open_and_the_talent_button_pulses_on_a_ding() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // A player exists before the manifest loads; the sheet formats its race and class.

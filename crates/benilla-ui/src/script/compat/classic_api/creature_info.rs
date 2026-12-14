@@ -56,7 +56,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
     // GetRaceInfo(raceID) → { raceID, raceName, clientFileString }, nil for an id with no row.
-    // The two strings come from the player's own `ChrRaces.dbc` (see `benilla-formats`'
+    // The two strings come from the player's own `ChrRaces.dbc` (see `formats`'
     // `chr_races.rs`), so a realm that renames a race — OctoWoW's row 10 is "High Elf" where
     // Blizzard's is "Blood Elf" — reads correctly here without this client knowing about it.
     t.set(
@@ -79,7 +79,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 
     // GetClassInfo(classID) → { classID, className, classFile }, nil for an id with no row.
     //
-    // Both strings come from the player's own `ChrClasses.dbc` (`benilla-formats`'
+    // Both strings come from the player's own `ChrClasses.dbc` (`formats`'
     // `chr_classes.rs`, fields 5 and 14), not from a table frozen in here: the display name is
     // localized and a modified realm may rename a class. The two are independent columns in the
     // format, though every one of 1.12's nine shipped enUS rows happens to agree up to case — so a

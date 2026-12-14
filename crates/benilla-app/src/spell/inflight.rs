@@ -399,7 +399,7 @@ pub(super) fn local_self_cancel(
     if !esc && !moved {
         return;
     }
-    let flags_open = |pick: fn(&benilla_formats::SpellDisplay) -> bool, spell_id: u32| {
+    let flags_open = |pick: fn(&formats::SpellDisplay) -> bool, spell_id: u32| {
         // An uncataloged spell cancels, as the server interrupts any ordinary cast.
         spells
             .as_ref()
@@ -628,8 +628,8 @@ mod tests {
         use crate::creature_anim::PlaySeq;
         use crate::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
         use crate::ui_cast::feed_cast_bar;
-        use benilla_formats::{SpellCatalog, SpellDisplay};
         use bevy::ecs::system::RunSystemOnce;
+        use formats::{SpellCatalog, SpellDisplay};
         use std::collections::HashMap;
 
         const ARCANE_MISSILES: u32 = 5143;

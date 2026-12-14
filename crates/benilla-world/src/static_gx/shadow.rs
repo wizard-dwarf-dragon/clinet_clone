@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use benilla_formats::RenderSubmesh;
+use formats::RenderSubmesh;
 
 use super::{GxCell, GxItem, StaticGx};
 
@@ -239,8 +239,8 @@ impl ShadowSources {
 mod tests {
     use super::super::testkit::{batch, tri};
     use super::*;
-    use benilla_formats::ModelBlend;
     use bevy::camera::primitives::Aabb;
+    use formats::ModelBlend;
 
     fn solid_tris(gx: &StaticGx, center: Vec3, reach: f32) -> usize {
         gx.shadow_sources(center, reach).build().indices.len() / 3

@@ -2055,9 +2055,9 @@ mod inside_a_hull {
     #[test]
     fn galens_cage_from_the_shipped_hull_grounds_him_inside() {
         use benilla_assets::coords::wow_to_bevy;
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let hull = benilla_formats::load_m2_collision_hull(&mut chain, "World\\Goober\\G_Cage.mdx")
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let hull = formats::load_m2_collision_hull(&mut chain, "World\\Goober\\G_Cage.mdx")
             .expect("the cage hull");
         assert_eq!(hull.positions.len(), 8, "one box");
         let verts: Vec<Vec3> = hull.positions.iter().map(|p| wow_to_bevy(*p)).collect();

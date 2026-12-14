@@ -1,12 +1,12 @@
 //! The trainer feed's tests: the laws, service resolution, the snapshot and the re-evaluator.
 
 use super::*;
-use benilla_formats::{
+use benilla_protocol::messages::trainer_spell_state;
+use benilla_ui::script::TrainerTooltip;
+use formats::{
     ItemDisplay, ItemDisplayCatalog, SpellDisplay, SPELL_ATTR_IS_TRADESKILL,
     SPELL_EFFECT_CREATE_ITEM, SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL,
 };
-use benilla_protocol::messages::trainer_spell_state;
-use benilla_ui::script::TrainerTooltip;
 use std::collections::HashMap;
 
 /// An empty spell catalog, as before `Spell.dbc` loads.
@@ -237,9 +237,9 @@ fn trainer_icon_is_nil_until_the_product_template_lands_and_asks_once() {
 /// it teaches, 2847 the sword it makes. Skips without client data.
 #[test]
 fn trainer_icon_on_real_data_reaches_for_the_crafted_item() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let spells = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let spells = formats::load_spell_catalog(&mut chain).expect("load Spell");
 
     // The two textures a wrong law produces.
     let wrapper_icon = spells.get(2756).unwrap().icon.clone();
@@ -285,10 +285,10 @@ fn trainer_icon_on_real_data_reaches_for_the_crafted_item() {
 /// taught 78 (Arms, 26) while the buy id stays 1605. Skips without client data.
 #[test]
 fn resolve_hops_the_learn_wrapper_to_the_taught_ability() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let spells = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell");
-    let skills = benilla_formats::load_skill_line_catalog(&mut chain).expect("load skill lines");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let spells = formats::load_spell_catalog(&mut chain).expect("load Spell");
+    let skills = formats::load_skill_line_catalog(&mut chain).expect("load skill lines");
 
     let svc = resolve_service(
         &wire(1605, trainer_spell_state::GREEN, 10, 1, 0),
@@ -314,10 +314,10 @@ fn resolve_hops_the_learn_wrapper_to_the_taught_ability() {
 /// teaching 2018 "Blacksmithing"/"Apprentice". Skips without client data.
 #[test]
 fn display_name_is_the_wire_spell_not_the_taught_one() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let spells = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell");
-    let skills = benilla_formats::load_skill_line_catalog(&mut chain).expect("load skill lines");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let spells = formats::load_spell_catalog(&mut chain).expect("load Spell");
+    let skills = formats::load_skill_line_catalog(&mut chain).expect("load skill lines");
 
     // A Blacksmithing trainer's learn row as the wire carries it (reqLevel 5, no skill gate).
     let svc = resolve_service(
@@ -443,9 +443,9 @@ fn ability_req_met_tracks_known_spells_not_the_service_category() {
 /// Skips without client data.
 #[test]
 fn ability_req_shows_the_required_rank_on_real_data() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let spells = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let spells = formats::load_spell_catalog(&mut chain).expect("load Spell");
 
     let mut w = wire(846, trainer_spell_state::RED, 100, 20, 0);
     w.req_spells = [78, 0, 0]; // Heroic Strike Rank 1
@@ -677,7 +677,7 @@ mod re_derive {
     //! The re-evaluator, one test per leg of `0x4d7d40`, on synthetic catalogs.
     use super::super::reeval::{re_derive, PetView, PlayerView, SkillSlot};
     use super::*;
-    use benilla_formats::{LearnEffect, SlaInfo, SpellDisplay};
+    use formats::{LearnEffect, SlaInfo, SpellDisplay};
     use std::collections::HashMap;
 
     const BLACKSMITHING: u32 = 164;
@@ -1048,8 +1048,8 @@ mod re_derive {
 /// client data.
 #[test]
 fn the_group_header_keys_resolve_in_the_real_global_strings() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");

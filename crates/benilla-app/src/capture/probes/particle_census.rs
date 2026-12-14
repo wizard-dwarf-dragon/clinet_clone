@@ -113,7 +113,7 @@ fn fire_particle_census(
             })
             .unwrap_or_default();
         let d = e.def();
-        // The constant rate, else each slot's key count (`benilla-extract m2anim` has the rest).
+        // The constant rate, else each slot's key count (`extract m2anim` has the rest).
         let rate_keys: Vec<String> = match d.timing.constant_rate() {
             Some(r) => vec![format!("{r:.1}")],
             None => d

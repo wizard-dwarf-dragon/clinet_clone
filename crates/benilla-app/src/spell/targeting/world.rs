@@ -371,16 +371,16 @@ mod tests {
         const ALLY: u64 = 0xF130_0000_0000_0001;
         let (mut world, rx, id) = fixture();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([(
             HEAL,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 range_index: 5,
                 ..Default::default()
             },
         )]));
-        spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([(
+        spells.ranges = formats::SpellRangeCatalog::from_rows(HashMap::from([(
             5,
-            benilla_formats::SpellRange {
+            formats::SpellRange {
                 min: 0.0,
                 max: 30.0,
                 flags: 0,

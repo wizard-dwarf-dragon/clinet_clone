@@ -7,11 +7,11 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{
     M2Model, ModelAnimations, ModelEmitter, ModelSkeleton, ModelSubmesh, WmoModel,
 };
-use benilla_formats::{
-    CharSkinSlot, CollisionMesh, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,
-};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
+use formats::{
+    CharSkinSlot, CollisionMesh, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,
+};
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{m2_url, skin_url, wmo_url};
@@ -30,7 +30,7 @@ pub(super) struct EntityPart {
     pub(super) mesh: Handle<Mesh>,
     /// The resident CPU geometry, cloned onto each part as [`benilla_world::interact::PickMesh`]:
     /// the render forms are `RENDER_WORLD`-only, leaving pickers no mesh to ray-cast.
-    pub(super) geometry: std::sync::Arc<benilla_formats::RenderSubmesh>,
+    pub(super) geometry: std::sync::Arc<formats::RenderSubmesh>,
     /// The static form's build-time bound, the mesh itself being `RENDER_WORLD`-only.
     pub(super) aabb: Option<bevy::camera::primitives::Aabb>,
     /// The skinned form of [`Self::mesh`], which an animated M2 instance draws.
@@ -69,25 +69,25 @@ pub(super) struct EntityPart {
     /// joint palette ([`DisplayModel::welds_billboard`]).
     pub(super) welded_billboard: bool,
     /// The animated material alpha per sequence, colour alpha × transparency weight.
-    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    pub(super) alpha_anim: Option<std::sync::Arc<formats::AlphaAnim>>,
     /// The animated RGB tint (the M2Color track, time-varying only), its first key seeded into the
     /// materials.
-    pub(super) rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    pub(super) rgb_anim: Option<std::sync::Arc<formats::RgbAnim>>,
     /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: four of the five
     /// such batches are empty in slot 0, so a shared material would seed white (Freezing Trap).
-    pub(super) rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+    pub(super) rgb_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 3]>>>,
     /// The texture-transform translation that scrolls the batch's UVs (`0x70b740`).
-    pub(super) uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
+    pub(super) uv_anim: Option<std::sync::Arc<formats::UvAnim>>,
     /// [`Self::uv_anim`] per file sequence slot, only where the slots disagree, so an effect
     /// advancing `Stand` → `Hold` → `Decay` reads the slot it plays.
-    pub(super) uv_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    pub(super) uv_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
     /// The texture transform's rotation loop per file sequence slot, and below it the scaling one;
-    /// three effect models author them (`benilla-extract fxuvscan`), Shield Wall's halo among them.
-    pub(super) uv_rot_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
-    pub(super) uv_scale_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-    /// A flat ground-plane quad ([`benilla_formats::GroundQuad`]), which a base-anchored spell
+    /// three effect models author them (`extract fxuvscan`), Shield Wall's halo among them.
+    pub(super) uv_rot_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 4]>>>,
+    pub(super) uv_scale_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
+    /// A flat ground-plane quad ([`formats::GroundQuad`]), which a base-anchored spell
     /// effect draws as a terrain-draping decal (`benilla_world::ground_fx`).
-    pub(super) ground_quad: Option<benilla_formats::GroundQuad>,
+    pub(super) ground_quad: Option<formats::GroundQuad>,
 }
 
 impl EntityPart {

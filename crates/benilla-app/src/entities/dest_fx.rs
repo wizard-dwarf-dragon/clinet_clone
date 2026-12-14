@@ -25,10 +25,10 @@ const SHARD_MODELS: [&str; 7] = [
 /// The `CharProcType` whose first kit block the emitter chain takes (`0x5d55c0`).
 const PROC_TYPE_SHARD_EMITTER: i32 = 9;
 
-/// `CharParamZero`'s small int ([`benilla_formats::char_proc_small_int`]), clamped into
+/// `CharParamZero`'s small int ([`formats::char_proc_small_int`]), clamped into
 /// [`SHARD_MODELS`]: the client has no bounds check (`mov cl,al` in `0x5d55c0`) and reads past it.
 fn shard_model_index(param0: f32) -> usize {
-    let idx = benilla_formats::char_proc_small_int(param0) as usize;
+    let idx = formats::char_proc_small_int(param0) as usize;
     idx.min(SHARD_MODELS.len() - 1)
 }
 
@@ -79,7 +79,7 @@ pub(super) struct AreaLightPlan {
     /// it), which sizes the pool and is the impact dedupe's test radius.
     radius: f32,
     /// The spell's `Spell.dbc` **School** index — the locale-proof half of the classification
-    /// ([`benilla_formats::area_light_kind`]).
+    /// ([`formats::area_light_kind`]).
     school: u32,
 }
 
@@ -347,7 +347,7 @@ pub(super) fn attach_ground_fx_models(
                     .filter(|_| inst.looping)
             });
             if let Some((anchor, plan)) = plan {
-                let kind = benilla_formats::area_light_kind(
+                let kind = formats::area_light_kind(
                     &inst.path,
                     plan.school,
                     dm.lights.iter().find_map(|l| l.spell.map(|fx| fx.kind)),

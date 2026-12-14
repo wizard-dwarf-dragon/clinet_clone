@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context, Result};
 use bevy::prelude::*;
 use kira::sound::PlaybackState;
 
-use benilla_formats::{sound_kit_flags, SoundKitCatalog};
+use formats::{sound_kit_flags, SoundKitCatalog};
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
@@ -924,7 +924,7 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_sound_kit_catalog(&mut chain)
+        formats::load_sound_kit_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
@@ -1454,7 +1454,7 @@ mod tests {
     /// With all-1 weights every variation plays once per cycle (`0x45bb70`/`0x45bd40`).
     #[test]
     fn depleting_pick_covers_all_variations_each_cycle() {
-        let mut kits = SoundKits::new(benilla_formats::SoundKitCatalog::empty_for_tests());
+        let mut kits = SoundKits::new(formats::SoundKitCatalog::empty_for_tests());
         let weights = [1u32, 1, 1, 1, 1];
         for cycle in 0..3 {
             let mut seen = [false; 5];

@@ -11,12 +11,12 @@
 
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::WmoGroupNav;
-use benilla_formats::{
+use bevy::math::{Affine3A, Mat4, Vec3};
+use formats::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision, load_tile_mesh,
     open_chain, parse_wmo_root, terrain_height_at, wmo_group_footprint_tris, wmo_group_header,
     wmo_root_id, ChunkMesh,
 };
-use bevy::math::{Affine3A, Mat4, Vec3};
 
 use super::{compute_pvs, down_ray_seeds, floor_z_at, terrain_z_local, WmoModel, EXTERIOR};
 
@@ -150,7 +150,7 @@ impl Subject {
 /// Load `internal` from the install as the asset loader builds a WMO's nav and collision
 /// (`benilla-assets::wmo`); with a [`Site`], also its placement and the terrain the down-ray races.
 fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
+    let data = formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
     let mut chain = open_chain(&data).expect("open MPQ chain");
     let placed = site.map(|s| load_placement(&mut chain, s));
     let root_bytes = chain.read(internal).expect("read root wmo");
@@ -174,26 +174,25 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
                 ref_count: 0,
                 area_table_id: 0,
                 fog_indices: [0; 4],
-                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+                group_liquid: formats::NO_GROUP_LIQUID,
             }
         })
         .collect();
     let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
     let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
-    let mut group_footprints: Vec<Option<benilla_formats::FootprintTris>> =
-        (0..n).map(|_| None).collect();
+    let mut group_footprints: Vec<Option<formats::FootprintTris>> = (0..n).map(|_| None).collect();
     let mut cam_pos = Vec::new();
     let mut cam_idx = Vec::new();
     let mut walk_pos = Vec::new();
     let mut walk_idx = Vec::new();
     let mut names = vec![String::new(); n];
-    let mut group_liquids: Vec<Option<benilla_formats::LiquidMesh>> = vec![None; n];
+    let mut group_liquids: Vec<Option<formats::LiquidMesh>> = vec![None; n];
     for gi in 0..n {
         let Ok(gbytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
             continue;
         };
         // The MLIQ surface as the asset loader stores it, for the down-ray's liquid leg.
-        group_liquids[gi] = benilla_formats::wmo_group_liquid_mesh(&gbytes);
+        group_liquids[gi] = formats::wmo_group_liquid_mesh(&gbytes);
         group_footprints[gi] = wmo_group_footprint_tris(&gbytes);
         if let (Some(h), Some(nav)) = (wmo_group_header(&gbytes), group_nav.get_mut(gi)) {
             nav.flags = h.flags;
@@ -222,7 +221,7 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         walk_idx.extend(ci.iter().map(|i| i + base));
         // Leg C's fallback set: the camera-only faces (DETAIL set, NOCAMCOLLIDE clear).
         let (mut dp, mut di): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
-        benilla_formats::accumulate_wmo_group_camera_only_collision(&gbytes, &mut dp, &mut di);
+        formats::accumulate_wmo_group_camera_only_collision(&gbytes, &mut dp, &mut di);
         for t in di.as_chunks::<3>().0 {
             if let (Some(&a), Some(&b), Some(&c)) = (
                 dp.get(t[0] as usize),
@@ -285,7 +284,7 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
 
 /// Resolve a [`Site`]'s MODF placement and gather its 3×3 tile block's terrain, with the transform
 /// built as the streamer builds it (`wow_to_bevy` position, MODF Euler rotation).
-fn load_placement(chain: &mut benilla_formats::Chain, site: &Site) -> Placed {
+fn load_placement(chain: &mut formats::Chain, site: &Site) -> Placed {
     let (cx, cy) = site.tile;
     let mut chunks = Vec::new();
     let mut found = None;
@@ -498,7 +497,7 @@ const OUTSIDE_HEIGHTS: [f32; 4] = [0.5, 1.7, 4.0, 9.0];
 /// column is asserted. A standing point on a tunnel floor, under the hill, still reads inside.
 #[test]
 fn wmo_outside_audit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let subject = load_subject(FARGODEEP.wmo, Some(&FARGODEEP));
     let model = &subject.model;
     let placed = subject.placed.as_ref().expect("placed");
@@ -673,7 +672,7 @@ fn interior_standing_eye(model: &WmoModel, gi: usize) -> Option<[f32; 3]> {
 
 #[test]
 fn wmo_pvs_audit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // An override subject has no known placement, so no terrain leg.
     let over = std::env::var("WOW_AUDIT_WMO").ok();
     let internal = over.clone().unwrap_or_else(|| GOLDSHIRE.wmo.to_string());
@@ -828,7 +827,7 @@ fn wmo_pvs_audit() {
 /// room, and the terrain race must still own the columns above the hilltop lid, ~272 yd up.
 #[test]
 fn wmo_camera_void_audit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let subject = load_subject(DEADMINES.wmo, Some(&DEADMINES));
     // The zone-in head: areatrigger 78's destination (-14.5732, -385.475, 62.4561) + head height,
     // mapped through the MODF placement (uid 170633) into B-local space.
@@ -870,7 +869,7 @@ fn wmo_camera_void_audit() {
 /// and the selector resolving record 2, on a global (WDT `MODF`) WMO.
 #[test]
 fn deeprun_tram_undersea_claims_its_own_mfog() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let subject = load_subject(r"World\wmo\Dungeon\AZ_Subway\Subway.wmo", None);
     let model = &subject.model;
     // The undersea tunnel group; the asserts below check its fog list and flags.

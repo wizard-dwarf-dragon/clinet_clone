@@ -174,7 +174,7 @@ fn sync_haze(
     mut haze: ResMut<FfxHazeMix>,
 ) {
     let drunk = viewer.drunk;
-    let submerged = if underwater.is_some_and(|u| u.0 != benilla_formats::Submersion::Dry) {
+    let submerged = if underwater.is_some_and(|u| u.0 != formats::Submersion::Dry) {
         HAZE_SUBMERGED_FLOOR
     } else {
         0.0
@@ -245,7 +245,7 @@ fn sync_wave(
             let why = match (live.0, verdict) {
                 (false, _) => "off — not in world (the reference's 0x467d00 half of the guard)",
                 (_, None) => "off — no submersion verdict resolved yet",
-                (_, Some(benilla_formats::Submersion::Dry)) => "off — the eye is dry",
+                (_, Some(formats::Submersion::Dry)) => "off — the eye is dry",
                 (_, Some(_)) => "WARPING",
             };
             info!(

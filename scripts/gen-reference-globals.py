@@ -114,7 +114,7 @@ def build_corpus(data, framexml):
     mpqcat = os.path.join(REPO, "target", "debug", "examples", "mpqcat")
     if not os.path.exists(mpqcat):
         subprocess.run(
-            ["cargo", "build", "-q", "-p", "benilla-mpq", "--example", "mpqcat"],
+            ["cargo", "build", "-q", "-p", "mpq", "--example", "mpqcat"],
             cwd=REPO, check=True,
         )
 

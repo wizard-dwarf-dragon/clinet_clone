@@ -21,27 +21,27 @@ too_many_arguments = "allow"
 # Our own crates: each one's folder is named here once, so moving a crate changes one line.
 # The crates with a `dev` default feature are listed with default features off; a member that
 # wants them adds `features = ["default"]`.
-benilla-adt = { path = "crates/content/benilla-adt" }
+adt = { path = "crates/content/adt" }
 benilla-app = { path = "crates/benilla-app", default-features = false }
-benilla-render = { path = "crates/view/visual/benilla-render" }
 benilla-assets = { path = "crates/benilla-assets", default-features = false }
-benilla-blp = { path = "crates/content/benilla-blp" }
-benilla-buildstamp = { path = "crates/app/benilla-buildstamp" }
-benilla-bytes = { path = "crates/content/benilla-bytes" }
-benilla-dbc = { path = "crates/content/benilla-dbc" }
-benilla-depthgen = { path = "crates/tools/benilla-depthgen" }
-benilla-formats = { path = "crates/content/benilla-formats", default-features = false }
-benilla-m2 = { path = "crates/content/benilla-m2" }
-benilla-mpq = { path = "crates/content/benilla-mpq" }
 benilla-protocol = { path = "crates/benilla-protocol" }
-benilla-srp = { path = "crates/controller/benilla-srp" }
 benilla-ui = { path = "crates/benilla-ui" }
-benilla-visual = { path = "crates/tools/benilla-visual" }
 benilla-water = { path = "crates/benilla-water", default-features = false }
-benilla-wdt = { path = "crates/content/benilla-wdt" }
-benilla-wmo = { path = "crates/content/benilla-wmo" }
 benilla-world = { path = "crates/benilla-world", default-features = false }
-benilla-worldview = { path = "crates/app/benilla-worldview" }
+blp = { path = "crates/content/blp" }
+buildstamp = { path = "crates/app/buildstamp" }
+byte-reader = { path = "crates/content/byte-reader" }
+dbc = { path = "crates/content/dbc" }
+depthgen = { path = "crates/tools/depthgen" }
+formats = { path = "crates/content/formats", default-features = false }
+image-compare = { path = "crates/tools/image-compare" }
+m2 = { path = "crates/content/m2" }
+mpq = { path = "crates/content/mpq" }
+render-records = { path = "crates/view/visual/render-records" }
+srp = { path = "crates/controller/srp" }
+wdt = { path = "crates/content/wdt" }
+wmo = { path = "crates/content/wmo" }
+world-viewer = { path = "crates/app/world-viewer" }
 
 anyhow = "1.0.102"
 # bevy's default features spelled out without `audio`: `2d`, `3d` and `ui` each pull `bevy_audio`

@@ -221,8 +221,8 @@ impl Plugin for BattlefieldScorePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
     use benilla_protocol::messages::BattlefieldStatus;
+    use formats::{WorldStateUiCatalog, WorldStateUiRow};
 
     fn row(map_id: u32, ui_type: u32, text: &str) -> WorldStateUiRow {
         WorldStateUiRow {
@@ -316,7 +316,7 @@ mod tests {
     fn leaving_the_battleground_stops_the_board_answering_a_winner() {
         use crate::ui_script::world_state_tests::harness;
 
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let mut app = App::new();
         app.init_resource::<BattlefieldScoreboard>()
             .init_resource::<BattlefieldQueue>()
@@ -377,7 +377,7 @@ mod tests {
     fn losing_the_instance_zeroes_the_board_too() {
         use crate::ui_script::world_state_tests::harness;
 
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let mut app = App::new();
         app.init_resource::<BattlefieldScoreboard>()
             .init_resource::<BattlefieldQueue>()

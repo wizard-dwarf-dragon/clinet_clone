@@ -8,7 +8,7 @@ use benilla_protocol::messages::{
 };
 
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_formats::{EmoteLine, EmoteTextCatalog};
+use formats::{EmoteLine, EmoteTextCatalog};
 
 use crate::names::NameCache;
 use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
@@ -32,7 +32,7 @@ pub(super) fn load_emote_texts(mut commands: Commands, assets: Option<Res<WorldA
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_emote_text_catalog(&mut chain)
+        formats::load_emote_text_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

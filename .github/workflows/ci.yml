@@ -49,6 +49,6 @@ jobs:
       - name: pass-span-lint
         run: scripts/pass-span-lint.py
       - name: player-build
-        run: cargo build -p benilla --no-default-features
+        run: cargo build -p launcher --no-default-features
       - name: player-tests
-        run: cargo test -p benilla-formats -p benilla-app --no-default-features --lib
+        run: cargo test -p formats -p benilla-app --no-default-features --lib

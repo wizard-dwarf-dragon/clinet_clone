@@ -104,9 +104,7 @@ fn update_views(
     let to_sun = lighting.celestial_dir().normalize_or_zero();
     // MONKEY (leftovers): a `0x8` sky forces the shafts: its weight lifts the daylight ramp, so
     // a low or just-set sun keeps full shafts (a sun far below the horizon still ends them).
-    let force = sky.map_or(0.0, |s| {
-        s.flag_weight(benilla_formats::SKYBOX_FORCE_SUN_SHAFTS)
-    });
+    let force = sky.map_or(0.0, |s| s.flag_weight(formats::SKYBOX_FORCE_SUN_SHAFTS));
     for (entity, camera, transform, projection, mut camera3d, old) in &mut cameras {
         let disabled =
             !video.sun_shafts || !camera.is_active || interior.0.is_some() || to_sun == Vec3::ZERO;

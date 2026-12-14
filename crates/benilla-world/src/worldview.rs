@@ -1,4 +1,4 @@
-//! `benilla-worldview`: the engine with no game attached, and the wall that keeps it that way. It
+//! `world-viewer`: the engine with no game attached, and the wall that keeps it that way. It
 //! boots the engine plugins with a free-fly camera over Elwynn and no server, login, UI or player,
 //! so a game concept wired back into the engine breaks it. A crate boundary alone cannot hold that
 //! line: two Bevy systems couple through a runtime resource with no symbol crossing between them.
@@ -74,15 +74,15 @@ pub fn run(build: BuildId, water: impl Plugin) -> AppExit {
     }
 
     // The `mpq://` source must be registered before `AssetPlugin` (in `DefaultPlugins`) builds.
-    match benilla_formats::wow_data() {
+    match formats::wow_data() {
         Some(data_dir) => {
             if let Err(e) = benilla_assets::register_mpq_source(&mut app, &data_dir) {
                 eprintln!("benilla-assets: mpq:// source unavailable ({e:#})");
             }
         }
         None => eprintln!(
-            "benilla-worldview: no WoW install found — looked in {:?}",
-            benilla_formats::candidates()
+            "world-viewer: no WoW install found — looked in {:?}",
+            formats::candidates()
         ),
     }
 
@@ -195,7 +195,7 @@ fn report_check(exit: AppExit) -> AppExit {
         faults.len()
     );
     // A run with no install (`WOW_DATA=`) faults for a different reason, so it says which.
-    if benilla_formats::wow_data().is_none() {
+    if formats::wow_data().is_none() {
         println!(
             "WORLDVIEW_CHECK ran with NO INSTALL: a fault here is a system taking a resource that \
              only exists when there is client data as a hard `Res`/`ResMut`. Take it as `Option` \

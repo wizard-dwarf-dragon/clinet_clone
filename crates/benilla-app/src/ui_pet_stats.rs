@@ -28,16 +28,16 @@ const POWER_HAPPINESS: u8 = 4;
 /// answer the bindings' failure forms.
 #[derive(Resource)]
 pub(crate) struct PetStatTables {
-    pub(crate) personalities: benilla_formats::PetPersonalities,
-    pub(crate) loyalty: benilla_formats::PetLoyaltyNames,
+    pub(crate) personalities: formats::PetPersonalities,
+    pub(crate) loyalty: formats::PetLoyaltyNames,
 }
 
 /// `CreatureFamily.dbc` (the word and icon) and `ItemPetFood.dbc` (the diet a family's food mask
 /// names), apart from [`PetStatTables`] so each half degrades alone.
 #[derive(Resource)]
 pub(crate) struct PetFamilyTables {
-    pub(crate) families: benilla_formats::CreatureFamilies,
-    pub(crate) foods: benilla_formats::PetFoodNames,
+    pub(crate) families: formats::CreatureFamilies,
+    pub(crate) foods: formats::PetFoodNames,
 }
 
 /// The pet snapshot's push; anything that fires a pet event orders after it. `fire_event` runs Lua
@@ -272,25 +272,24 @@ mod tests {
         ]))
     }
 
-    fn chain() -> Option<benilla_formats::Chain> {
-        let data = benilla_formats::wow_data_or_skip!(None);
-        Some(benilla_formats::open_chain(&data).expect("open chain"))
+    fn chain() -> Option<formats::Chain> {
+        let data = formats::wow_data_or_skip!(None);
+        Some(formats::open_chain(&data).expect("open chain"))
     }
 
     fn tables() -> Option<PetStatTables> {
         let mut chain = chain()?;
         Some(PetStatTables {
-            personalities: benilla_formats::load_pet_personalities(&mut chain)
-                .expect("personality"),
-            loyalty: benilla_formats::load_pet_loyalty_names(&mut chain).expect("loyalty"),
+            personalities: formats::load_pet_personalities(&mut chain).expect("personality"),
+            loyalty: formats::load_pet_loyalty_names(&mut chain).expect("loyalty"),
         })
     }
 
     fn family_tables() -> Option<PetFamilyTables> {
         let mut chain = chain()?;
         Some(PetFamilyTables {
-            families: benilla_formats::load_creature_families(&mut chain).expect("families"),
-            foods: benilla_formats::load_pet_food_names(&mut chain).expect("foods"),
+            families: formats::load_creature_families(&mut chain).expect("families"),
+            foods: formats::load_pet_food_names(&mut chain).expect("foods"),
         })
     }
 
@@ -415,8 +414,8 @@ mod tests {
     /// A missing tooltip key is silent: `getglobal` answers nil and the tooltip loses a line.
     #[test]
     fn every_happiness_string_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

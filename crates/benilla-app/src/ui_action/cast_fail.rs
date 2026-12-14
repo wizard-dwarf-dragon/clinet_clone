@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use benilla_formats::{
+use formats::{
     AreaTableCatalog, ShapeshiftForm, SpellDisplay, SpellFocusCatalog, SpellMechanicCatalog,
 };
 
@@ -842,14 +842,12 @@ mod tests {
         assert_eq!(line.logged(), "Rage");
     }
 
-    fn forms<const N: usize>(
-        rows: [(u32, &str); N],
-    ) -> HashMap<u32, benilla_formats::ShapeshiftForm> {
+    fn forms<const N: usize>(rows: [(u32, &str); N]) -> HashMap<u32, formats::ShapeshiftForm> {
         rows.into_iter()
             .map(|(id, name)| {
                 (
                     id,
-                    benilla_formats::ShapeshiftForm {
+                    formats::ShapeshiftForm {
                         name: name.to_string(),
                         ..Default::default()
                     },
@@ -990,8 +988,8 @@ mod tests {
     /// The shipped `GlobalStrings.lua` run in a real VM and read by the drain's lookup.
     #[test]
     fn the_real_boot_resolves_the_real_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -1090,13 +1088,10 @@ mod tests {
         );
 
         // The argument arms against the real DBCs and templates.
-        let focus =
-            benilla_formats::load_spell_focus_catalog(&mut chain).expect("SpellFocusObject");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-        let mechanics =
-            benilla_formats::load_spell_mechanic_catalog(&mut chain).expect("SpellMechanic");
-        let forms =
-            benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc");
+        let focus = formats::load_spell_focus_catalog(&mut chain).expect("SpellFocusObject");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let mechanics = formats::load_spell_mechanic_catalog(&mut chain).expect("SpellMechanic");
+        let forms = formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc");
         let args = |arg: u32| FailArgs {
             arg: Some(arg),
             focus: Some(&focus),
@@ -1154,7 +1149,7 @@ mod tests {
             "You need to be in"
         );
         // `0x56` on the real `Spell.dbc`; Maul's two forms tell a join from naming the lowest bit.
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         let shifted = |spell_id: u32| {
             let d = catalog.get(spell_id).expect("a shipped spell");
             cast_fail_text(

@@ -64,7 +64,7 @@ fn harness_on(mut s: UiScript) -> UiScript {
 /// On the reference's igMainMenuOption kit; the window takes the center slot the menu leaves.
 #[test]
 fn the_menu_options_button_swaps_the_menu_for_the_options_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ShowUIPanel(GameMenuFrame)").unwrap();
     let _ = s.take_sounds();
@@ -93,7 +93,7 @@ fn the_menu_options_button_swaps_the_menu_for_the_options_window() {
 /// The title is the selected row's label, which differs from its key only for ActionBars.
 #[test]
 fn controls_is_the_default_category_and_the_title_reads_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
@@ -119,7 +119,7 @@ fn controls_is_the_default_category_and_the_title_reads_it() {
 /// The selection survives a close and reopen: the OnShow re-applies the last category.
 #[test]
 fn clicking_a_row_moves_the_selection_and_the_page_title() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
@@ -148,7 +148,7 @@ fn clicking_a_row_moves_the_selection_and_the_page_title() {
 
 #[test]
 fn the_close_button_hides_the_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
 
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -172,7 +172,7 @@ fn the_close_button_hides_the_window() {
 /// era's 187x21, gold (1,1,0) locked on the selected row, steel blue (.196,.388,.8) on hover.
 #[test]
 fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     // Scale 1, so rects and the pointer share coordinates; at 1024x768 the fit clamp stays above 1.
     s.run("ERA_WINDOW_SCALE = 1").unwrap();
@@ -275,7 +275,7 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
 /// of 14 clears it, where the 11/12 bg insets would not.
 #[test]
 fn the_ground_dim_draws_over_the_tile_and_clear_of_the_rope() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ERA_WINDOW_SCALE = 1").unwrap();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -340,7 +340,7 @@ fn the_ground_dim_draws_over_the_tile_and_clear_of_the_rope() {
 /// parent in above it; clearing the box lays every row back on its authored XML chain.
 #[test]
 fn search_reflows_live_rows_and_restores_the_page() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
@@ -431,7 +431,7 @@ fn search_reflows_live_rows_and_restores_the_page() {
 /// word tried, so a phrase hit outscores its own words and leads its group.
 #[test]
 fn the_phrase_match_outranks_its_words() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameSearchBox:SetText(\"master volume\")")
@@ -456,7 +456,7 @@ fn the_phrase_match_outranks_its_words() {
 /// A head click selects its category and clears the box, as the era's `SelectCategory` does.
 #[test]
 fn a_head_click_ends_the_search_and_a_miss_shows_no_results() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
@@ -513,7 +513,7 @@ fn a_head_click_ends_the_search_and_a_miss_shows_no_results() {
 /// A left press on the track, off the thumb, seats the thumb under the cursor and drags on.
 #[test]
 fn a_track_press_seats_the_thumb_and_keeps_dragging() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.set_cvar_host("MasterVolume", "0.1");
     s.run("ERA_WINDOW_SCALE = 1").unwrap(); // pointer and rects share coordinates
@@ -577,7 +577,7 @@ fn a_track_press_seats_the_thumb_and_keeps_dragging() {
 /// the art frames, not on the control the readout hangs off.
 #[test]
 fn a_slider_rows_readout_sits_on_its_labels_line() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     for (page, rows) in [
@@ -790,7 +790,7 @@ fn actionbars_harness() -> UiScript {
 /// Sliders read the stored value with the era's rounded-percent readout; checkboxes read the flag.
 #[test]
 fn the_audio_page_reads_the_cvar_table_on_select() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("MusicVolume", "0.7");
     s.set_cvar_host("EnableMusic", "0");
@@ -840,7 +840,7 @@ fn the_audio_page_reads_the_cvar_table_on_select() {
 /// A move snaps to the era's 5% grid (`obeyStepOnDrag`) and writes a short string.
 #[test]
 fn a_slider_move_snaps_and_writes_the_cvar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
@@ -876,7 +876,7 @@ fn a_slider_move_snaps_and_writes_the_cvar() {
 /// Enable All Sound off greys Enable Ambience but not Enable Music.
 #[test]
 fn the_checkbox_rows_write_flags_and_the_master_greys_ambience() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
@@ -922,7 +922,7 @@ fn the_checkbox_rows_write_flags_and_the_master_greys_ambience() {
 /// master's rule (`SoundOptionsFrame_UpdateDependencies`) names two other rows, not this one.
 #[test]
 fn the_background_sound_row_boots_off_and_writes_the_era_cvar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
@@ -959,7 +959,7 @@ fn the_background_sound_row_boots_off_and_writes_the_era_cvar() {
 /// Defaults is the era's per-page reset, to the registered defaults.
 #[test]
 fn defaults_resets_the_audio_page_to_registered_defaults() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("MusicVolume", "0.9");
     s.set_cvar_host("EnableMusic", "0");
@@ -1001,7 +1001,7 @@ fn defaults_resets_the_audio_page_to_registered_defaults() {
 /// in yards (`OptionsFrame.lua:25-26`).
 #[test]
 fn the_graphics_page_reads_the_cvar_table_on_select() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("uiScale", "0.8");
     s.set_cvar_host("farclip", "297");
@@ -1074,7 +1074,7 @@ fn the_graphics_page_reads_the_cvar_table_on_select() {
 /// opens an empty menu, which is exactly what it did on first play.
 #[test]
 fn the_resolution_dropdown_lists_modes_the_engine_pushes_after_the_ui_is_already_up() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const ROW: &str = "BenillaOptionsFrameContainerBodyGraphicsRowResolution";
     let res = |w: u32, h: u32| benilla_ui::script::ScreenResolution {
         width: w,
@@ -1144,7 +1144,7 @@ fn the_resolution_dropdown_lists_modes_the_engine_pushes_after_the_ui_is_already
 /// windowed: the first entry, the borderless window, is "0".
 #[test]
 fn the_display_mode_dropdown_maps_its_entries_to_the_gx_window_polarity() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const ROW: &str = "BenillaOptionsFrameContainerBodyGraphicsRowDisplayMode";
     let mut s = audio_harness();
     s.set_cvar_host("gxWindow", "0");
@@ -1205,7 +1205,7 @@ fn the_display_mode_dropdown_maps_its_entries_to_the_gx_window_polarity() {
 /// `gxRestart = 1`: the present mode changes live.
 #[test]
 fn the_vertical_sync_row_reads_and_writes_the_present_mode_cvar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("gxVSync", "0");
     let mut s = harness_on(s);
@@ -1269,7 +1269,7 @@ fn the_vertical_sync_row_reads_and_writes_the_present_mode_cvar() {
 /// (`OptionsFrame.lua:30`): a drag writes `gamma`, and a revisit reads it back.
 #[test]
 fn the_brightness_slider_writes_through_its_engine_pair_and_survives_a_reopen() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const ROW: &str = "BenillaOptionsFrameContainerBodyGraphicsRowBrightness";
     let s = audio_harness();
     let mut s = harness_on(s);
@@ -1333,7 +1333,7 @@ fn the_brightness_slider_writes_through_its_engine_pair_and_survives_a_reopen() 
 /// shows the nearest one without being written back.
 #[test]
 fn the_world_detail_slider_writes_the_cvar_and_the_readout_names_its_stop() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const ROW: &str = "BenillaOptionsFrameContainerBodyGraphicsRowWorldDetail";
     let mut s = audio_harness();
     s.set_cvar_host("WorldDetail", "0");
@@ -1406,7 +1406,7 @@ fn the_world_detail_slider_writes_the_cvar_and_the_readout_names_its_stop() {
 /// friendly show-then-hide (`UIOptionsFrame.lua:775-776`).
 #[test]
 fn a_world_entry_leaves_the_saved_nameplate_setting_alone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The client never loads the manifest without a player.
@@ -1490,7 +1490,7 @@ fn a_world_entry_leaves_the_saved_nameplate_setting_alone() {
 
 #[test]
 fn the_nameplates_page_toggles_the_unit_name_cvars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowNameplates:Click()")
@@ -1573,7 +1573,7 @@ fn the_nameplates_page_toggles_the_unit_name_cvars() {
 /// and dragging back onto the committed value disarms Apply (`IsModified`).
 #[test]
 fn the_ui_scale_slider_defers_to_the_apply_button() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
@@ -1643,7 +1643,7 @@ fn the_ui_scale_slider_defers_to_the_apply_button() {
 /// would rebuild the world render target on every drag tick.
 #[test]
 fn the_render_scale_row_shows_a_percentage_and_defers_to_apply() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("renderScale", "1");
     let mut s = harness_on(s);
@@ -1712,7 +1712,7 @@ fn the_render_scale_row_shows_a_percentage_and_defers_to_apply() {
 /// pay on every step).
 #[test]
 fn the_anisotropic_row_reaches_sixteen_reads_off_at_one_and_defers_to_apply() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("anisotropic", "1");
     let mut s = harness_on(s);
@@ -1777,7 +1777,7 @@ fn the_anisotropic_row_reaches_sixteen_reads_off_at_one_and_defers_to_apply() {
 /// backed by the reference's own index verbs, so it lists whatever formats the device published.
 #[test]
 fn trilinear_greys_under_anisotropy_and_multisampling_lists_the_devices_formats() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyGraphics";
     let fmt = |samples| benilla_ui::script::MultisampleFormat {
         color_bits: 32,
@@ -1877,7 +1877,7 @@ fn trilinear_greys_under_anisotropy_and_multisampling_lists_the_devices_formats(
 /// per-cascade for the filter and the reach.
 #[test]
 fn the_shadow_rate_rows_name_every_frame_at_zero_and_gate_on_their_own_lane() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     let mut s = audio_harness();
     s.set_cvar_host("characterShadows", "1");
@@ -1941,7 +1941,7 @@ fn the_shadow_rate_rows_name_every_frame_at_zero_and_gate_on_their_own_lane() {
 /// The five rows' labels in both locales, as every Advanced Graphics row carries them.
 #[test]
 fn the_shadow_rig_rows_are_localised() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     for (locale, filter, lights) in [
         ("enUS", "Soft Shadow Edges", "Light Shadows"),
@@ -1985,7 +1985,7 @@ fn the_shadow_rig_rows_are_localised() {
 /// step A): the live-fixture lane and its look rows are gone; the light reach row needs nothing.
 #[test]
 fn the_shadow_budget_rows_ride_the_indoor_shadows() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     let mut s = audio_harness();
     s.set_cvar_host("interiorShadows", "1");
@@ -2029,7 +2029,7 @@ fn the_shadow_budget_rows_ride_the_indoor_shadows() {
 /// The interior rows' labels in both locales, as every Advanced Graphics row carries them.
 #[test]
 fn the_interior_rig_rows_are_localised() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     for (locale, gate, maps) in [
         ("enUS", "Interior Light Reach", "Indoor Shadow Maps"),
@@ -2070,7 +2070,7 @@ fn the_interior_rig_rows_are_localised() {
 /// while there is no gain to blend.
 #[test]
 fn the_auto_exposure_tier_names_its_looks_and_gates_its_blend() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     let mut s = audio_harness();
     s.set_cvar_host("autoExposure", "0");
@@ -2132,7 +2132,7 @@ fn the_auto_exposure_tier_names_its_looks_and_gates_its_blend() {
 /// Both locales, as every Advanced Graphics row carries them.
 #[test]
 fn the_auto_exposure_rows_are_localised() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     for (locale, label, full) in [
         ("enUS", "Auto Exposure", "Full"),
@@ -2166,7 +2166,7 @@ fn the_auto_exposure_rows_are_localised() {
 /// hiding the window discards them.
 #[test]
 fn a_pending_ui_scale_survives_the_page_switch_and_dies_on_hide() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
@@ -2215,7 +2215,7 @@ fn a_pending_ui_scale_survives_the_page_switch_and_dies_on_hide() {
 /// A live row on 1.12's grid, 177 + n * 60 (`OptionsFrame.lua:26`), so 300 lands on 297.
 #[test]
 fn the_terrain_distance_slider_snaps_to_the_1_12_grid_and_writes_live() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
@@ -2254,7 +2254,7 @@ fn the_terrain_distance_slider_snaps_to_the_1_12_grid_and_writes_live() {
 /// uiScale back to its registered 0.9, farclip to 350, and a pending uiScale edit dropped.
 #[test]
 fn defaults_resets_the_graphics_page_to_registered_defaults() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("uiScale", "0.8");
     s.set_cvar_host("farclip", "297");
@@ -2313,7 +2313,7 @@ const ADVGFX: &str = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
 // MONKEY (volumetric fog): exercise translations and numeric writes through the real UI.
 #[test]
 fn volumetric_fog_dropdown_is_localised_and_live() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     // MONKEY (volumetric fog): validate the authored table and row even on a
     // data-free checkout; the complete window additionally needs stock FrameXML.
     let xml = include_str!("../../assets/ui/OptionsFrame.xml");
@@ -2374,7 +2374,7 @@ fn volumetric_fog_dropdown_is_localised_and_live() {
                 vec![("volumetricFog".to_string(), tier.to_string())]
             );
         }
-        if benilla_formats::wow_data().is_none() {
+        if formats::wow_data().is_none() {
             continue;
         }
         // MONKEY (volumetric fog): with an install, also exercise the real widget kit.
@@ -2422,7 +2422,7 @@ fn volumetric_fog_dropdown_is_localised_and_live() {
 // MONKEY (ao): the row's strings, tooltip and numeric writes, both locales.
 #[test]
 fn ambient_occlusion_dropdown_is_localised_and_live() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let xml = include_str!("../../assets/ui/OptionsFrame.xml");
     let strings = &xml[xml.find("BENILLA_ADVGFX_STRINGS = {").unwrap()
         ..xml.find("OPTIONS_PAGE_ROWS = {").unwrap()];
@@ -2560,7 +2560,7 @@ fn lamp_fog_dropdown_is_localised_and_live() {
 
 #[test]
 fn water_quality_writes_numeric_tiers_with_localised_labels() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     for (locale, labels, lava_label) in [
         ("enUS", ["Low", "Medium", "High", "Ultra"], "Lava Glow"),
         (
@@ -2652,7 +2652,7 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
 
 #[test]
 fn advanced_graphics_fire_spell_and_lava_sliders_read_and_write_the_full_range() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("fireLightGain", "3.25");
     s.set_cvar_host("spellLightGain", "3.25");
@@ -2693,7 +2693,7 @@ fn advanced_graphics_fire_spell_and_lava_sliders_read_and_write_the_full_range()
 
 #[test]
 fn advanced_graphics_selects_its_locale_at_load_including_yards() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     for (locale, title, distance) in [
         ("enUS", "Advanced Graphics", "80 yd"),
         ("ruRU", "Расширенная графика", "80 ярд."),
@@ -2739,7 +2739,7 @@ fn advanced_graphics_selects_its_locale_at_load_including_yards() {
 /// CVar, which nothing else in this file would catch.
 #[test]
 fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("shadowMapSize", "4096");
     s.set_cvar_host("interiorShadows", "0");
@@ -2837,7 +2837,7 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
 /// spelling, and nothing else queued.
 #[test]
 fn the_lighting_quality_row_writes_one_cvar_and_leaves_the_members_to_the_host() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -2875,7 +2875,7 @@ fn the_lighting_quality_row_writes_one_cvar_and_leaves_the_members_to_the_host()
 /// on a value that is not a state.
 #[test]
 fn the_recommended_entry_names_the_graded_rung_and_writes_one_word() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -2931,7 +2931,7 @@ fn the_recommended_entry_names_the_graded_rung_and_writes_one_word() {
 /// beside the label would climb as the world got lighter, under a label that says "Darkness".
 #[test]
 fn the_darkness_sliders_read_out_so_that_left_is_darker() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -2979,7 +2979,7 @@ fn the_darkness_sliders_read_out_so_that_left_is_darker() {
 /// children where they were left.
 #[test]
 fn the_advanced_graphics_masters_grey_what_they_gate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -3022,7 +3022,7 @@ fn the_advanced_graphics_masters_grey_what_they_gate() {
 /// page is open. Without the poll the player would pick a preset and watch nothing below it move.
 #[test]
 fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -3089,7 +3089,7 @@ fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
 /// (`UIOptionsFrame.lua:249-252`); the other flags read directly.
 #[test]
 fn the_controls_page_reads_flags_with_the_sticky_inversion() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("deselectOnClick", "0");
     s.set_cvar_host("autoLootDefault", "1");
@@ -3133,7 +3133,7 @@ fn the_controls_page_reads_flags_with_the_sticky_inversion() {
 /// Targeting writes inverted, as 1.12 flips it (`UIOptionsFrame.lua:337-343`).
 #[test]
 fn the_controls_checkboxes_write_flags_with_the_interface_panel_kit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     assert!(
@@ -3173,7 +3173,7 @@ fn the_controls_checkboxes_write_flags_with_the_interface_panel_kit() {
 
 #[test]
 fn defaults_resets_the_controls_page_to_registered_defaults() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("deselectOnClick", "0");
     s.set_cvar_host("autoLootDefault", "1");
@@ -3222,7 +3222,7 @@ fn settle(s: &mut UiScript) {
 /// everything past the fold is clipped to the page rect.
 #[test]
 fn a_broad_search_scrolls_the_page_instead_of_overflowing_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     // Nameplates' six rows fit its area; Controls' sixteen overflow on their own.
@@ -3356,7 +3356,7 @@ fn a_broad_search_scrolls_the_page_instead_of_overflowing_it() {
 /// sits in the 16-tall socket the art carries for it.
 #[test]
 fn the_page_scroll_bar_wears_the_trough_with_its_arrows_in_the_sockets() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameSearchBox:SetText(\"e\")")
@@ -3474,7 +3474,7 @@ fn scroll_into_view(s: &mut UiScript, frame: &str) {
 /// The row's key resolves at hover, so a string set after the window loaded still paints.
 #[test]
 fn a_hovered_row_raises_its_1_12_description_on_the_era_seat() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     // The stock tooltip sizes from its lines through the font engine, so reading its rect needs
     // a measurer.
@@ -3546,7 +3546,7 @@ fn a_hovered_row_raises_its_1_12_description_on_the_era_seat() {
 /// neighbour's plate left standing without an OnLeave.
 #[test]
 fn a_row_with_no_1_12_string_raises_no_plate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("OPTION_TOOLTIP_GAMEFIELD_DESELECT = \"Sticky's own description.\"")
         .unwrap();
@@ -3586,8 +3586,8 @@ fn a_row_with_no_1_12_string_raises_no_plate() {
 /// silence a description.
 #[test]
 fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -3935,7 +3935,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
 /// of raising a plate.
 #[test]
 fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     // Stand-in strings for every key the rows name.
     s.run(
@@ -4029,7 +4029,7 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
 /// CVar, and runs the family's apply, `CombatText_UpdateOrLoad`.
 #[test]
 fn the_combat_page_writes_saved_variable_globals_and_applies_them() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -4114,7 +4114,7 @@ fn the_combat_page_writes_saved_variable_globals_and_applies_them() {
 /// dropdown, and Combo Points stays greyed for all but rogues and druids.
 #[test]
 fn the_combat_master_greys_the_family_and_combo_points_is_class_gated() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -4165,7 +4165,7 @@ fn the_combat_master_greys_the_family_and_combo_points_is_class_gated() {
 /// chunk runs: `UIOptionsFrame_Init`'s, with no second copy in the window.
 #[test]
 fn defaults_resets_the_combat_page_to_the_shipped_assignments() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -4228,7 +4228,7 @@ fn defaults_resets_the_combat_page_to_the_shipped_assignments() {
 /// A toggle is saved under its own name, and a fresh VM running the saved text comes up on it.
 #[test]
 fn what_the_combat_page_writes_survives_a_restart() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -4293,7 +4293,7 @@ fn what_the_combat_page_writes_survives_a_restart() {
 /// The lock row's `LOCK_ACTIONBAR` write reaches the stock bar's drag guard in the same VM.
 #[test]
 fn the_action_bars_page_locks_the_real_bar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = actionbars_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowActionBars:Click()")
@@ -4352,7 +4352,7 @@ fn the_action_bars_page_locks_the_real_bar() {
 /// alone changes behaviour.
 #[test]
 fn the_interface_page_writes_the_three_stock_globals() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4414,7 +4414,7 @@ fn the_interface_page_writes_the_three_stock_globals() {
 /// reference's, in its order.
 #[test]
 fn the_target_of_target_rows_gate_each_other_and_write_their_globals() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4512,7 +4512,7 @@ fn the_target_of_target_rows_gate_each_other_and_write_their_globals() {
 #[test]
 fn the_target_of_target_switch_leaves_the_frame_to_its_own_updates() {
     use benilla_ui::script::UnitState;
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     let unit = |name: &str, guid: u64| UnitState {
         exists: true,
@@ -4557,7 +4557,7 @@ fn the_target_of_target_switch_leaves_the_frame_to_its_own_updates() {
 /// the server answers: the wire verb is a blind flip, so a second click must see the new state.
 #[test]
 fn the_equipment_display_rows_read_and_write_through_the_api_not_a_store() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4630,7 +4630,7 @@ fn the_equipment_display_rows_read_and_write_through_the_api_not_a_store() {
 /// special arms, `TutorialsEnabled()` to read and `ClearTutorials()`/`ResetTutorials()` to write.
 #[test]
 fn show_tutorials_reads_the_bank_and_writes_through_clear_and_reset() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     // A bank with unacknowledged bits: tutorials are enabled.
     s.set_tutorial_bank(Some(vec![0x00; 32]));
@@ -4685,7 +4685,7 @@ fn show_tutorials_reads_the_bank_and_writes_through_clear_and_reset() {
 /// sends nothing, so Defaults cannot re-arm dismissed tutorials.
 #[test]
 fn a_no_op_write_does_not_re_arm_the_tutorials() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.set_tutorial_bank(Some(vec![0x00; 32])); // enabled
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -4708,7 +4708,7 @@ fn a_no_op_write_does_not_re_arm_the_tutorials() {
 /// The setter is a set over a wire verb that toggles, so Defaults flips only the row that moved.
 #[test]
 fn defaults_sends_a_flip_only_for_the_row_that_moved() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4740,7 +4740,7 @@ fn defaults_sends_a_flip_only_for_the_row_that_moved() {
 /// window keeps no second copy of a default.
 #[test]
 fn defaults_on_the_interface_page_restores_the_definers_own_assignment() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4777,7 +4777,7 @@ fn defaults_on_the_interface_page_restores_the_definers_own_assignment() {
 /// replaying the text comes up on it.
 #[test]
 fn what_the_interface_page_writes_survives_a_restart() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -4824,7 +4824,7 @@ fn what_the_interface_page_writes_survives_a_restart() {
 /// (`UIOptionsFrame.lua:204-226`).
 #[test]
 fn a_saved_switch_with_a_side_effect_is_applied_when_the_variables_land() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = combat_harness();
     // What the saved chunk does: assign over the default, then the event.
     s.run("SHOW_COMBAT_TEXT = \"1\"").unwrap();
@@ -4853,7 +4853,7 @@ fn a_saved_switch_with_a_side_effect_is_applied_when_the_variables_land() {
 /// saved value needs the stock `VARIABLES_LOADED` arm (`UIOptionsFrame.lua:206`).
 #[test]
 fn the_buff_durations_row_repitches_the_bar_and_the_pitch_survives_a_restart() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let gap = |s: &mut UiScript| -> f64 {
         s.resolve();
         s.eval::<f64>("return BuffButton0:GetBottom() - BuffButton8:GetTop()")
@@ -4916,7 +4916,7 @@ fn the_buff_durations_row_repitches_the_bar_and_the_pitch_survives_a_restart() {
 /// row-backed category arms Defaults; a key with no rows behind it leaves Defaults dead.
 #[test]
 fn the_defaults_button_is_armed_by_rows_not_by_a_category() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
@@ -4984,7 +4984,7 @@ fn the_defaults_button_is_armed_by_rows_not_by_a_category() {
 /// write (`UIOptionsFrame.lua:253-256`, `:337-343`), so it boots unchecked.
 #[test]
 fn the_disable_spam_filter_row_is_inverted() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowChat:Click()")
@@ -5023,7 +5023,7 @@ fn the_disable_spam_filter_row_is_inverted() {
 /// (`UIOptionsFrame.xml:407-409`), not with chat, so the row is on the Interface page.
 #[test]
 fn the_profanity_filter_row_sits_on_the_interface_page_and_writes_its_cvar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
@@ -5050,7 +5050,7 @@ fn the_profanity_filter_row_sits_on_the_interface_page_and_writes_its_cvar() {
 
 #[test]
 fn the_chat_page_toggles_the_chat_bubble_cvars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     // No host override: the page reads the registered pair, bubbles on and party bubbles off.
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -5114,7 +5114,7 @@ fn the_chat_page_toggles_the_chat_bubble_cvars() {
 /// Detailed Loot Information is a CVar the loot-roll composer reads per line, so it needs none.
 #[test]
 fn the_chat_page_writes_the_hover_delay_global_and_the_loot_spam_cvar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowChat:Click()")
@@ -5192,7 +5192,7 @@ fn the_chat_page_writes_the_hover_delay_global_and_the_loot_spam_cvar() {
 /// A saved "1" takes effect through the stock `VARIABLES_LOADED` arm (`UIOptionsFrame.lua:216`).
 #[test]
 fn a_saved_hover_delay_is_applied_when_the_variables_land() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_harness();
     // What the saved chunk does: assign the global, then the event.
     s.run("REMOVE_CHAT_DELAY = \"1\"").unwrap();
@@ -5215,7 +5215,7 @@ fn a_saved_hover_delay_is_applied_when_the_variables_land() {
 /// back as `CVAR_UPDATE`'s arg1, so `TextStatusBar.lua:15` shows the numerals on the click.
 #[test]
 fn the_status_bar_text_row_pins_the_numerals_the_moment_it_is_clicked() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = interface_harness();
     // A real span first: the bar's update hides the numerals while `valueMax` is 0.
     s.set_player_xp(1000, 10000);
@@ -5266,7 +5266,7 @@ fn the_status_bar_text_row_pins_the_numerals_the_moment_it_is_clicked() {
 /// 1.12's row (`UIOptionsFrame.lua:87`): 0.5 to 1.5 by 0.05, a multiplier; 1 reads 100%.
 #[test]
 fn the_mouse_sensitivity_slider_snaps_to_the_reference_step() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = audio_harness();
     s.set_cvar_host("mousespeed", "1.25");
     let mut s = harness_on(s);
@@ -5315,7 +5315,7 @@ fn the_mouse_sensitivity_slider_snaps_to_the_reference_step() {
 /// base: the CVar carries the factor and the readout the distance.
 #[test]
 fn the_max_camera_distance_slider_stores_a_factor_and_reads_out_yards() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowControls:Click()")
@@ -5386,7 +5386,7 @@ fn the_max_camera_distance_slider_stores_a_factor_and_reads_out_yards() {
 /// reference's order, a stray 3 reads Never, and the plate follows the selection.
 #[test]
 fn the_camera_following_style_dropdown_carries_the_engine_enum_and_plate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowControls:Click()")
@@ -5501,7 +5501,7 @@ fn the_camera_following_style_dropdown_carries_the_engine_enum_and_plate() {
 /// fifth (`0x4e770e`). The writes move the real bars in the same VM.
 #[test]
 fn the_action_bars_page_toggles_the_real_bars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = actionbars_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowActionBars:Click()")
@@ -5665,7 +5665,7 @@ impl benilla_ui::script::TextMeasure for SteppedFont {
 /// window's OnShow sets its 0.78 scale after every OnLoad has run.
 #[test]
 fn the_two_option_tabs_fit_their_labels_at_the_drawn_scale() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_text_measurer(Box::new(SteppedFont(6.0)));
     let mut s = harness_on(s);
@@ -5728,7 +5728,7 @@ fn the_two_option_tabs_fit_their_labels_at_the_drawn_scale() {
 /// `AtlasMeasurer` before any window shows.
 #[test]
 fn without_a_seated_measurer_the_same_fit_reads_zero() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(UiScript::new().unwrap());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.resolve();
@@ -5776,7 +5776,7 @@ const UNBACKED_REFERENCE_CVARS: &[(&str, &str)] = &[
 /// that is registered now.
 #[test]
 fn every_cvar_the_reference_table_names_is_registered_or_listed_with_its_blocker() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     let named: Vec<String> = s
         .eval::<Vec<String>>(
@@ -5845,7 +5845,7 @@ fn every_cvar_the_reference_table_names_is_registered_or_listed_with_its_blocker
 /// `UNREACHABLE_REFERENCE_CVARS`: the stock windows load hidden, so ours is the only way in.
 #[test]
 fn every_registered_reference_cvar_has_a_row_on_our_own_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
 
     let named: Vec<String> = s
@@ -5935,7 +5935,7 @@ const UNREACHABLE_REFERENCE_CVARS: &[(&str, &str)] = &[];
 
 #[test]
 fn the_four_camera_toggles_read_their_shipped_defaults_and_write_on_the_click() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowControls:Click()")
@@ -5980,7 +5980,7 @@ fn the_four_camera_toggles_read_their_shipped_defaults_and_write_on_the_click() 
 /// `PetSpellDamage` (`UIOptionsFrame.lua:334-336`) and `cameraPitchMoveSpeed` (`:355-356`).
 #[test]
 fn the_pet_damage_box_and_the_look_slider_each_write_their_unnamed_twin() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -6026,7 +6026,7 @@ fn the_pet_damage_box_and_the_look_slider_each_write_their_unnamed_twin() {
 /// twelve boxes from 53 to 69 and the dropdown (`UIOptionsFrame.lua:710-716`, `:728-756`).
 #[test]
 fn show_target_damage_greys_its_own_pair_and_the_floating_text_master_leaves_it_alone() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = combat_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowCombat:Click()")
@@ -6074,7 +6074,7 @@ fn show_target_damage_greys_its_own_pair_and_the_floating_text_master_leaves_it_
 /// (`UIOptionsFrame.lua:703-709`), Auto-Follow Speed while the style is Never (`:717-721`).
 #[test]
 fn the_guild_line_greys_with_player_names_and_the_follow_speed_with_the_style() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 

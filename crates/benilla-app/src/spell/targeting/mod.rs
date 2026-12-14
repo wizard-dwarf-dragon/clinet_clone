@@ -521,24 +521,24 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<crate::ui_party::GroupState>();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        let row5 = |attributes_ex| benilla_formats::SpellDisplay {
+        let row5 = |attributes_ex| formats::SpellDisplay {
             range_index: 5,
             attributes_ex,
             ..Default::default()
         };
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([
             (HEAL, row5(0)),
             (NOT_SELF, row5(0x0008_0000)),
             (
                 BANDED,
-                benilla_formats::SpellDisplay {
+                formats::SpellDisplay {
                     range_index: 114,
                     ..Default::default()
                 },
             ),
         ]));
-        let row = |min, max| benilla_formats::SpellRange { min, max, flags: 0 };
-        spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([
+        let row = |min, max| formats::SpellRange { min, max, flags: 0 };
+        spells.ranges = formats::SpellRangeCatalog::from_rows(HashMap::from([
             (5, row(0.0, 30.0)),
             (114, row(8.0, 35.0)),
         ]));

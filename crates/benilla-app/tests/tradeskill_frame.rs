@@ -104,7 +104,7 @@ fn pump(_script: &mut UiScript) {}
 
 #[test]
 fn collapse_all_tab_and_filter_dropdowns_work_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
 
@@ -194,7 +194,7 @@ fn collapse_all_tab_and_filter_dropdowns_work_end_to_end() {
 /// `Blizzard_CraftUI.lua:269-282` hides the Craft window's CollapseAll tab.
 #[test]
 fn craft_collapse_tab_loads_with_text_and_stays_hidden_for_a_flat_list() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
 
@@ -219,7 +219,7 @@ fn craft_collapse_tab_loads_with_text_and_stays_hidden_for_a_flat_list() {
 /// stock window's header rows and its CollapseAll tab, and the button reads `ENSCRIBE`'s "Enchant".
 #[test]
 fn craft_headers_show_the_collapse_tab_and_fold_in_the_stock_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let recipe = |spell_id: u32, name: &str, group: u32, line: &str| CraftRecipe {
@@ -267,7 +267,7 @@ fn craft_headers_show_the_collapse_tab_and_fold_in_the_stock_window() {
 /// the count on the icon's bottom-right corner.
 #[test]
 fn reagent_slots_carry_the_questitemtemplate_shape_in_both_windows() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
 
@@ -393,7 +393,7 @@ fn reagent_slots_carry_the_questitemtemplate_shape_in_both_windows() {
 /// `OnClick` alone, and `ClassTrainerSkillButtonTemplate` only recolours `$parentSubText` on hover.
 #[test]
 fn a_row_click_shows_the_selection_glow_and_a_row_hover_shows_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade_skill(Some(state()));
@@ -473,7 +473,7 @@ fn a_row_click_shows_the_selection_glow_and_a_row_hover_shows_nothing() {
 /// is read off the extracted text quad.
 #[test]
 fn a_hovered_or_selected_recipe_row_paints_its_label_white() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_screen_size(1024.0, 768.0);
@@ -579,7 +579,7 @@ fn a_hovered_or_selected_recipe_row_paints_its_label_white() {
 /// the update locks the selected row (`Blizzard_CraftUI.lua:234`).
 #[test]
 fn a_hovered_or_selected_craft_row_paints_its_label_white() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_screen_size(1024.0, 768.0);

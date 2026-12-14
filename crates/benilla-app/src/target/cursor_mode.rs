@@ -315,7 +315,7 @@ pub(crate) fn go_reaction(
     self_store: Option<&ObjectStore>,
 ) -> Option<u8> {
     if go_faction == 0 {
-        return Some(benilla_formats::Reaction::Neutral as u8);
+        return Some(formats::Reaction::Neutral as u8);
     }
     let catalog = factions?.catalog();
     let go_tpl = catalog.template(go_faction)?;

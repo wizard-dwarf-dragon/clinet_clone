@@ -234,7 +234,7 @@ pub(crate) struct PortraitBillboard {
     /// The body bone whose booth joint the card seats on: the eye bone, or the item's attach bone.
     pub(crate) bone: u16,
     pub(crate) seat: PortraitSeat,
-    pub(crate) kind: benilla_formats::BillboardKind,
+    pub(crate) kind: formats::BillboardKind,
     /// The M2 attachment id, for [`attach_reset`]; `None` for the host model's own batch (the
     /// eye-glow), which the reset's attachment walk never reaches.
     pub(crate) attach: Option<u16>,
@@ -3246,7 +3246,7 @@ mod tests {
             material: Handle::default(),
             bone: 4,
             seat,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             attach,
         }
     }

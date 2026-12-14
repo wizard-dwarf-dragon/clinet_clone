@@ -16,7 +16,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::LockRecover;
 use benilla_assets::{AssetSet, WorldAssets};
-use benilla_formats::{
+use formats::{
     load_ground_effect_catalog, load_m2_mesh, scatter_ground_doodads, ChunkMesh,
     GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh,
 };
@@ -159,14 +159,14 @@ impl ClutterConfig {
     /// The ground cover as the reference's `frillDensity`, cells visited per chunk; the
     /// `WorldDetail` slider stops are 16/32/48 (`SetWorldDetail`, `0x488dd0`).
     pub fn frill_density(&self) -> f32 {
-        self.density * benilla_formats::FRILL_DENSITY as f32
+        self.density * formats::FRILL_DENSITY as f32
     }
 
     /// Set the ground cover from a `frillDensity`, clamped to `[1, 256]` as the reference's change
     /// callback `0x688de0` does, so zero is unreachable here.
     pub fn set_frill_density(&mut self, frill: f32) {
-        self.density = frill.clamp(1.0, benilla_formats::FRILL_DENSITY_MAX as f32)
-            / benilla_formats::FRILL_DENSITY as f32;
+        self.density =
+            frill.clamp(1.0, formats::FRILL_DENSITY_MAX as f32) / formats::FRILL_DENSITY as f32;
     }
 }
 
@@ -226,8 +226,8 @@ fn terrain_normal_at(chunk: &ChunkMesh, world: [f32; 3]) -> [f32; 3] {
     }
     let nw_x = chunk.positions[0][0];
     let nw_y = chunk.positions[0][1];
-    let south = ((nw_x - world[0]) / benilla_formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
-    let east = ((nw_y - world[1]) / benilla_formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
+    let south = ((nw_x - world[0]) / formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
+    let east = ((nw_y - world[1]) / formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
     let row = (south * 8.0).round() as usize; // outer 9×9 grid in the stride-17 MCVT layout
     let col = (east * 8.0).round() as usize;
     chunk.normals[row * 17 + col]

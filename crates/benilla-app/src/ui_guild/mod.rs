@@ -3,7 +3,6 @@
 //! windows read. The roster carries no guild or rank names: those come only from
 //! `SMSG_GUILD_QUERY_RESPONSE`, cached by guild id and filled lazily, as in the reference.
 
-use benilla_formats::GuildEmblem;
 use benilla_protocol::messages::{
     guild_event, GuildCommandResult, GuildEventNotice, GuildInfo, GuildQueryResponse, GuildRoster,
     GuildRosterMember, GUILD_RANKS_MAX_COUNT,
@@ -11,6 +10,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{LastOnline, UnitGuild};
 use bevy::prelude::*;
+use formats::GuildEmblem;
 
 use crate::net::{ClientCommand, NetCommands};
 use crate::query_cache::QueryCache;

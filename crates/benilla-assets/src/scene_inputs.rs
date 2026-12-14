@@ -3,7 +3,7 @@
 //! per-model regions), the light-shadow atlas, its comparison sampler and its table, at the same
 //! binding numbers in whichever group a pipeline gives them. Shaders reach them only through
 //! `benilla::scene` / `benilla::model_regions`; pipelines name the group with [`set_scene_group`].
-//! Design: `crates/view/visual/benilla-render/DESIGN.md` ("Step M2").
+//! Design: `crates/view/visual/render-records/DESIGN.md` ("Step M2").
 
 use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, texture_2d_array,

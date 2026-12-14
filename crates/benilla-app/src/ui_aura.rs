@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_formats::SpellCatalog;
 use benilla_protocol::messages::{UnitAuraSlot, AURA_FLAG_CANCELABLE, UNIT_AURA_POSITIVE_SLOTS};
 use benilla_ui::script::{AuraState, ScriptValue, TrackingState, UiScript};
+use formats::SpellCatalog;
 
 use crate::char_select::ClientState;
 use crate::net::{
@@ -615,8 +615,8 @@ fn other_unit_auras(
                 cancelable: a.flags & AURA_FLAG_CANCELABLE != 0,
                 // `untilCancelled` is the player cache record's alone (`0xbc6040` `+0xc`).
                 until_cancelled: false,
-                mount: display.is_some_and(benilla_formats::SpellDisplay::mount_aura),
-                shapeshift: display.is_some_and(benilla_formats::SpellDisplay::shapeshift_aura),
+                mount: display.is_some_and(formats::SpellDisplay::mount_aura),
+                shapeshift: display.is_some_and(formats::SpellDisplay::shapeshift_aura),
                 channeled: display
                     .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
                 // The raw wire slot, for nampower's `GetUnitField`; every other reader indexes the
@@ -662,8 +662,8 @@ const SPELL_ATTR_EX_IS_CHANNELED: u32 = 0x4;
 /// the record's stale value (`0x4e4533`, `0x4e4550` skip the write); this answers from the joined
 /// expiry, because a stale value is no mechanism to reproduce.
 fn until_cancelled(
-    display: Option<&benilla_formats::SpellDisplay>,
-    duration_row: Option<&benilla_formats::SpellDuration>,
+    display: Option<&formats::SpellDisplay>,
+    duration_row: Option<&formats::SpellDuration>,
     cancelable: bool,
     expiration_time: f64,
 ) -> bool {
@@ -796,8 +796,8 @@ fn feed_auras(
                     c.flags & AURA_FLAG_CANCELABLE != 0,
                     expiration_time,
                 ),
-                mount: display.is_some_and(benilla_formats::SpellDisplay::mount_aura),
-                shapeshift: display.is_some_and(benilla_formats::SpellDisplay::shapeshift_aura),
+                mount: display.is_some_and(formats::SpellDisplay::mount_aura),
+                shapeshift: display.is_some_and(formats::SpellDisplay::shapeshift_aura),
                 channeled: display
                     .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
                 // The player cache keeps the wire slot it was built from, so `GetUnitField`
@@ -1407,9 +1407,9 @@ mod tests {
     /// Against the real `Spell.dbc`; skips without client data.
     #[test]
     fn the_aura_display_filter_hides_a_real_battle_stance_but_keeps_battle_shout() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
 
         // Battle Stance 2457 and Battle Shout 6673.
         let slots = [slot(0, 2457), slot(1, 6673)];
@@ -1428,9 +1428,9 @@ mod tests {
     /// Against the real `Spell.dbc` (`0x4e42d6`-`0x4e4308`); skips without client data.
     #[test]
     fn a_real_tracking_aura_is_diverted_from_the_bar_to_the_tracking_state() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
 
         // Find Herbs 2383 (aura 45), Battle Shout 6673, Track Beasts 1494 (aura 44).
         let slots = [slot(0, 2383), slot(1, 6673), slot(2, 1494)];
@@ -1871,7 +1871,7 @@ mod tests {
     /// The two clauses of `0x4e452e`-`0x4e45c5`.
     #[test]
     fn until_cancelled_follows_the_duration_row_and_the_area_aura_override() {
-        use benilla_formats::{SpellDisplay, SpellDuration};
+        use formats::{SpellDisplay, SpellDuration};
 
         let row = |base_ms: i32, per_level_ms: i32| SpellDuration {
             base_ms,
@@ -2355,7 +2355,7 @@ end)
     /// still takes a raw slot — so it must not shift the index of the ones below it either.
     #[test]
     fn a_hidden_aura_reports_lua_slot_zero_and_does_not_shift_the_others() {
-        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use formats::{SpellCatalog, SpellDisplay};
         // 0x80 is `SPELL_ATTR_DO_NOT_DISPLAY`: languages, proficiencies, internal proc auras.
         let catalog = SpellCatalog::from_displays(
             [
@@ -2421,7 +2421,7 @@ end)
     const DUR_SCALING: u32 = 86;
 
     fn timer_spells() -> Spells {
-        use benilla_formats::{SpellDisplay, SpellDuration};
+        use formats::{SpellDisplay, SpellDuration};
         let mut spells = Spells::empty_for_tests();
         spells.catalog = SpellCatalog::from_displays(
             [
@@ -2459,7 +2459,7 @@ end)
             .into_iter()
             .collect(),
         );
-        spells.durations = benilla_formats::SpellDurationCatalog::from_rows([
+        spells.durations = formats::SpellDurationCatalog::from_rows([
             (
                 DUR_FIXED,
                 SpellDuration {

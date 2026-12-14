@@ -120,7 +120,7 @@ fn pet_buff(spell_id: u32, name: &str, count: u8) -> AuraState {
 /// `UNIT_PET` is the one event for both the summon and the dismiss.
 #[test]
 fn the_pet_frame_appears_on_a_summon_and_leaves_on_a_dismiss() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     assert!(
@@ -154,7 +154,7 @@ fn the_pet_frame_appears_on_a_summon_and_leaves_on_a_dismiss() {
 
 #[test]
 fn the_frame_answers_only_the_events_that_name_its_own_unit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 0)));
     s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
@@ -191,7 +191,7 @@ fn the_frame_answers_only_the_events_that_name_its_own_unit() {
 /// hides a bar whose max is 0 (TextStatusBar.lua:34,55-57), so only a value change brings it back.
 #[test]
 fn a_powerless_pet_wears_the_no_mana_plate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
 
     const PLAIN: &str = "Interface\\TargetingFrame\\UI-SmallTargetingFrame";
@@ -227,7 +227,7 @@ fn a_powerless_pet_wears_the_no_mana_plate() {
 /// (PetFrame.lua:58-62).
 #[test]
 fn the_attack_overlay_follows_its_own_two_events() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 0)));
     s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
@@ -268,7 +268,7 @@ fn the_attack_overlay_follows_its_own_two_events() {
 /// `PartyBuffButtonTemplate` has an icon and a border and no count.
 #[test]
 fn the_debuff_row_fills_from_the_pets_own_auras() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 0)));
     s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
@@ -315,7 +315,7 @@ fn the_debuff_row_fills_from_the_pets_own_auras() {
 /// A plain left-click targets the pet (PetFrame.lua:119-126).
 #[test]
 fn left_clicking_the_pet_frame_targets_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 0)));
     s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
@@ -336,7 +336,7 @@ fn left_clicking_the_pet_frame_targets_it() {
 /// drop instead of raising.
 #[test]
 fn every_leg_of_the_pet_frame_click_reaches_a_live_binding() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 0)));
     s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
@@ -420,7 +420,7 @@ fn stats(
 /// The tooltip is `PET_HAPPINESS<n>` (PetFrame.lua:147), so it names the bucket that painted.
 #[test]
 fn the_happiness_icon_shows_per_bucket_and_hides_for_a_non_hunter_pet() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     declare_happiness_strings(&s);
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 2)));
@@ -466,7 +466,7 @@ fn the_happiness_icon_shows_per_bucket_and_hides_for_a_non_hunter_pet() {
 /// answers bucket 0 as a number, not a nil.
 #[test]
 fn happiness_bucket_zero_keeps_the_icon_showing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     declare_happiness_strings(&s);
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 2)));
@@ -490,7 +490,7 @@ fn happiness_bucket_zero_keeps_the_icon_showing() {
 /// `UNIT_HAPPINESS` repaints the icon alone (PetFrame.lua:63-64).
 #[test]
 fn unit_happiness_repaints_only_the_icon() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_pet_frame();
     declare_happiness_strings(&s);
     s.set_unit("pet", Some(pet("Grimjaw", 72, 45, 80, 2)));
@@ -518,7 +518,7 @@ fn unit_happiness_repaints_only_the_icon() {
 /// so it is reached as `PetFrameTexture:GetParent()`.
 #[test]
 fn the_pet_art_paints_over_the_bars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = load_pet_frame();
     let level: (i64, i64, i64) = s
         .eval(

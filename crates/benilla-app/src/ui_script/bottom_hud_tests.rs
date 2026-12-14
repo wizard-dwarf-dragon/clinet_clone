@@ -165,7 +165,7 @@ const BOTTOM_EXEMPT: &[(&str, &str)] = &[
 #[test]
 fn every_bottom_anchored_top_level_frame_is_accounted_for() {
     // The pass is the stock `UIParent.lua`'s, read off the player's chain.
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let pass = String::from_utf8_lossy(
         &super::reference_ui::read(r"Interface\FrameXML\UIParent.lua")
             .expect("the stock UIParent.lua off the chain"),
@@ -251,7 +251,7 @@ const RAISABLE_BARS: &[&str] = &[
 /// full UI and reruns the pass after each combination, as a live bar change does.
 #[test]
 fn no_bottom_band_frame_overlaps_a_raised_bar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -369,7 +369,7 @@ fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
 /// spans x 806..1306, y 57..95.
 #[test]
 fn the_item_push_card_shares_the_band_with_a_raised_bar_exactly_as_the_reference_does() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     // The in-game UI loads on world entry, so a player always exists by then.

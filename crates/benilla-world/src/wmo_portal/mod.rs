@@ -201,7 +201,7 @@ pub struct WmoPortalInstance {
     /// Per-group whole-group submersion from MOGP `groupLiquid`: `Some(kind)` means anywhere in the
     /// group is under liquid, at every z. Baked at spawn; empty on a placement spawned before its
     /// model resolved.
-    pub flooded: Vec<Option<benilla_formats::LiquidKind>>,
+    pub flooded: Vec<Option<formats::LiquidKind>>,
 }
 
 impl WmoPortalInstance {
@@ -1407,7 +1407,7 @@ mod tests {
                 ref_count,
                 area_table_id: 0,
                 fog_indices: [0; 4],
-                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+                group_liquid: formats::NO_GROUP_LIQUID,
             }
         };
         let floor = |z: f32| {

@@ -177,7 +177,7 @@ pub(super) fn spawn_spell_light(
 /// MONKEY (area spell light): the ONE light a persistent ground effect throws, hung on the
 /// DynamicObject anchor itself so it lives and dies with the area object.
 ///
-/// `kind` is the area lane's own verdict ([`benilla_formats::area_light_kind`] — the model path,
+/// `kind` is the area lane's own verdict ([`formats::area_light_kind`] — the model path,
 /// then the spell's school, then the model's hue), and it is handed in rather than read back off
 /// the model because **the model routinely has nothing to read**: Flamestrike's burning patch and
 /// Explosive Trap's are flat animated decals with zero particle emitters, so
@@ -186,18 +186,18 @@ pub(super) fn spawn_spell_light(
 /// ramp beats any default); where it does not we light it from the school's hue at the area
 /// fallback rung.
 ///
-/// The light hangs [`AREA_LIGHT_LIFT`](benilla_formats::AREA_LIGHT_LIFT) above the emitter's own
+/// The light hangs [`AREA_LIGHT_LIFT`](formats::AREA_LIGHT_LIFT) above the emitter's own
 /// point — a dynobj sits ON the ground, and the faithful `1/(0.7d + 0.03d²)` falloff at `d → 0`
 /// would blow out the terrain under the centre while the rim of the same patch got nothing.
 ///
 /// `radius` is the wire `DYNAMICOBJECT_RADIUS`: it sizes the interior pool
-/// ([`benilla_formats::area_reach`], not the shared intensity bucket — an area effect's footprint
+/// ([`formats::area_reach`], not the shared intensity bucket — an area effect's footprint
 /// is stated on the wire and guessing it from particle size would be a worse answer than the one we
 /// were handed) and it is the impact dedupe's test radius.
 pub(super) fn spawn_area_spell_light(
     commands: &mut Commands,
     lights: &[benilla_assets::ModelLight],
-    kind: benilla_formats::SpellLightKind,
+    kind: formats::SpellLightKind,
     anchor: Entity,
     radius: f32,
 ) -> bool {
@@ -213,7 +213,7 @@ pub(super) fn spawn_area_spell_light(
         Some(l) => (
             l.def.position,
             SpellLightSource {
-                color: benilla_formats::area_color(kind, Some(l.def.diffuse_color)),
+                color: formats::area_color(kind, Some(l.def.diffuse_color)),
                 intensity: l.def.diffuse_intensity,
                 kind,
                 onset: 0.0,
@@ -224,18 +224,14 @@ pub(super) fn spawn_area_spell_light(
         None => (
             [0.0, 0.0, 0.0],
             SpellLightSource {
-                color: benilla_formats::area_color(kind, None),
-                intensity: benilla_formats::AREA_FALLBACK_INTENSITY,
+                color: formats::area_color(kind, None),
+                intensity: formats::AREA_FALLBACK_INTENSITY,
                 kind,
                 onset: 0.0,
             },
         ),
     };
-    let lifted = [
-        local[0],
-        local[1],
-        local[2] + benilla_formats::AREA_LIGHT_LIFT,
-    ];
+    let lifted = [local[0], local[1], local[2] + formats::AREA_LIGHT_LIFT];
     // The breathing phase: seeded from the anchor's bits so two overlapping patches swell out of
     // step, and stable for the light's whole life (it is baked into the mode, never re-rolled).
     let phase = (anchor.to_bits() % 1000) as f32 * 0.006_283_2;
@@ -248,10 +244,10 @@ pub(super) fn spawn_area_spell_light(
     ) else {
         return false;
     };
-    let reach = benilla_formats::area_reach(radius);
+    let reach = formats::area_reach(radius);
     commands.entity(glow).insert((
         AreaSpellLight { radius },
-        // The pool's own size, stated rather than bucketed — see [`benilla_formats::area_reach`].
+        // The pool's own size, stated rather than bucketed — see [`formats::area_reach`].
         benilla_world::lighting::LightReach(reach),
     ));
     if benilla_assets::trace::enabled() {
@@ -275,7 +271,7 @@ struct SpellLightSource {
     /// The authored `diffuse_intensity` the [`point_light`] recipe scales.
     intensity: f32,
     /// The school, for the trace and any future per-school gain.
-    kind: benilla_formats::SpellLightKind,
+    kind: formats::SpellLightKind,
     /// Seconds from the instance's birth before the light comes up (a firework's fuse).
     onset: f32,
 }
@@ -435,7 +431,7 @@ pub(crate) fn track_carried_light_motion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::M2Light;
+    use formats::M2Light;
     use std::time::Duration;
 
     fn light(light_type: u16, bone: i16, position: [f32; 3], visibility_off: bool) -> ModelLight {

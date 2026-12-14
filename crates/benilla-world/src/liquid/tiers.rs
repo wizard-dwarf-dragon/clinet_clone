@@ -13,10 +13,10 @@
 use std::sync::Arc;
 
 use benilla_assets::materials::ATTRIBUTE_WOW_PLANAR;
-use benilla_formats::NO_SPOT;
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use formats::NO_SPOT;
 
 /// `liquid.wgsl`'s `SLOPE_TRUSTED`: the facet tilt, radians, up to which a mirror's image is
 /// trusted completely (a test compares them).

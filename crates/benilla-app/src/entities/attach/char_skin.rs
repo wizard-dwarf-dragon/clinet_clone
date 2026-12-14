@@ -1,9 +1,9 @@
 //! A character body's appearance inputs: its look ([`CharLook`]), its worn display ids
 //! ([`WornEquip`]) and its per-appearance materials ([`build_char_skin_materials`]).
 
-use benilla_formats::{CharSkinSlot, ModelBlend};
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
+use formats::{CharSkinSlot, ModelBlend};
 
 use crate::net::{NetEntity, ObjectStore};
 use benilla_assets::{repeat_texture_authored, LockRecover, WorldAssets};
@@ -93,12 +93,12 @@ pub(super) fn resolve_char_look(
     None
 }
 
-/// The `mpq://` URL of a baked NPC atlas: [`benilla_formats::baked_atlas_path`], as a lowercase
+/// The `mpq://` URL of a baked NPC atlas: [`formats::baked_atlas_path`], as a lowercase
 /// forward-slash URL (the reference appends `.blp` to a bake name that lacks it).
 fn baked_npc_url(bake_name: &str) -> String {
     format!(
         "mpq://{}",
-        benilla_formats::baked_atlas_path(bake_name)
+        formats::baked_atlas_path(bake_name)
             .replace('\\', "/")
             .to_ascii_lowercase()
     )
@@ -114,7 +114,7 @@ pub(super) struct WornEquip {
     pub(super) helm: u32,
     /// The wearer's guild emblem, a player's only: CreatureDisplayInfoExtra has no guild column,
     /// so an NPC's tabard keeps its own art.
-    pub(super) emblem: Option<benilla_formats::GuildEmblem>,
+    pub(super) emblem: Option<formats::GuildEmblem>,
     pub(super) tabard_preview: bool,
 }
 
@@ -160,13 +160,13 @@ pub(in crate::entities) fn equip_geosets(
     cloak: u32,
     helm: u32,
     tabard_preview: bool,
-) -> benilla_formats::EquipGeosets {
-    let mut eg = benilla_formats::EquipGeosets {
+) -> formats::EquipGeosets {
+    let mut eg = formats::EquipGeosets {
         tabard_preview,
         ..Default::default()
     };
     if let Some(d) = displays {
-        let mut worn: [Option<&benilla_formats::ItemDisplay>; 8] = [None; 8];
+        let mut worn: [Option<&formats::ItemDisplay>; 8] = [None; 8];
         for (i, id) in bodyslots.iter().enumerate() {
             if *id != 0 {
                 worn[i] = d.catalog.get(*id);
@@ -174,7 +174,7 @@ pub(in crate::entities) fn equip_geosets(
             }
         }
         // B3's gate is the ArmLower tile's occupancy in the composite plan, not a worn chest.
-        eg.forearm_dressed = benilla_formats::forearm_dressed(&worn);
+        eg.forearm_dressed = formats::forearm_dressed(&worn);
         if cloak != 0 {
             eg.cloak = d.catalog.get(cloak).map(|row| row.geoset_groups[0]);
         }
@@ -184,7 +184,7 @@ pub(in crate::entities) fn equip_geosets(
             eg.helm_vis = d
                 .catalog
                 .get(helm)
-                .and_then(benilla_formats::ItemDisplay::worn_helm_vis);
+                .and_then(formats::ItemDisplay::worn_helm_vis);
         }
     }
     eg
@@ -218,7 +218,7 @@ pub(super) fn build_char_skin_materials(
     equip: [u32; 8],
     cloak: u32,
     // Painted over a tabard whose display asks for it; `None` leaves the tabard's own art.
-    emblem: Option<benilla_formats::GuildEmblem>,
+    emblem: Option<formats::GuildEmblem>,
     tabard_preview: bool,
     displays: Option<&super::super::ItemDisplays>,
     sections: Option<&SkinSections>,
@@ -270,7 +270,7 @@ pub(super) fn build_char_skin_materials(
                 Some(handle) => Some(handle),
                 None => {
                     let catalog = displays.map(|d| &d.catalog);
-                    let mut worn: [Option<&benilla_formats::ItemDisplay>; 8] = [None; 8];
+                    let mut worn: [Option<&formats::ItemDisplay>; 8] = [None; 8];
                     if let Some(catalog) = catalog {
                         for (i, id) in equip.iter().enumerate() {
                             if *id != 0 {

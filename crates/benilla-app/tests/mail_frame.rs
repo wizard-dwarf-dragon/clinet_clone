@@ -102,7 +102,7 @@ fn small_inbox() -> MailState {
 
 #[test]
 fn mail_frame_loads_and_key_regions_exist() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_ui(&s);
     // The window, both tabs' bodies, a row, the open-letter toplevel, and the send-tab widgets.
@@ -130,7 +130,7 @@ fn mail_frame_loads_and_key_regions_exist() {
 
 #[test]
 fn mail_show_opens_and_inbox_populates() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -167,7 +167,7 @@ fn mail_show_opens_and_inbox_populates() {
 
 #[test]
 fn paging_math_enables_next_only_when_overflowing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     // 9 mails → 2 pages of 7.
@@ -198,7 +198,7 @@ fn paging_math_enables_next_only_when_overflowing() {
 
 #[test]
 fn cod_tag_shows_on_a_cod_mail() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(MailState {
@@ -225,7 +225,7 @@ fn cod_tag_shows_on_a_cod_mail() {
 
 #[test]
 fn opening_a_letter_shows_the_open_frame_and_queues_the_body() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -253,7 +253,7 @@ fn opening_a_letter_shows_the_open_frame_and_queues_the_body() {
 /// letter. A bare stand-in carries the `CharacterFrame` row.
 #[test]
 fn a_letter_covers_the_centre_occupant_and_a_new_arrival_hides_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -319,7 +319,7 @@ fn a_letter_covers_the_centre_occupant_and_a_new_arrival_hides_it() {
 
 #[test]
 fn reply_switches_to_send_tab_prefilled() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -347,7 +347,7 @@ fn reply_switches_to_send_tab_prefilled() {
 /// (`MailFrame.lua:256-272`).
 #[test]
 fn closing_a_plain_letter_does_not_delete_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(MailState {
@@ -374,7 +374,7 @@ fn closing_a_plain_letter_does_not_delete_it() {
 /// subject-only letter with nothing attached is deleted when closed.
 #[test]
 fn closing_a_taken_husk_deletes_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut husk = row("One", "test", false, 0, 0);
@@ -399,7 +399,7 @@ fn closing_a_taken_husk_deletes_it() {
 /// the colour close (`MailFrame.lua:144`).
 #[test]
 fn expiry_text_pluralizes_days() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut one_day = row("Two", "b", false, 0, 0);
@@ -426,7 +426,7 @@ fn expiry_text_pluralizes_days() {
 /// (`MailFrame.lua:364-376`); a click queues `TakeInboxTextItem` (`CMSG_MAIL_CREATE_TEXT_ITEM`).
 #[test]
 fn letter_button_shows_for_a_body_letter_and_click_queues_the_copy() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut mail = row("One", "asd", false, 0, 0);
@@ -461,7 +461,7 @@ fn letter_button_shows_for_a_body_letter_and_click_queues_the_copy() {
 /// Once the body is copied (`textCreated`, the wire COPIED bit) the letter button hides.
 #[test]
 fn letter_button_hides_once_copied() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut mail = row("One", "asd", false, 0, 0);
@@ -484,7 +484,7 @@ fn letter_button_hides_once_copied() {
 /// Hovering the coins shows the money tooltip (`MailFrame.xml:1823-1829`).
 #[test]
 fn money_button_hover_shows_the_amount_tooltip() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut mail = row("One", "asd", false, 0, 0);
@@ -512,7 +512,7 @@ fn money_button_hover_shows_the_amount_tooltip() {
 /// `InboxCurrentPage` is declared (`MailFrame.xml:329`) but no stock Lua writes it.
 #[test]
 fn inbox_page_label_stays_empty_like_the_reference() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -531,7 +531,7 @@ fn inbox_page_label_stays_empty_like_the_reference() {
 /// `hidden="true"` and holds its title in its own Layers.
 #[test]
 fn a_runtime_shown_pane_renders_its_own_layers() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_ui(&s);
     s.eval::<()>("MailFrame:Show() SendMailFrame:Show()")
@@ -552,7 +552,7 @@ fn a_runtime_shown_pane_renders_its_own_layers() {
 /// (`MailFrame.lua:286-288`), and `GetInboxText` returns nil for an invoice.
 #[test]
 fn an_auction_invoice_renders_as_a_receipt() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     /// Synthetic GlobalStrings: the test checks each reaches the right region, not the text.
     fn strings(s: &UiScript) {
         s.run(concat!(
@@ -667,7 +667,7 @@ fn an_auction_invoice_renders_as_a_receipt() {
 /// A mail that is not an invoice keeps its body and shows no receipt.
 #[test]
 fn a_plain_letter_keeps_its_body_and_shows_no_receipt() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(small_inbox()));
@@ -689,7 +689,7 @@ fn a_plain_letter_keeps_its_body_and_shows_no_receipt() {
 /// so it draws masked; the inbox ring's `Mail-Icon` stays a plain `file=` (`MailFrame.xml:258`).
 #[test]
 fn the_open_letters_ring_icon_is_masked_but_the_inboxs_is_not() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_ui::script::QuadContent;
 
     let mut s = UiScript::new().unwrap();
@@ -738,7 +738,7 @@ fn the_open_letters_ring_icon_is_masked_but_the_inboxs_is_not() {
 /// focus and never chains to the base `CSimpleFrame` gate (`script::keyboard::is_editbox`).
 #[test]
 fn every_send_tab_box_takes_a_keystroke_not_just_the_one_with_an_onchar() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_ui(&s);
@@ -793,7 +793,7 @@ fn every_send_tab_box_takes_a_keystroke_not_just_the_one_with_an_onchar() {
 /// events, since `SendMailFrame_Reset` ends in `SendMailFrame_Update`, reading `GetSendMailItem`.
 #[test]
 fn the_compose_reset_clears_the_subject_and_the_attachment_together() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_ui(&s);

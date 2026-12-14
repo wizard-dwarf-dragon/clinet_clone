@@ -19,9 +19,9 @@ use std::time::Instant;
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{M2Model, WmoModel};
-use benilla_formats::{world_to_tile, M2Bounds};
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
+use formats::{world_to_tile, M2Bounds};
 
 use crate::collision::{
     camera_hidden_layers, camera_layers, walk_layers, GroundDecalSurface, PickOccluder,
@@ -353,9 +353,9 @@ pub(super) fn spawn_loaded_placements(
                                     .group_nav
                                     .iter()
                                     .map(|g| {
-                                        (g.group_liquid != benilla_formats::NO_GROUP_LIQUID)
+                                        (g.group_liquid != formats::NO_GROUP_LIQUID)
                                             .then(|| {
-                                                benilla_formats::LiquidKind::from_nibble(
+                                                formats::LiquidKind::from_nibble(
                                                     (g.group_liquid & 0xf) as u8,
                                                 )
                                             })

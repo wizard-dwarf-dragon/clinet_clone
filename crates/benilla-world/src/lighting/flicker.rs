@@ -2,7 +2,7 @@
 //!
 //! Every flame in the world is a CONSTANT today. An authored M2 light block is sampled at its first
 //! animation key and never again (the tracks are read once at bake), and a light SYNTHESISED from a
-//! flame emitter ([`benilla_formats::fire_light`]) has no track at all — it is one number off an
+//! flame emitter ([`formats::fire_light`]) has no track at all — it is one number off an
 //! intensity rung. So a wall torch, a candelabra and a bonfire all light their room with the
 //! steadiness of a light bulb, which is the one cue that reads as "this is not fire".
 //!
@@ -40,7 +40,7 @@
 use bevy::prelude::*;
 
 /// Which fire this is, and therefore how it burns. The four rungs are exactly the intensity ladder
-/// the synthesiser buckets a flame emitter onto ([`benilla_formats::fire_intensity`]: candle 0.6 /
+/// the synthesiser buckets a flame emitter onto ([`formats::fire_intensity`]: candle 0.6 /
 /// torch 1.5 / brazier 2.0 / bonfire 3.0) and the reach ladder the packer buckets an M2 light on
 /// ([`super::m2_light_reach`]) — one ladder, so a light's flicker, its reach and its brightness can
 /// never disagree about what kind of fire it is.

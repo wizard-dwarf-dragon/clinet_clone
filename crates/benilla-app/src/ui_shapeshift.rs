@@ -40,7 +40,7 @@ const ATTR_EX2_STANCE_BAR_FORCE: u32 = 0x10;
 /// scan (`0x4e55f0`); a paladin aura lights only this way.
 fn form_active(
     spell_id: u32,
-    d: &benilla_formats::SpellDisplay,
+    d: &formats::SpellDisplay,
     form_byte: u8,
     store: Option<&ObjectStore>,
 ) -> bool {
@@ -54,7 +54,7 @@ fn form_active(
 /// both reach the one block that elects the icon (`4b4754`), so a lit paladin aura wears its
 /// `ActiveIconID`. A form spell with the column at 0 is active yet keeps `SpellIconID`
 /// (`4b4763 je`).
-fn form_texture(d: &benilla_formats::SpellDisplay, active: bool) -> Option<String> {
+fn form_texture(d: &formats::SpellDisplay, active: bool) -> Option<String> {
     if active {
         d.active_icon.clone().or_else(|| d.icon.clone())
     } else {
@@ -183,7 +183,7 @@ fn feed_shapeshift_bar(
         .and_then(|e| units.get(e).ok());
 
     // Admission and order (module doc).
-    let mut rows: Vec<(u32, &benilla_formats::SpellDisplay)> = actions
+    let mut rows: Vec<(u32, &formats::SpellDisplay)> = actions
         .spells
         .iter()
         .filter_map(|&id| {
@@ -300,8 +300,8 @@ fn drain_shapeshift_casts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
     use benilla_protocol::ObjectFields;
+    use formats::SpellDisplay;
 
     /// `UNIT_FIELD_AURA` 47 and `UNIT_FIELD_AURAFLAGS` 95 (nibble-packed); `0xb` is occupied plus
     /// cancelable (bit 0).

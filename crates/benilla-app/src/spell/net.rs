@@ -5,9 +5,9 @@
 
 use std::time::{Duration, Instant};
 
-use benilla_formats::LearnAnnouncement;
 use benilla_protocol::messages::{ActionButton, SpellCooldown};
 use bevy::prelude::*;
+use formats::LearnAnnouncement;
 
 use super::cast_target::CastTargeting;
 use super::{
@@ -727,7 +727,7 @@ fn learned_spell(
 
 /// The `ERR_LEARN_*` chat line the registrar `0x4b25b0` prints at `0x4b2909` for a spell learned
 /// mid-session; which line, and whether it carries the rank, is
-/// [`benilla_formats::SpellDisplay::learn_announcement`]'s. Ids `0x37`/`0x38`/`0x39` are chat
+/// [`formats::SpellDisplay::learn_announcement`]'s. Ids `0x37`/`0x38`/`0x39` are chat
 /// type 10 rows, so all three land on the system channel. An unknown id says nothing, the
 /// registrar's bail at `0x4b25c6`/`0x4b25d2`/`0x4b25e0`.
 fn announce_learn(spell_id: u32, spells: Option<&Spells>, errors: &mut UiErrorKeys) {
@@ -753,7 +753,7 @@ fn announce_learn(spell_id: u32, spells: Option<&Spells>, errors: &mut UiErrorKe
 /// `0x4b2c50`); a bar button naming the spell is left as is.
 ///
 /// It announces "You have unlearned %s." under
-/// [`benilla_formats::SpellDisplay::announces_unlearn`]'s gates: `RemoveSpell 0x5e9fe0`'s block at
+/// [`formats::SpellDisplay::announces_unlearn`]'s gates: `RemoveSpell 0x5e9fe0`'s block at
 /// `0x5ea292`, a branch target past its `ret 0x8` at `0x5ea28f`, is reached from this packet's arm
 /// (`0x5e43e3`) with the flag set.
 fn removed_spell(
@@ -771,7 +771,7 @@ fn removed_spell(
 
 /// `ERR_SPELL_UNLEARNED_S` (`0x5ea2ab push 0x14a`) with the bare name: `0x5ea2a3` pushes
 /// `SpellRec+0x1e0` and this path has no rank composer. Which spells say it is
-/// [`benilla_formats::SpellDisplay::announces_unlearn`]'s.
+/// [`formats::SpellDisplay::announces_unlearn`]'s.
 fn announce_unlearn(spell_id: u32, spells: Option<&Spells>, errors: &mut UiErrorKeys) {
     let Some(display) = spells.and_then(|s| s.catalog.get(spell_id)) else {
         return;
@@ -1634,10 +1634,10 @@ mod tests {
     use benilla_protocol::messages::ACTION_KIND_SPELL;
 
     /// A catalog holding one row, so the announce tests can name a real `Attributes` value.
-    fn catalog_with(id: u32, display: benilla_formats::SpellDisplay) -> Spells {
+    fn catalog_with(id: u32, display: formats::SpellDisplay) -> Spells {
         let mut spells = Spells::empty_for_tests();
         spells.catalog =
-            benilla_formats::SpellCatalog::from_displays([(id, display)].into_iter().collect());
+            formats::SpellCatalog::from_displays([(id, display)].into_iter().collect());
         spells
     }
 
@@ -1647,7 +1647,7 @@ mod tests {
     fn a_learned_ability_announces_the_ability_line_with_its_rank() {
         let spells = catalog_with(
             78,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 name: "Heroic Strike".to_string(),
                 rank: Some("Rank 1".to_string()),
                 attributes: 0x10,
@@ -1672,7 +1672,7 @@ mod tests {
     fn the_spell_and_recipe_arms_pick_their_own_key_and_argument() {
         let spells = catalog_with(
             133,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 name: "Fireball".to_string(),
                 rank: Some("Rank 1".to_string()),
                 attributes: 0x10000,
@@ -1692,7 +1692,7 @@ mod tests {
 
         let spells = catalog_with(
             2550,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 name: "Cooking".to_string(),
                 rank: Some("Apprentice".to_string()),
                 attributes: 0x20,
@@ -1720,11 +1720,11 @@ mod tests {
     #[test]
     fn a_rank_up_announces_the_new_rank_once() {
         let mut spells = Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+        spells.catalog = formats::SpellCatalog::from_displays(
             [
                 (
                     78,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Heroic Strike".to_string(),
                         rank: Some("Rank 1".to_string()),
                         attributes: 0x10,
@@ -1733,7 +1733,7 @@ mod tests {
                 ),
                 (
                     284,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Heroic Strike".to_string(),
                         rank: Some("Rank 2".to_string()),
                         attributes: 0x10,
@@ -1772,7 +1772,7 @@ mod tests {
     fn a_do_not_display_spell_and_an_unknown_id_announce_nothing() {
         let spells = catalog_with(
             668,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 name: "Language: Common".to_string(),
                 attributes: 0xC0,
                 ..Default::default()
@@ -2103,18 +2103,18 @@ mod tests {
         const FIREBALL: u32 = 133; // Speed 24: it travels
 
         let make_spells = || crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
+            catalog: formats::SpellCatalog::from_displays(
                 [
                     (
                         SINISTER_STRIKE,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Sinister Strike".into(),
                             ..Default::default()
                         },
                     ),
                     (
                         FIREBALL,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Fireball".into(),
                             speed: 24.0,
                             ..Default::default()
@@ -2268,15 +2268,13 @@ mod tests {
         const CREATEDBY: u16 = 14;
 
         const GROWL: u32 = 2649;
-        let growl = || benilla_formats::SpellDisplay {
+        let growl = || formats::SpellDisplay {
             name: "Growl".into(),
             recovery_ms: 5000,
             ..Default::default()
         };
         let make_spells = || crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
-                [(GROWL, growl())].into_iter().collect(),
-            ),
+            catalog: formats::SpellCatalog::from_displays([(GROWL, growl())].into_iter().collect()),
             forms: Default::default(),
             ranges: Default::default(),
             cast_times: Default::default(),
@@ -2687,7 +2685,7 @@ mod tests {
     /// The unlearn line carries the bare name, with no rank, and each of its gates silences it.
     #[test]
     fn an_unlearn_announces_the_bare_name_and_four_things_silence_it() {
-        let row = |attributes: u32, cast_ui: u32| benilla_formats::SpellDisplay {
+        let row = |attributes: u32, cast_ui: u32| formats::SpellDisplay {
             name: "Improved Fireball".to_string(),
             rank: Some("Rank 3".to_string()),
             attributes,
@@ -2751,7 +2749,7 @@ mod tests {
     fn cast_ui_silences_the_unlearn_but_not_the_learn() {
         let spells = catalog_with(
             1234,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 name: "Some Castbar Spell".to_string(),
                 cast_ui: 2,
                 ..Default::default()
@@ -2793,13 +2791,13 @@ mod tests {
 
         const BACKSTAB: u32 = 53;
         const SERPENT_STING: u32 = 1978;
-        let spell = |name: &str, ex2: u32| benilla_formats::SpellDisplay {
+        let spell = |name: &str, ex2: u32| formats::SpellDisplay {
             name: name.into(),
             attributes_ex2: ex2,
             ..Default::default()
         };
         let make_spells = || crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
+            catalog: formats::SpellCatalog::from_displays(
                 [
                     // The 1.12 rows: Backstab Ex2 0x100000, Serpent Sting Ex2 0x20000.
                     (BACKSTAB, spell("Backstab", 0x0010_0000)),
@@ -2961,11 +2959,11 @@ mod tests {
         const AUTO_SHOT: u32 = 75;
 
         let spells = || crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
+            catalog: formats::SpellCatalog::from_displays(
                 [
                     (
                         SERPENT_STING,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Serpent Sting".into(),
                             // The 1.12 row: ranged slot, and column 38 = 75.
                             attributes: 0x0001_0002,
@@ -2976,7 +2974,7 @@ mod tests {
                     ),
                     (
                         AUTO_SHOT,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Auto Shot".into(),
                             attributes: 0x0005_0012,
                             attributes_ex2: 0x20,
@@ -3152,11 +3150,11 @@ mod tests {
         // Auto Shot point at row 1, the instant sentinel.
         let spells = || {
             let mut s = Spells::empty_for_tests();
-            s.catalog = benilla_formats::SpellCatalog::from_displays(
+            s.catalog = formats::SpellCatalog::from_displays(
                 [
                     (
                         AIMED_SHOT,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Aimed Shot".into(),
                             attributes: 0x0041_0012,
                             casting_time_index: 5,
@@ -3166,7 +3164,7 @@ mod tests {
                     ),
                     (
                         MULTI_SHOT,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Multi-Shot".into(),
                             attributes: 0x0001_0002,
                             casting_time_index: 1,
@@ -3175,7 +3173,7 @@ mod tests {
                     ),
                     (
                         AUTO_SHOT,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Auto Shot".into(),
                             attributes: 0x0005_0012,
                             attributes_ex2: 0x20,
@@ -3187,10 +3185,10 @@ mod tests {
                 .into_iter()
                 .collect(),
             );
-            s.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([
+            s.cast_times = formats::SpellCastTimeCatalog::from_rows([
                 (
                     1,
-                    benilla_formats::SpellCastTime {
+                    formats::SpellCastTime {
                         base_ms: 0,
                         per_level_ms: 0,
                         minimum_ms: 0,
@@ -3198,7 +3196,7 @@ mod tests {
                 ),
                 (
                     5,
-                    benilla_formats::SpellCastTime {
+                    formats::SpellCastTime {
                         base_ms: 3000,
                         per_level_ms: 0,
                         minimum_ms: 3000,
@@ -3280,18 +3278,18 @@ mod tests {
         // The real 1.12 rows, as the test above uses them: `SpellCastTimes` row 5 is 3 s, row 1
         // the instant sentinel.
         let mut spells = Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+        spells.catalog = formats::SpellCatalog::from_displays(
             [
                 (
                     AIMED_SHOT,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         casting_time_index: 5,
                         ..Default::default()
                     },
                 ),
                 (
                     MULTI_SHOT,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         casting_time_index: 1,
                         ..Default::default()
                     },
@@ -3300,10 +3298,10 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([
+        spells.cast_times = formats::SpellCastTimeCatalog::from_rows([
             (
                 1,
-                benilla_formats::SpellCastTime {
+                formats::SpellCastTime {
                     base_ms: 0,
                     per_level_ms: 0,
                     minimum_ms: 0,
@@ -3311,7 +3309,7 @@ mod tests {
             ),
             (
                 5,
-                benilla_formats::SpellCastTime {
+                formats::SpellCastTime {
                     base_ms: 3_000,
                     per_level_ms: 0,
                     minimum_ms: 3_000,

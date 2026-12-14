@@ -1,6 +1,6 @@
 //! The spellbook feed: builds the book from the known spells and the `SpellCatalog` ×
 //! `SkillLineCatalog` join, behind the stock `SpellBookFrame.xml`. A known spell is booked when
-//! [`SpellDisplay::in_spellbook`](benilla_formats::SpellDisplay::in_spellbook) passes (`0x4b25b0`).
+//! [`SpellDisplay::in_spellbook`](formats::SpellDisplay::in_spellbook) passes (`0x4b25b0`).
 //!
 //! A spell's tab (`0x4b24f0`) is its skill line, or General (key 0) when the
 //! `SkillRaceClassInfo.dbc` lookup (`0x6ddf90`) finds no row for the player's race and class, or
@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 
-use benilla_formats::{SkillLineCatalog, SpellCatalog};
 use benilla_ui::script::{ScriptValue, SpellBookState, SpellSlotView, SpellTabView, UiScript};
+use formats::{SkillLineCatalog, SpellCatalog};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
@@ -72,7 +72,7 @@ fn load_skill_lines(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_skill_line_catalog(&mut chain)
+        formats::load_skill_line_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
@@ -824,7 +824,7 @@ fn drive_disenchant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
+    use formats::SpellDisplay;
     use std::collections::HashMap;
 
     /// The whole press-queue cycle through the real drain: a press held by nampower's queue is
@@ -870,7 +870,7 @@ mod tests {
             .add_message::<crate::creature_anim::SheathRequest>();
         // Two ordinary cast-time spells, so the press lands in the Normal slot.
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([
             (
                 FROSTBOLT,
                 SpellDisplay {
@@ -1011,7 +1011,7 @@ mod tests {
             .insert_resource(SpellQueue::default())
             .add_message::<crate::creature_anim::SheathRequest>();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([(
             SUNDER,
             SpellDisplay {
                 start_recovery_ms: GCD_MS,

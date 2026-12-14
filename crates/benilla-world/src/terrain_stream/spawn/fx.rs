@@ -2,8 +2,8 @@
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{ModelEmitter, ModelLight};
-use benilla_formats::WmoLight;
 use bevy::prelude::*;
+use formats::WmoLight;
 
 use crate::lighting::WorldPointLight;
 use crate::particles;
@@ -87,7 +87,7 @@ fn spawn_point_light(
 /// street, a courtyard, a porch), on the reasoning that a building's artists put a companion MOLT
 /// fixture at each of its indoor torch flames, so a synthesised twin would double-light exactly the
 /// rooms the interior lane is calibrated against. That assumption is FALSE for most buildings: the
-/// `benilla-extract wmolamps` sweep counts 14,937 props across 506 roots whose model would
+/// `extract wmolamps` sweep counts 14,937 props across 506 roots whose model would
 /// synthesise a light, and only 4,477 of them (30%) have an authored MOLT fixture within
 /// [`MODD_SYNTH_DEDUPE`]. The Stormwind Bank's ceiling lanterns, the Crawford Winery's lanterns and
 /// the Wizard's Sanctum's candelabras are all in the other 70%, and they lit nothing at all — the

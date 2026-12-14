@@ -43,9 +43,9 @@ use bevy::shader::ShaderRef;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
-use benilla_formats::ModelBlend;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::interact::PickMesh;
+use formats::ModelBlend;
 // MONKEY (moon shadows): `sun_shadow_strength` is the rig's half of the hand-over law — WHICH body
 // this one directional light is aimed at. Imported rather than mirrored so the aim and the packed
 // weight can never disagree about which map the receivers are reading.
@@ -900,9 +900,9 @@ mod tests {
         MAX_SHADOW_SUN_ELEVATION, MIN_SHADOW_SUN_ELEVATION, SHADOW_MAP_SIZES, SHADOW_REACH_CAP,
         STATIC_REBUILD_STEP, SUN_SNAP_RADIANS,
     };
-    use benilla_formats::ModelBlend;
     use benilla_world::model_render::ModelKind;
     use bevy::prelude::{Quat, Vec3};
+    use formats::ModelBlend;
 
     #[test]
     fn each_lane_admits_only_its_own_kinds() {

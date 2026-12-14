@@ -152,7 +152,7 @@ fn tooltip_change_costs_a_whole_ui_solve() {
 /// after, the answers would force a second whole-UI solve.
 #[test]
 fn a_tooltip_content_change_costs_exactly_one_layout_solve() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     install_changing_tooltip(&s, "GateOwner", "gate_change");
 
@@ -199,7 +199,7 @@ fn a_tooltip_content_change_costs_exactly_one_layout_solve() {
 /// 235 times, 2,414 ms of preamble down to 560 ms.
 #[test]
 fn an_authored_span_is_read_without_resolving_and_a_derived_one_is_not() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -261,7 +261,7 @@ const POLLS_ON_A_TIMER: &[(&str, &str)] = &[(
 /// the writer on a live run (`docs/upstream/CONTRIBUTING.md`, "Running it unattended").
 #[test]
 fn the_settled_shipped_ui_costs_no_gate_walk_on_a_quiet_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     // Grace frames: the layout gate closes one edge after measuring goes quiet, and the first
     // ticks arm handlers that have never run.
@@ -324,7 +324,7 @@ fn the_settled_shipped_ui_costs_no_gate_walk_on_a_quiet_frame() {
 /// the count is walks, since a walk that finds nothing moved never reaches the solve counter.
 #[test]
 fn a_region_moving_every_frame_costs_one_gate_walk_on_the_shipped_ui() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -385,7 +385,7 @@ fn a_region_moving_every_frame_costs_one_gate_walk_on_the_shipped_ui() {
 /// and a birth must derive, which proves the counter moves.
 #[test]
 fn a_region_moving_every_frame_costs_no_graph_derivation_on_the_shipped_ui() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -462,7 +462,7 @@ fn a_region_moving_every_frame_costs_no_graph_derivation_on_the_shipped_ui() {
 /// Both axes, because they were byte-clones of each other and a fix to one is easy to forget.
 #[test]
 fn scrolling_a_panel_costs_no_graph_derivation_on_the_shipped_ui() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -529,7 +529,7 @@ fn scrolling_a_panel_costs_no_graph_derivation_on_the_shipped_ui() {
 /// not milliseconds, which machine state skews.
 #[test]
 fn a_tooltip_content_change_solves_a_tooltip_sized_scope() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     install_changing_tooltip(&s, "ScopeSizeOwner", "scope_size_change");
 
@@ -556,7 +556,7 @@ fn a_tooltip_content_change_solves_a_tooltip_sized_scope() {
 /// and compares `extract()`, so only a stale rect that paints counts.
 #[test]
 fn a_scoped_resolve_reproduces_the_whole_graph_solve() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     install_changing_tooltip(&s, "ScopeOwner", "scope_change");
 
@@ -608,7 +608,7 @@ fn measure_sweep_steady_state_cost() {
 /// shape (a wrapped "Use:" line, then a plain "Main Hand"), which a content-only change never does.
 #[test]
 fn a_tooltip_line_flipping_wrapped_to_plain_costs_no_graph_derivation() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -659,7 +659,7 @@ fn a_tooltip_line_flipping_wrapped_to_plain_costs_no_graph_derivation() {
 /// derivations: the retarget re-points the one node's edges instead of discarding the graph.
 #[test]
 fn a_hover_sweep_across_owners_costs_no_graph_derivation() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -715,7 +715,7 @@ fn a_hover_sweep_across_owners_costs_no_graph_derivation() {
 /// `0x52fec2 call 0x767ed0` for every mode but PRESERVE), then an explicit `SetPoint`.
 #[test]
 fn an_action_bar_hover_sweep_costs_no_graph_derivation() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"
@@ -772,7 +772,7 @@ fn an_action_bar_hover_sweep_costs_no_graph_derivation() {
 /// `GetLeft()` settles the layout inside the handler.
 #[test]
 fn a_bag_addon_hover_sweep_costs_no_graph_derivation() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = settled_default_ui();
     s.run(
         r#"

@@ -16,12 +16,12 @@
 
 use std::collections::HashSet;
 
-use benilla_formats::{
+use benilla_ui::script::{TaxiMapNode, TaxiMapPath, UiScript};
+use bevy::prelude::*;
+use formats::{
     load_taxi_nodes, load_taxi_path_nodes, load_taxi_paths, TaxiNode, TaxiNodes, TaxiPathNodes,
     TaxiPaths,
 };
-use benilla_ui::script::{TaxiMapNode, TaxiMapPath, UiScript};
-use bevy::prelude::*;
 
 use crate::ui_world_map::WorldMapUiData;
 
@@ -98,7 +98,7 @@ fn zone_name_claimed_by(name: &str, part: &str) -> bool {
 fn resolve(
     node: &TaxiNode,
     data: &WorldMapUiData,
-    areas: &benilla_formats::AreaTableCatalog,
+    areas: &formats::AreaTableCatalog,
     arrivals: &HashSet<u32>,
 ) -> Option<TaxiMapNode> {
     let faction = faction_of(node)?;
@@ -137,7 +137,7 @@ pub(crate) fn taxi_map_catalog(
     nodes: &TaxiNodes,
     paths: &TaxiPaths,
     data: &WorldMapUiData,
-    areas: &benilla_formats::AreaTableCatalog,
+    areas: &formats::AreaTableCatalog,
 ) -> Vec<TaxiMapNode> {
     let arrivals: HashSet<u32> = paths.rows().map(|p| p.to).collect();
     let mut rows: Vec<&TaxiNode> = nodes.rows().collect();
@@ -260,16 +260,15 @@ mod tests {
     /// names the node, so a failure says which one moved.
     #[test]
     fn every_named_row_lands_on_the_zone_its_own_name_claims() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-        let maps = benilla_assets::MapCatalogRes(
-            benilla_formats::load_map_catalog(&mut chain).expect("Map"),
-        );
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let maps =
+            benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
         let (_views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)
             .expect("the real catalog");
-        let nodes = benilla_formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
-        let paths = benilla_formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
+        let nodes = formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
+        let paths = formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
         let catalog = taxi_map_catalog(&nodes, &paths, &ui_data, &areas);
 
         assert!(
@@ -343,16 +342,15 @@ mod tests {
     /// neighbouring zone's box also contains must land where its name says.
     #[test]
     fn the_rows_the_rule_exists_for() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-        let maps = benilla_assets::MapCatalogRes(
-            benilla_formats::load_map_catalog(&mut chain).expect("Map"),
-        );
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+        let maps =
+            benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
         let (_views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)
             .expect("the real catalog");
-        let nodes = benilla_formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
-        let paths = benilla_formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
+        let nodes = formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
+        let paths = formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
         let catalog = taxi_map_catalog(&nodes, &paths, &ui_data, &areas);
         let find = |needle: &str| {
             catalog

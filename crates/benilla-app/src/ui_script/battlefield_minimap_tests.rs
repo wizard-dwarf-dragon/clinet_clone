@@ -182,7 +182,7 @@ fn num(s: &UiScript, expr: &str) -> f64 {
 
 #[test]
 fn the_addon_loads_on_demand_through_uiparents_own_road() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     assert_eq!(
         s.eval::<Option<i64>>("return IsAddOnLoaded(\"Blizzard_BattlefieldMinimap\")")
@@ -292,7 +292,7 @@ fn the_addon_loads_on_demand_through_uiparents_own_road() {
 /// every number below is that arithmetic done by hand from [`catalog`].
 #[test]
 fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     open(&mut s);
 
@@ -422,7 +422,7 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
 /// (`Blizzard_BattlefieldMinimap.lua:111-112`), seated on the 225×150 window.
 #[test]
 fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     open(&mut s);
     assert_eq!(s.eval::<i64>("return NUM_BATTLEFIELDMAP_POIS").unwrap(), 0);
@@ -504,7 +504,7 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
 /// (`Blizzard_BattlefieldMinimap.lua:287-301`). `(0, 0)` hides a blip on every position verb.
 #[test]
 fn the_battleground_blips_and_the_flag_follow_the_position_family() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     open(&mut s);
 
@@ -636,7 +636,7 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
 /// `G48 · 5/3`, with `G48 = 1/√(aspect²+1)`: 0.6667 against 1.0 at 4:3.
 #[test]
 fn the_player_arrow_is_the_minis_own_singleton_seated_by_the_update() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     arrow_facts(&mut s);
     open(&mut s);
@@ -734,7 +734,7 @@ fn the_player_arrow_is_the_minis_own_singleton_seated_by_the_update() {
 /// resets `hoverTime`, and `BATTLEFIELD_TAB_SHOW_DELAY` counts from frame 3.
 #[test]
 fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     open(&mut s);
 
@@ -870,7 +870,7 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
 /// further 0.15 off unless the alpha is under 0.15 (`Blizzard_BattlefieldMinimap.lua:376-390`).
 #[test]
 fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     open(&mut s);
 

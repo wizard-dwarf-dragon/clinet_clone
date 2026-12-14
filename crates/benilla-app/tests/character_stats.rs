@@ -116,7 +116,7 @@ fn seated() -> UiScript {
 
 #[test]
 fn a_geared_stat_renders_green_and_its_tooltip_names_the_unbuffed_base() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     painted(&mut s);
 
@@ -140,7 +140,7 @@ fn a_geared_stat_renders_green_and_its_tooltip_names_the_unbuffed_base() {
 
 #[test]
 fn a_debuffed_stat_renders_red_and_an_untouched_one_stays_plain() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     painted(&mut s);
 
@@ -170,7 +170,7 @@ fn a_debuffed_stat_renders_red_and_an_untouched_one_stays_plain() {
 
 #[test]
 fn resistance_rows_colour_by_which_half_is_bigger() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     painted(&mut s);
 
@@ -206,7 +206,7 @@ fn resistance_rows_colour_by_which_half_is_bigger() {
 /// divided out and the flat bonuses subtracted (`PaperDollFrame.lua:295-299`).
 #[test]
 fn the_melee_block_unpacks_seven_values_and_does_the_references_arithmetic() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     // Every one of the seven slots is distinct and non-zero, so a misplaced slot cannot pass.
     s.set_player_combat_stats(Some(UnitCombatStats {
@@ -274,7 +274,7 @@ fn the_melee_block_unpacks_seven_values_and_does_the_references_arithmetic() {
 /// by the `PaperDollFrame.noRanged` latch (`PaperDollFrame.lua:436-441`).
 #[test]
 fn the_ranged_rows_fall_back_to_not_applicable_with_an_empty_ranged_slot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     s.run(
         "PaperDollFrame_SetRangedAttack() PaperDollFrame_SetRangedDamage()          PaperDollFrame_SetRangedAttackPower()",
@@ -301,7 +301,7 @@ fn the_ranged_rows_fall_back_to_not_applicable_with_an_empty_ranged_slot() {
 /// Item armor lands in `UNIT_FIELD_RESISTANCES[0]` itself, not in the buff split.
 #[test]
 fn armor_with_no_buff_split_renders_plain() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = seated();
     painted(&mut s);
     assert_eq!(text_of(&mut s, "CharacterArmorFrameStatText"), "2965");

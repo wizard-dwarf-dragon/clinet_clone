@@ -73,10 +73,7 @@ pub(super) fn ensure_model(fx: &mut SpellFx, asset_server: &AssetServer, path: &
 /// animated M2Color cannot share the doodad lane's global clock. An entry drops with its material.
 #[derive(Resource, Default)]
 pub(crate) struct FxTintAnims(
-    HashMap<
-        bevy::asset::AssetId<WowModelMaterial>,
-        (std::sync::Arc<benilla_formats::RgbAnim>, f32),
-    >,
+    HashMap<bevy::asset::AssetId<WowModelMaterial>, (std::sync::Arc<formats::RgbAnim>, f32)>,
 );
 
 /// Re-sample every live clone's tint on its instance clock. Not capture-gated: `fxview` ages an
@@ -313,7 +310,7 @@ pub(crate) fn attach_effect_visuals(
     }
     // Ground quads as projected decals on their joints: texture, blend, fog policy (`0x70baf0`) and
     // RGB loop ride the record. No UV scroll: no effect model with a texture transform has a ground
-    // quad (`benilla-extract fxuvscan`).
+    // quad (`extract fxuvscan`).
     let binds = dm.inverse_bindposes.as_ref().and_then(|h| ibps.get(h));
     for part in parts.iter() {
         let Some(quad) = part.ground_quad.filter(|_| is_ground_decal(part)) else {
@@ -333,7 +330,7 @@ pub(crate) fn attach_effect_visuals(
         benilla_world::model_render::lazy::realize(mats.store, part.material.id());
         let (texture, fog_bits) = match mats.store.get(part.material.id()) {
             Some(mat) => (mat.base.base_color_texture.clone(), mat.extension.surface.y),
-            None => (None, u32::from(benilla_formats::FogPolicy::Scene as u8)),
+            None => (None, u32::from(formats::FogPolicy::Scene as u8)),
         };
         let Some(texture) = texture else {
             continue; // no texture, nothing to draw
@@ -463,8 +460,8 @@ struct FxInstance {
     class: FxClass,
     /// The lifecycle, apart from `class`: one class covers a stage-4 precast and a stage-2 channel.
     stage: FxStage,
-    /// The M2 attachment id to hang from ([`benilla_formats::KIT_SLOT_TAGS`]), or
-    /// [`benilla_formats::WORLD_EFFECT_TAG`] for the field-12 world-plant slot.
+    /// The M2 attachment id to hang from ([`formats::KIT_SLOT_TAGS`]), or
+    /// [`formats::WORLD_EFFECT_TAG`] for the field-12 world-plant slot.
     tag: u16,
     /// The `SpellVisualEffectName` id; with `tag`, the same-slot replace key (`0x6208e0`).
     effect: u32,
@@ -657,7 +654,7 @@ fn replace_same_slot(
     commands: &mut Commands,
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
-    if tag == benilla_formats::WORLD_EFFECT_TAG {
+    if tag == formats::WORLD_EFFECT_TAG {
         return;
     }
     instances.retain(|i| {
@@ -810,7 +807,7 @@ pub(super) fn attach_spell_fx(
             }
             // The world-plant slot (kit field 12): no attach tag (`0x61fcf0` pushes -1), planted
             // once in world space (`0x620c86` via `0x620a90`), riding no bone.
-            let planted = inst.tag == benilla_formats::WORLD_EFFECT_TAG;
+            let planted = inst.tag == formats::WORLD_EFFECT_TAG;
             // A bone-riding effect waits for the body: before it is built there are no attach
             // points, and a live root is never re-seated. The reference re-arms after the rebuild
             // sets the model (`0x60abe0` → `0x5ff130`); the cube fallback counts as built.
@@ -1279,7 +1276,7 @@ mod tests {
     #[test]
     fn the_world_plant_slot_is_excluded_from_the_replace() {
         let (mut app, unit) = resolving();
-        let tag = benilla_formats::WORLD_EFFECT_TAG;
+        let tag = formats::WORLD_EFFECT_TAG;
         send(&mut app, begin(unit, SPURT, tag, "Spells\\Ring.mdx"));
         send(&mut app, begin(unit, SPURT, tag, "Spells\\Ring.mdx"));
         assert_eq!(slots_of(&app, unit), vec![(SPURT, tag), (SPURT, tag)]);

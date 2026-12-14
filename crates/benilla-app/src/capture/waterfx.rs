@@ -7,7 +7,7 @@
 //! camera `WOW_WFX_AZ`/`EL`/`DIST`. Not a golden scenario.
 //!
 //! `WOW_WFX_AT=x,y,z` wades the dummy in the real streamed liquid instead (`z` the surface height,
-//! which `benilla-formats --example water_here` prints; `WOW_MAP` picks the map), the only rig that
+//! which `formats --example water_here` prints; `WOW_MAP` picks the map), the only rig that
 //! shows bank clipping and sorting against neighbouring water chunks.
 
 use bevy::prelude::*;
@@ -111,7 +111,7 @@ pub(crate) fn spawn(
         WaterChunkInfo::new(
             // An outdoor lake: ADT still water, which `liquid_at` answers outdoors.
             benilla_world::liquid::LiquidSource::AdtChunk,
-            benilla_formats::LiquidKind::Still,
+            formats::LiquidKind::Still,
             [n + 1, n + 1],
             positions,
             vec![true; n * n],

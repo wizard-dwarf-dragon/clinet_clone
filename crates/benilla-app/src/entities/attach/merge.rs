@@ -8,13 +8,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use benilla_formats::{ModelBlend, RenderSubmesh};
 use bevy::asset::AssetId;
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::prelude::*;
+use formats::{ModelBlend, RenderSubmesh};
 
 use benilla_assets::materials::WowModelMaterial;
-use benilla_formats::CharSkinSlot;
+use formats::CharSkinSlot;
 
 use super::super::EntityPart;
 use super::char_skin::CharSkinMaterials;

@@ -1,10 +1,6 @@
 //! What the M2 and WMO loaders share: the per-batch submesh and the WoW-to-Bevy bakes of its mesh,
 //! skeleton, attachments and animation clips. Materials are built at the spawn site.
 
-use benilla_formats::{
-    BillboardKind, BoneScaleAnim, CharSkinSlot, M2Attachment, ModelAnimation, ModelBlend,
-    RenderSubmesh, Skeleton,
-};
 use bevy::animation::animatable::Animatable;
 use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
 use bevy::animation::{animated_field, AnimationClip, AnimationTargetId};
@@ -12,6 +8,10 @@ use bevy::asset::RenderAssetUsages;
 use bevy::math::Mat3;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use formats::{
+    BillboardKind, BoneScaleAnim, CharSkinSlot, M2Attachment, ModelAnimation, ModelBlend,
+    RenderSubmesh, Skeleton,
+};
 
 use crate::coords::wow_to_bevy;
 
@@ -102,28 +102,28 @@ pub struct ModelSubmesh {
     /// M2 render flag 0x08: no depth test.
     pub no_depth_test: bool,
     /// The batch's fog colour policy; `Scene` for WMO.
-    pub fog_policy: benilla_formats::FogPolicy,
+    pub fog_policy: formats::FogPolicy,
     /// Set when the batch rides an M2 billboard bone; its mesh is built centred on the pivot.
     pub billboard: Option<BillboardInfo>,
     /// The animated material alpha, colour alpha times transparency weight (`0x707680`).
-    pub alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    pub alpha_anim: Option<std::sync::Arc<formats::AlphaAnim>>,
     /// The texture transform's translation loop (sampled at `0x714260`, applied at `0x70b740`).
     /// The `Arc` is also the material-dedup identity, shared by every instance.
-    pub uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
+    pub uv_anim: Option<std::sync::Arc<formats::UvAnim>>,
     /// The UV loop per file sequence slot, `Some` only where slots disagree; also a dedup identity.
-    pub uv_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    pub uv_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
     /// The texture-transform rotation loop per file sequence slot, read only by the UI model tiles.
-    pub uv_rot_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
+    pub uv_rot_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 4]>>>,
     /// The scale loop per file sequence slot, likewise.
-    pub uv_scale_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    pub uv_scale_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
     /// The time-varying M2Color tint; when `Some`, the material carries it, not the vertex colour.
-    pub rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    pub rgb_anim: Option<std::sync::Arc<formats::RgbAnim>>,
     /// The tint loop per file sequence slot, on [`Self::uv_seq`]'s rule.
-    pub rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+    pub rgb_seq: Option<std::sync::Arc<formats::SeqLoops<[f32; 3]>>>,
     /// The WMO batch's MOBA section, which picks an interior batch's lighting (INT, TRANS, EXT).
-    pub wmo_batch: Option<benilla_formats::WmoBatchClass>,
+    pub wmo_batch: Option<formats::WmoBatchClass>,
     /// A flat ground quad (WoW model space), which the ground-fx lane redraws as a projected decal.
-    pub ground_quad: Option<benilla_formats::GroundQuad>,
+    pub ground_quad: Option<formats::GroundQuad>,
 }
 
 /// Bake a [`RenderSubmesh`] to a Bevy-space [`Mesh`]: authored normals, else flat ones.
@@ -224,10 +224,10 @@ pub struct ModelJoint {
     /// bone's rotation in the palette, so its children inherit the facing, and arms every flagged
     /// bone: the animate kernel `0x714260` reads no vertex data, so a welded seam is no gate. The
     /// seam holds because the replacement is built about the bone's own pivot.
-    pub billboard: Option<benilla_formats::BillboardKind>,
+    pub billboard: Option<formats::BillboardKind>,
     /// Bone flags 0x1/0x2/0x4: how the parent matrix is rebuilt from the model's root frame,
     /// applied before the billboard arm.
-    pub parent_arm: Option<benilla_formats::ParentArm>,
+    pub parent_arm: Option<formats::ParentArm>,
 }
 
 /// A model's rest skeleton in Bevy space, shared by every instance.
@@ -388,10 +388,7 @@ pub struct ModelMarker {
 }
 
 /// Bake the event markers like [`build_attachments`], in file order: queries take the first match.
-pub(crate) fn build_markers(
-    markers: &[benilla_formats::EventMarker],
-    pivots: &[Vec3],
-) -> Vec<ModelMarker> {
+pub(crate) fn build_markers(markers: &[formats::EventMarker], pivots: &[Vec3]) -> Vec<ModelMarker> {
     markers
         .iter()
         .filter_map(|m| {
@@ -609,7 +606,7 @@ pub struct GlobalBone {
 
 /// Bake the global-sequence channels with [`build_animation_clip`]'s transforms, ms to seconds.
 pub(crate) fn build_global_bones(
-    gseq: &[benilla_formats::GlobalSeqBone],
+    gseq: &[formats::GlobalSeqBone],
     skeleton: &ModelSkeleton,
 ) -> Vec<GlobalBone> {
     let r = wow_to_bevy_quat();
@@ -748,7 +745,7 @@ mod tests {
     use super::*;
 
     /// One sequence record with the given bones, the rest neutral.
-    fn sequence(duration: f32, bones: Vec<benilla_formats::BoneKeys>) -> ModelAnimation {
+    fn sequence(duration: f32, bones: Vec<formats::BoneKeys>) -> ModelAnimation {
         ModelAnimation {
             anim_id: 0,
             seq_index: 0,
@@ -787,7 +784,7 @@ mod tests {
             clip.duration()
         );
         // The flag gates the rig: a clock-only clip must never spawn one.
-        let moving = benilla_formats::BoneKeys {
+        let moving = formats::BoneKeys {
             bone: 0,
             translation: vec![(0.0, [0.0, 0.0, 0.0]), (0.5, [0.0, 0.0, 1.0])],
             rotation: Vec::new(),
@@ -873,11 +870,11 @@ mod tests {
     /// palette faces them anyway, since `0x714260` reads no vertex data.
     #[test]
     fn a_welded_billboard_bone_still_reaches_the_palette_with_its_arm() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let path = "Item\\ObjectComponents\\Shoulder\\LShoulder_Plate_PVPAlliance_A_01.m2";
         let bytes = chain.read_file(path).expect("read the pauldron");
-        let raw = benilla_formats::parse_m2_skeleton(&bytes).expect("parse its skeleton");
+        let raw = formats::parse_m2_skeleton(&bytes).expect("parse its skeleton");
         // Two authored arms, so the test cannot pass on a build that stopped parsing bone flags.
         assert_eq!(
             raw.bones.iter().filter(|b| b.billboard.is_some()).count(),
@@ -885,7 +882,7 @@ mod tests {
             "the M2 authors two billboard bones"
         );
         assert_eq!(
-            benilla_formats::non_separable_billboard_bones(&bytes),
+            formats::non_separable_billboard_bones(&bytes),
             vec![1, 2],
             "both are welded to the body — the card split still refuses to lift them"
         );
@@ -894,7 +891,7 @@ mod tests {
             built
                 .joints
                 .iter()
-                .filter(|j| j.billboard == Some(benilla_formats::BillboardKind::Spherical))
+                .filter(|j| j.billboard == Some(formats::BillboardKind::Spherical))
                 .count(),
             2,
             "…and the palette faces them anyway: welding is not a gate on the arm"
@@ -906,13 +903,13 @@ mod tests {
     /// only (the copy-root leg `0x714a18`).
     #[test]
     fn the_riding_horse_seat_bone_carries_the_root_basis_arm() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let bytes = chain
             .read_file("Creature\\RidingHorse\\RidingHorse.m2")
             .expect("read the horse");
-        let raw = benilla_formats::parse_m2_skeleton(&bytes).expect("parse its skeleton");
-        let seat = benilla_formats::parse_m2_attachments(&bytes)
+        let raw = formats::parse_m2_skeleton(&bytes).expect("parse its skeleton");
+        let seat = formats::parse_m2_attachments(&bytes)
             .expect("parse attachments")
             .into_iter()
             .find(|a| a.id == 0)
@@ -921,9 +918,9 @@ mod tests {
         let (built, _) = build_skeleton(&raw);
         assert_eq!(
             built.joints[usize::from(seat.bone)].parent_arm,
-            Some(benilla_formats::ParentArm {
+            Some(formats::ParentArm {
                 ignore_translate: false,
-                basis: benilla_formats::ParentBasis::RootBasis,
+                basis: formats::ParentBasis::RootBasis,
             }),
             "the seat takes the mount's own root basis — the gallop reaches it as translation only"
         );

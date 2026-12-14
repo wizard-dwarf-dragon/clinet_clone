@@ -340,7 +340,7 @@ pub(crate) struct StableErrors(pub(crate) Vec<&'static str>);
 
 /// `StableSlotPrices.dbc`, the purchase row's prices; absent, the row quotes 0.
 #[derive(Resource)]
-pub(crate) struct StableSlotPrices(pub(crate) benilla_formats::StableSlotPrices);
+pub(crate) struct StableSlotPrices(pub(crate) formats::StableSlotPrices);
 
 #[cfg(test)]
 mod tests {

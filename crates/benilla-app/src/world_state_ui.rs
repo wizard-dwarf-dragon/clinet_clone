@@ -16,8 +16,8 @@
 use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;
 
-use benilla_formats::{chat_channel_flags as chan, WorldStateUiCatalog, WorldStateUiRow};
 use benilla_ui::script::{UiScript, WorldStateUiView};
+use formats::{chat_channel_flags as chan, WorldStateUiCatalog, WorldStateUiRow};
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
@@ -31,7 +31,7 @@ fn load_world_state_ui(mut commands: Commands, assets: Option<Res<WorldAssets>>)
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_world_state_ui_catalog(&mut chain)
+        formats::load_world_state_ui_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -313,10 +313,9 @@ mod tests {
     /// Against the install's table: Eastern Plaguelands with and without the defense channel.
     #[test]
     fn the_real_table_builds_the_eastern_plaguelands_readout() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let catalog =
-            benilla_formats::load_world_state_ui_catalog(&mut chain).expect("WorldStateUI");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let catalog = formats::load_world_state_ui_catalog(&mut chain).expect("WorldStateUI");
 
         let mut states = WorldStates::default();
         states.init_scope(0, 139); // the server scoping us to Eastern Plaguelands
@@ -393,9 +392,9 @@ mod tests {
     /// `WorldDefense` (`DEFENSE` without `ZONE_DEP`) is the control.
     #[test]
     fn the_gates_channel_is_one_the_client_joins_by_itself() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("chain");
-        let channels = benilla_formats::load_chat_channels_catalog(&mut chain).expect("channels");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("chain");
+        let channels = formats::load_chat_channels_catalog(&mut chain).expect("channels");
         const REQUIRED: u32 = chan::ZONE_DEP | chan::DEFENSE;
 
         let qualifying: Vec<_> = channels

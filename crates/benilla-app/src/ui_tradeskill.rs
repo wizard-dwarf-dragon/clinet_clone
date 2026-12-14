@@ -13,12 +13,12 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 
-use benilla_formats::{SpellFocusCatalog, SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM};
 use benilla_protocol::messages::PLAYER_SKILL_SLOTS;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{
     TradeSkillDifficulty, TradeSkillReagent, TradeSkillRecipe, TradeSkillState, UiScript,
 };
+use formats::{SpellFocusCatalog, SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM};
 
 use crate::creature_anim::{CastEvent, CastEventKind};
 use crate::entities::ItemDisplays;
@@ -104,7 +104,7 @@ fn load_spell_focus(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_spell_focus_catalog(&mut chain)
+        formats::load_spell_focus_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
@@ -216,7 +216,7 @@ pub(crate) fn difficulty(rank: u32, low: u32, high: u32) -> TradeSkillDifficulty
 /// icon; the reference repaints when the item callback fires `TRADE_SKILL_UPDATE`. The Craft
 /// window and the trainer resolve icons by other laws; the reference shares no resolver.
 fn recipe_icon(
-    d: &benilla_formats::SpellDisplay,
+    d: &formats::SpellDisplay,
     icons: Option<&ItemDisplays>,
     items: &Items,
     commands: &NetCommands,
@@ -552,9 +552,7 @@ fn drain_trade_skill(
 mod tests {
     use super::*;
     use crate::items::{test_template, TestDeps};
-    use benilla_formats::{
-        ItemDisplay, ItemDisplayCatalog, SpellDisplay, SPELL_EFFECT_ENCHANT_ITEM,
-    };
+    use formats::{ItemDisplay, ItemDisplayCatalog, SpellDisplay, SPELL_EFFECT_ENCHANT_ITEM};
     use std::collections::HashMap;
 
     /// A recipe with its own spell icon, so a wrong arm names itself in the assertion.
@@ -715,7 +713,7 @@ mod tests {
 
         let mut app = App::new();
         app.insert_resource(SkillLines {
-            catalog: benilla_formats::SkillLineCatalog::from_spell_lines([(2018, 164)]),
+            catalog: formats::SkillLineCatalog::from_spell_lines([(2018, 164)]),
         });
         app.init_resource::<TradeSkillOpens>()
             .init_resource::<TradeSkillOpen>()

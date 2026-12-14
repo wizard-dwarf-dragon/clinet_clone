@@ -370,8 +370,8 @@ mod tests {
         const PLAYER_BYTES_3: u16 = 195;
         const MASTER: u64 = 0xF130_0000_0000_0099;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let catalogs = TaxiCatalogs::load(&mut chain).expect("taxi DBCs");
         let (factions, template, reps) = crate::target::stormwind_fixture(&mut chain, 9000);
 

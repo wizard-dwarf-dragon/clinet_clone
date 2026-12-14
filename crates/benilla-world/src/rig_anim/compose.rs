@@ -450,7 +450,7 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use benilla_assets::{ModelJoint, ModelSkeleton};
-    use benilla_formats::BillboardKind;
+    use formats::BillboardKind;
 
     use super::*;
 
@@ -487,9 +487,9 @@ mod tests {
                     parent: i as i16 - 1,
                     local_translation: Vec3::new(0.1 * i as f32, 0.3, -0.05 * r as f32),
                     billboard: (r % 3 == 1 && i == n / 2).then_some(BillboardKind::Spherical),
-                    parent_arm: (r % 3 == 2 && i == n / 2).then_some(benilla_formats::ParentArm {
+                    parent_arm: (r % 3 == 2 && i == n / 2).then_some(formats::ParentArm {
                         ignore_translate: false,
-                        basis: benilla_formats::ParentBasis::RootBasis,
+                        basis: formats::ParentBasis::RootBasis,
                     }),
                 })
                 .collect();
@@ -599,9 +599,9 @@ mod tests {
                 parent: 1,
                 local_translation: Vec3::new(0.0, 0.5, 0.25),
                 billboard: None,
-                parent_arm: Some(benilla_formats::ParentArm {
+                parent_arm: Some(formats::ParentArm {
                     ignore_translate: false,
-                    basis: benilla_formats::ParentBasis::RootBasis,
+                    basis: formats::ParentBasis::RootBasis,
                 }),
             },
         ]);
@@ -673,9 +673,9 @@ mod tests {
                 parent: 1,
                 local_translation: Vec3::Y,
                 billboard: None,
-                parent_arm: Some(benilla_formats::ParentArm {
+                parent_arm: Some(formats::ParentArm {
                     ignore_translate: false,
-                    basis: benilla_formats::ParentBasis::RootDirection,
+                    basis: formats::ParentBasis::RootDirection,
                 }),
             },
         ]);

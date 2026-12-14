@@ -3,7 +3,7 @@
 //! `MinimapMask.blp`, and the player arrow on top; the widget's FrameXML children draw above.
 //!
 //! - Tiles: one 256² BLP per ADT tile (533.33 yd), `map<X>_<Y>.blp` resolved through
-//!   `md5translate.trs` ([`benilla_formats::MinimapTranslate`]), indexed in ADT order.
+//!   `md5translate.trs` ([`formats::MinimapTranslate`]), indexed in ADT order.
 //! - Zoom to radius (`0x6da9b0`): two zoom indices, picked by WMO containment, each persisted
 //!   (`minimapZoom`, `minimapInsideZoom`); outdoors a chunk-count half-extent, indoors
 //!   [`INTERIOR_ZOOM_RADIUS`] yards.
@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::minimap_grid::group_axis_grid;
 use benilla_assets::WmoModel;
-use benilla_formats::{tile_to_world, world_to_tile, MinimapTranslate};
+use formats::{tile_to_world, world_to_tile, MinimapTranslate};
 
 use interior::{interior_group_selection, wmo_minimap_stem};
 
@@ -261,7 +261,7 @@ struct MinimapAssets {
     object_icons: Option<Handle<Image>>,
     /// `SpellShapeshiftForm.dbc`, the tracking dots' creature-type override (a cat-form druid is a
     /// Beast).
-    forms: Option<HashMap<u32, benilla_formats::ShapeshiftForm>>,
+    forms: Option<HashMap<u32, formats::ShapeshiftForm>>,
 }
 
 /// Tile handles by ADT index for one [`CurrentMap`], `None` for a tile with no art (open ocean);
@@ -285,7 +285,7 @@ fn setup_minimap(
     };
     let translate = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_minimap_translate(&mut chain)
+        formats::load_minimap_translate(&mut chain)
     };
     match translate {
         Ok(translate) => {
@@ -304,7 +304,7 @@ fn setup_minimap(
             }
             let forms = {
                 let mut chain = assets.chain.lock_recover();
-                match benilla_formats::load_shapeshift_forms(&mut chain) {
+                match formats::load_shapeshift_forms(&mut chain) {
                     Ok(f) => Some(f),
                     Err(e) => {
                         warn!("minimap: SpellShapeshiftForm.dbc failed — no shapeshift creature-type override: {e:#}");

@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use anyhow::{anyhow, Result};
-use benilla_srp::vanilla_header::{DecrypterHalf, EncrypterHalf};
+use srp::vanilla_header::{DecrypterHalf, EncrypterHalf};
 
 use crate::messages::{self, ServerPacket};
 

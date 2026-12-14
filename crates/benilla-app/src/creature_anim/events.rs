@@ -407,7 +407,7 @@ mod tests {
         );
     }
 
-    /// HumanMale ShuffleLeft (`benilla-extract m2events`): 0.5 s, looping, `$SL0` and `$SR0` at 0.
+    /// HumanMale ShuffleLeft (`extract m2events`): 0.5 s, looping, `$SL0` and `$SR0` at 0.
     fn shuffle_clip() -> AnimClip {
         AnimClip {
             anim_id: 11,

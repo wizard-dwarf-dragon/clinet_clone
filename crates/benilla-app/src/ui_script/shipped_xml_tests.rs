@@ -26,7 +26,7 @@ fn every_shipped_ui_xml_parses() {
 /// The whole manifest loads in its real order with zero loader errors, which the app only logs.
 #[test]
 fn the_whole_shipped_manifest_loads_without_errors() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -51,7 +51,7 @@ fn the_whole_shipped_manifest_loads_without_errors() {
 /// for a unit that does not exist (`UnitPopup.lua:115`).
 #[test]
 fn loading_the_shipped_ui_queues_no_sounds() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -97,11 +97,11 @@ fn pet_bar_vm() -> benilla_ui::script::UiScript {
 /// brackets (60 × 33/64 = 30.9 on 37) sit three units inside each edge.
 #[test]
 fn the_autocast_brackets_reach_each_buttons_corners() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::framexml::{Element, TopLevel};
 
     /// The bracket art's share of `UI-AutoCastableOverlay.blp`, texels 15..47 of 64, measured with
-    /// `benilla-extract blp`.
+    /// `extract blp`.
     const ART: f32 = 33.0 / 64.0;
 
     fn dim(el: &Element, tag: &str, axis: &str) -> Option<f32> {
@@ -185,7 +185,7 @@ fn the_autocast_brackets_reach_each_buttons_corners() {
 /// 0.87× rim that floats clear of the edge and washes the icon.
 #[test]
 fn the_shine_panes_ask_for_the_rims_we_meant() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut found: Vec<(String, f32, f32)> = Vec::new();
     let mut s = super::spellbook_tests::spellbook_ui(1024.0, 768.0);
     s.run("ToggleSpellBook(BOOKTYPE_SPELL)").unwrap();
@@ -276,8 +276,8 @@ fn every_shipped_texture_path_resolves_in_the_client_archives() {
         );
     }
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let chain = formats::open_chain(&data).expect("open chain");
     let missing: Vec<String> = refs
         .iter()
         .filter(|(_, _, path)| {
@@ -440,8 +440,8 @@ fn every_archive_path_a_shipped_lua_chunk_names_survives_its_own_escaping() {
         );
     }
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let chain = formats::open_chain(&data).expect("open chain");
     let missing: Vec<String> = paths
         .iter()
         // Only whole paths under the two texture roots resolve through `sprite_candidates`.
@@ -469,8 +469,8 @@ fn every_archive_path_a_shipped_lua_chunk_names_survives_its_own_escaping() {
 /// global, or the lookup swaps in that string.
 #[test]
 fn every_shipped_text_attribute_answers_against_the_real_global_strings() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -619,7 +619,7 @@ fn no_shipped_script_sets_a_global_string_key_as_display_text() {
 /// in anonymous frames (`PlayerFrame.xml:50-52`).
 #[test]
 fn every_texture_frame_outranks_its_status_bars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::order::unpack;
 
     let mut s = benilla_ui::script::UiScript::new().unwrap();
@@ -716,7 +716,7 @@ fn every_texture_frame_outranks_its_status_bars() {
 /// materializes no frames.
 #[test]
 fn the_boot_phase_materializes_no_frames() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // Manifest entry 0, off the chain; `load_ui` fails on any loader error.
@@ -731,7 +731,7 @@ fn the_boot_phase_materializes_no_frames() {
 /// does; a failure is a font object outside `Fonts.xml` with a new height or an outline.
 #[test]
 fn the_font_registry_alone_covers_the_whole_bake_plan() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let plan = |whole: bool| -> std::collections::BTreeSet<(String, String, String)> {
         let mut s = benilla_ui::script::UiScript::new().unwrap();
         s.set_screen_size(1024.0, 768.0);
@@ -781,7 +781,7 @@ fn the_font_registry_alone_covers_the_whole_bake_plan() {
 /// before any window has shown, without a script error.
 #[test]
 fn the_shipped_ui_takes_variables_loaded_without_a_script_error() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -810,7 +810,7 @@ fn the_shipped_ui_takes_variables_loaded_without_a_script_error() {
 /// first would keep a font unpublished.
 #[test]
 fn every_shipped_font_object_is_published_as_a_lua_global() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -887,7 +887,7 @@ fn every_shipped_font_object_is_published_as_a_lua_global() {
 /// consumer gets them: an unresolved `inherits=` fails silently.
 #[test]
 fn the_inheritable_reference_templates_confer_their_shape() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -942,7 +942,7 @@ fn the_inheritable_reference_templates_confer_their_shape() {
 /// runs clean on the arms a frame without an item takes.
 #[test]
 fn the_inspect_cursor_pair_takes_both_arms() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -995,7 +995,7 @@ fn the_inspect_cursor_pair_takes_both_arms() {
 /// and `SetFullScreenFrame` shows as it hides `UIParent` (`UIParent.lua:852`).
 #[test]
 fn a_cinematic_leaves_nothing_of_the_interface_on_screen() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -1081,7 +1081,7 @@ fn a_cinematic_leaves_nothing_of_the_interface_on_screen() {
 /// names nothing only warns, and the loader falls back to the enclosing element.
 #[test]
 fn every_declared_parent_really_attaches() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player always exists by then.
@@ -1200,7 +1200,7 @@ pub(super) fn shipped_frame_names() -> Vec<String> {
 /// `ClassTrainerFrameTemplates.xml` row brings.
 #[test]
 fn the_shipped_manifest_opens_the_macro_icon_picker() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(
@@ -1253,7 +1253,7 @@ fn the_shipped_manifest_opens_the_macro_icon_picker() {
 /// rows, as in `FrameXML.toc` (lines 21 and 39).
 #[test]
 fn the_stock_interface_options_window_loads_hidden_and_ours_is_still_the_players() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(
@@ -1367,7 +1367,7 @@ fn the_stock_interface_options_window_loads_hidden_and_ours_is_still_the_players
 /// with every CVar its tables name, and the ESC menu still opens ours.
 #[test]
 fn the_stock_sound_options_window_loads_hidden_and_the_alias_is_gone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(
@@ -1471,7 +1471,7 @@ fn the_stock_sound_options_window_loads_hidden_and_the_alias_is_gone() {
 /// open?" consumers see only through the `GameMenuFrame.xml` wrappers.
 #[test]
 fn the_stock_video_options_window_loads_hidden_and_owns_its_own_name() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // 1600x900 is not one of the monitor's modes, as a player's windowed size usually is not;
@@ -1744,7 +1744,7 @@ fn the_stock_video_options_window_loads_hidden_and_owns_its_own_name() {
 /// the render consumer.
 #[test]
 fn the_display_brightness_pair_speaks_the_reference_slider_unit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let failures = super::load_default_ui(&s);
@@ -1840,7 +1840,7 @@ fn the_display_brightness_pair_speaks_the_reference_slider_unit() {
 /// is case-sensitive.
 #[test]
 fn the_video_windows_ten_composed_names_stay_nil() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let failures = super::load_default_ui(&s);
@@ -1884,7 +1884,7 @@ fn the_video_windows_ten_composed_names_stay_nil() {
 /// (`0x790980`) raises on nil in the reference too.
 #[test]
 fn the_stock_options_windows_load_and_save_are_reachable_for_addons() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(

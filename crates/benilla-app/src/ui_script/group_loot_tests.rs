@@ -122,7 +122,7 @@ fn rolls() -> LootRollsState {
 /// The popups load with no loader warning of any kind and start hidden.
 #[test]
 fn shipped_group_loot_frame_loads_clean_and_starts_hidden() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     load_xml(&s, r"Interface\FrameXML\UIDropDownMenu.xml");
@@ -147,7 +147,7 @@ fn shipped_group_loot_frame_loads_clean_and_starts_hidden() {
 /// name, quality colour, bind-on-pickup decoration and timer range; Need clicks through.
 #[test]
 fn start_loot_roll_claims_frames_in_order_and_paints_the_roll() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
     s.set_loot_rolls(rolls());
@@ -233,7 +233,7 @@ fn start_loot_roll_claims_frames_in_order_and_paints_the_roll() {
 /// its OK calls `ConfirmLootRoll` (`StaticPopup.lua:1375-1377`), which sends the withheld vote.
 #[test]
 fn the_bop_confirm_popup_lands_the_withheld_vote() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
     s.set_loot_rolls(rolls());
@@ -291,7 +291,7 @@ fn the_bop_confirm_popup_lands_the_withheld_vote() {
 /// `CANCEL_LOOT_ROLL` hides the popup holding that rollID and no other (`LootFrame.lua:279-285`).
 #[test]
 fn cancel_loot_roll_hides_only_that_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
     s.set_loot_rolls(rolls());
@@ -352,7 +352,7 @@ fn cancel_loot_roll_hides_only_that_frame() {
 /// `OnShow` overrules. Nothing to fix on our side; the file decides.
 #[test]
 fn an_in_flight_roll_closes_its_own_popup() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
     s.set_loot_rolls(rolls());
@@ -411,7 +411,7 @@ fn an_in_flight_roll_closes_its_own_popup() {
 /// event for the item template instead of firing and hoping.
 #[test]
 fn nothing_repaints_a_frame_that_opened_before_its_snapshot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
 
@@ -483,7 +483,7 @@ fn nothing_repaints_a_frame_that_opened_before_its_snapshot() {
 /// `UIParent.lua:1577`) stacks the popups over the bottom bars; the pass finds the frame by name.
 #[test]
 fn managed_positions_engage_for_the_bare_frame_name() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -539,7 +539,7 @@ fn managed_positions_engage_for_the_bare_frame_name() {
 /// its link to an open chat box, both through `GetLootRollItemLink`; the icon never votes.
 #[test]
 fn ctrl_and_shift_on_the_roll_icon_preview_and_post_its_link() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     load_group_loot(&s);
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
@@ -614,7 +614,7 @@ fn ctrl_and_shift_on_the_roll_icon_preview_and_post_its_link() {
 /// is `IconFrameIcon` because it is nested in the `IconFrame` button (`LootFrame.xml:314`).
 #[test]
 fn the_roll_template_carries_the_reference_name_and_the_parts_addons_reach_for() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     load_group_loot(&s);
 
@@ -656,7 +656,7 @@ fn the_roll_template_carries_the_reference_name_and_the_parts_addons_reach_for()
 /// any addon that calls `GetLootRollItemInfo` itself, both of which index that table unguarded.
 #[test]
 fn the_stock_group_loot_frame_survives_an_in_flight_roll() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {

@@ -66,14 +66,14 @@ fn spell_desc_text(
     match d.description.as_deref().filter(|t| !t.is_empty()) {
         // The builder tests the expanded text, which can be empty from a non-empty template.
         Some(desc) => {
-            let ctx = benilla_formats::TokenContext {
+            let ctx = formats::TokenContext {
                 durations: &sp.durations,
                 radii: &sp.radii,
                 lookup: &|i| sp.catalog.get(i),
                 home_area,
                 text,
             };
-            Some(benilla_formats::substitute(desc, d, &ctx)).filter(|t| !t.is_empty())
+            Some(formats::substitute(desc, d, &ctx)).filter(|t| !t.is_empty())
         }
         None => None,
     }
@@ -115,11 +115,11 @@ fn standing_label(rank: u32, get: &dyn Fn(&str) -> Option<String>) -> Option<Str
 fn template_view(
     t: &ItemInfo,
     spells: Option<&crate::ui_action::Spells>,
-    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    skill_lines: Option<&formats::SkillLineCatalog>,
     home_area: Option<&str>,
-    factions: Option<&benilla_formats::FactionCatalog>,
-    sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
-    classes: Option<&benilla_formats::ItemClassCatalog>,
+    factions: Option<&formats::FactionCatalog>,
+    sub_classes: Option<&formats::ItemSubClassCatalog>,
+    classes: Option<&formats::ItemClassCatalog>,
     icons: Option<&ItemDisplays>,
     // The VM's own `GlobalStrings.lua`, for the reputation-requirement line.
     get: &dyn Fn(&str) -> Option<String>,
@@ -539,7 +539,7 @@ pub(super) fn feed_player_req(
                 .unwrap_or(0);
             rep_ranks.insert(
                 id,
-                benilla_formats::reputation_rank(info.base_for(race, class) + standing),
+                formats::reputation_rank(info.base_for(race, class) + standing),
             );
         }
     }
@@ -581,7 +581,7 @@ fn resolve_slot(
     rolls: crate::items::RollCatalogs,
     commands: &NetCommands,
     cooldowns: &crate::spell::Cooldowns,
-    spells: Option<&benilla_formats::SpellCatalog>,
+    spells: Option<&formats::SpellCatalog>,
     names: &crate::names::NameCache,
     // Mutable: reading a charter's record is what queries it.
     petitions: &mut crate::ui_petition::PetitionState,
@@ -775,7 +775,7 @@ fn bag_family_name(
     bag_slot: u8,
     objects: &Objects,
     items: &Items,
-    families: Option<&benilla_formats::ItemBagFamilyCatalog>,
+    families: Option<&formats::ItemBagFamilyCatalog>,
     commands: &NetCommands,
 ) -> Option<String> {
     let store = player?;
@@ -1972,9 +1972,9 @@ mod tests {
     /// fixture that asserted a shape the data does not have.
     #[test]
     fn a_recipe_items_taught_spell_is_the_learn_wrappers_on_real_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         assert_eq!(
             catalog.learned_spell(3349),
             Some(3321),
@@ -1991,18 +1991,15 @@ mod tests {
     /// line (`0x52da29`-`0x52da31`), and a described one does.
     #[test]
     fn an_undescribed_spell_prints_no_trigger_line_on_real_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let spells = crate::ui_action::Spells {
-            catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-            forms: benilla_formats::load_shapeshift_forms(&mut chain)
-                .expect("SpellShapeshiftForm.dbc"),
-            ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
-            cast_times: benilla_formats::load_spell_cast_times(&mut chain)
-                .expect("SpellCastTimes.dbc"),
-            durations: benilla_formats::load_spell_durations(&mut chain)
-                .expect("SpellDuration.dbc"),
-            radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+            catalog: formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+            forms: formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+            ranges: formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+            cast_times: formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+            durations: formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+            radii: formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
         };
 
         // No string table: Fireball's description reaches no keyed token.

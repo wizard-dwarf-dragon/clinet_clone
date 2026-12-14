@@ -36,9 +36,9 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
-use benilla_formats::TrailProc;
 use benilla_world::particles::buffer::{EffectVertex, WorldEffectDraw};
 use benilla_world::view::WorldCamera;
+use formats::TrailProc;
 
 use crate::entities::HeldAttached;
 

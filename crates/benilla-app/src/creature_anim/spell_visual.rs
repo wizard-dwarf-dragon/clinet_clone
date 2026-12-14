@@ -9,8 +9,8 @@ use std::cell::Cell;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
-use benilla_formats::{SpellVisualCatalog, VisualKit, VisualStages, MISSILE_ATTACH_TABLE};
 use benilla_protocol::EntityKind;
+use formats::{SpellVisualCatalog, VisualKit, VisualStages, MISSILE_ATTACH_TABLE};
 
 use crate::aura_visual::AuraProc;
 use crate::entities::ItemDisplays;
@@ -119,7 +119,7 @@ pub(crate) enum FxStage {
 /// the same tag (`0x6208e0`), while two rows naming one `.mdx` coexist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FxSlot {
-    /// The M2 attachment, or [`benilla_formats::WORLD_EFFECT_TAG`] for the field-12 world plant,
+    /// The M2 attachment, or [`formats::WORLD_EFFECT_TAG`] for the field-12 world plant,
     /// which the replace walk skips (`0x620913`).
     pub(crate) tag: u16,
     /// The `SpellVisualEffectName` record id.
@@ -161,7 +161,7 @@ pub(crate) struct ChainProcPlay {
     pub(crate) entity: Entity,
     /// `0` for a bare kit push, which never builds a beam (`0x6ecbd0`).
     pub(crate) spell_id: u32,
-    pub(crate) proc: benilla_formats::ChainProc,
+    pub(crate) proc: formats::ChainProc,
 }
 
 /// One projectile per target on the GO's Speed > 0 branch (`0x6e8a50` → `0x60a3d0`), consumed
@@ -176,7 +176,7 @@ pub(crate) struct MissileSpawn {
     /// The GO's ammo display, flown when [`Self::path`] is `None`.
     pub(crate) ammo_display_id: Option<u32>,
     /// The attach tag the missile homes to (`SpellVisual` field 9 through
-    /// [`benilla_formats::MISSILE_ATTACH_TABLE`], `0x860a18`); `None` aims at the target's base.
+    /// [`formats::MISSILE_ATTACH_TABLE`], `0x860a18`); `None` aims at the target's base.
     pub(crate) dest_tag: Option<u16>,
     /// `Spell.dbc` Speed; flight time is distance over speed (`0x61ceb0`).
     pub(crate) speed: f32,
@@ -203,7 +203,7 @@ pub(super) fn load_spell_visuals(mut commands: Commands, assets: Option<Res<Worl
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_spell_visual_catalog(&mut chain)
+        formats::load_spell_visual_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

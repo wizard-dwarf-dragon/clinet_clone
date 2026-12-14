@@ -18,7 +18,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_formats::{chat_channel_flags as chan_flags, ServerMessagesCatalog};
+use formats::{chat_channel_flags as chan_flags, ServerMessagesCatalog};
 
 use crate::area::AreaTableRes;
 
@@ -49,7 +49,7 @@ pub(super) fn load_server_messages(mut commands: Commands, assets: Option<Res<Wo
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_server_messages_catalog(&mut chain)
+        formats::load_server_messages_catalog(&mut chain)
     };
     match loaded {
         // The row count tells an empty load from a healthy one.
@@ -196,9 +196,9 @@ mod tests {
     }
 
     use super::*;
-    use benilla_formats::{ChatChannelRow, ChatChannelsCatalog};
+    use formats::{ChatChannelRow, ChatChannelsCatalog};
 
-    /// Three shipped `ChatChannels.dbc` rows, as `benilla_formats::chat_channels` tests them.
+    /// Three shipped `ChatChannels.dbc` rows, as `formats::chat_channels` tests them.
     fn catalog() -> ChatChannelsCatalog {
         ChatChannelsCatalog::from_rows(vec![
             ChatChannelRow {
@@ -301,7 +301,7 @@ mod tests {
     /// with the empty sender (`ChatFrame.lua:1453`).
     #[test]
     fn a_defense_line_renders_with_the_references_bare_colon() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let event = ChatEvent {
             kind: Some(ChatEventKind::Channel),
             text: "|cffffff00Sentinel Hill is under attack!|r".into(),

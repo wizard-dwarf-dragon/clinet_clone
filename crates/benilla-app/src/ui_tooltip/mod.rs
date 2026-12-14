@@ -53,7 +53,7 @@ struct ViewCtx<'a, 'w, 's> {
     objects: &'a Objects<'w, 's>,
     items: &'a mut Items,
     commands: &'a NetCommands,
-    sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    sub_classes: Option<&'a formats::ItemSubClassCatalog>,
     /// The talent spell-modifier tables: the cost cell shows the modified cost (`power_cost`).
     spell_mods: &'a crate::spell::SpellModifiers,
     /// The VM's `GlobalStrings.lua`, where the keyed cells resolve; `text` is the `%d`-filling form
@@ -80,7 +80,7 @@ fn spell_tooltip_view(
     let d = spells.catalog.get(spell_id)?;
     let home_area = vctx.home_area;
     let form = vctx.form;
-    let ctx = benilla_formats::TokenContext {
+    let ctx = formats::TokenContext {
         durations: &spells.durations,
         radii: &spells.radii,
         lookup: &|id| spells.catalog.get(id),
@@ -122,7 +122,7 @@ fn spell_tooltip_view(
     // `max(reach + casterReach + 1.3333334, 5.0)` and prints like any other, usually "5 yd range".
     let range = (!d.tooltip_omits_range_line())
         .then(|| {
-            let (min, max) = benilla_formats::min_max_range(
+            let (min, max) = formats::min_max_range(
                 d,
                 spells.ranges.get(d.range_index),
                 vctx.combat_reach,
@@ -272,12 +272,12 @@ fn spell_tooltip_view(
         description: d
             .description
             .as_deref()
-            .map(|t| benilla_formats::substitute(t, d, &ctx))
+            .map(|t| formats::substitute(t, d, &ctx))
             .unwrap_or_default(),
         aura_description: d
             .aura_description
             .as_deref()
-            .map(|t| benilla_formats::substitute(t, d, &ctx))
+            .map(|t| formats::substitute(t, d, &ctx))
             .unwrap_or_default(),
     })
 }
@@ -293,7 +293,7 @@ const EFFECT_ATTACK: u32 = 78;
 
 /// The chance-to-X line (`0x52f5b1`-`0x52f697`): ATTACK skips the passive gate that dodge, parry
 /// and block need. The wire's values are already percents.
-fn chance_line(d: &benilla_formats::SpellDisplay, store: Option<&ObjectStore>) -> Option<String> {
+fn chance_line(d: &formats::SpellDisplay, store: Option<&ObjectStore>) -> Option<String> {
     let (label, percentage) = match d.effects[0] {
         EFFECT_ATTACK => ("crit", store?.0.player_crit_percentage()?),
         EFFECT_DODGE if d.passive => ("dodge", store?.0.player_dodge_percentage()?),
@@ -867,7 +867,7 @@ fn drive_mouseover_tooltip(
         let go_store = stores.get(entity).ok();
         let flags = go_store.map_or(0, |s| s.0.gameobject_flags());
         let flag_locked = flags & GO_FLAG_LOCKED != 0;
-        let state = go_store.map_or(benilla_formats::GO_STATE_ACTIVE, |s| {
+        let state = go_store.map_or(formats::GO_STATE_ACTIVE, |s| {
             crate::go_anim::go_state(anims.get(entity).ok(), s)
         });
         let slots = go_inputs
@@ -905,7 +905,7 @@ fn drive_mouseover_tooltip(
             .filter(|s| s.available(state, flag_locked))
         {
             match slot0.key_type {
-                benilla_formats::LOCK_KEY_ITEM => {
+                formats::LOCK_KEY_ITEM => {
                     if let Some(t) = go_inputs.items.template(slot0.index, 0, &commands) {
                         // `LOCKED_WITH_ITEM`, at `0x52acb8`.
                         if let Some(text) = keyed(&go_get, "LOCKED_WITH_ITEM", &[Arg::S(&t.name)]) {
@@ -918,7 +918,7 @@ fn drive_mouseover_tooltip(
                 // slot's LockType (`0x52abcb`): the known arm is `LOCKED_WITH_SPELL_KNOWN`, which
                 // takes the requirement as a `%d` and the ramp's colour (`0x529fa0`); the unknown
                 // arm is `LOCKED_WITH_SPELL`, always red.
-                benilla_formats::LOCK_KEY_SKILL if !flag_locked => {
+                formats::LOCK_KEY_SKILL if !flag_locked => {
                     // `LOCKED_WITH_SPELL` (`0x52ac04`), named by `LockType.dbc` ("Mining").
                     let word = go_inputs
                         .lock_types

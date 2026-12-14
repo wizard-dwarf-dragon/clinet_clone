@@ -1,5 +1,5 @@
 //! Which build is running: the release and the commit the binary was built from, stamped at
-//! compile time by the launcher shims' build script (`benilla-buildstamp`) and passed to `run` as
+//! compile time by the launcher shims' build script (`buildstamp`) and passed to `run` as
 //! the [`BuildId`] resource. It shows in the startup log line ([`banner`]), in crash reports and in
 //! the debug panel's footer.
 

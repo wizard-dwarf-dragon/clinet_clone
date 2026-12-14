@@ -151,7 +151,7 @@ fn open_window(points_spent: u32) -> UiScript {
 
 #[test]
 fn branch_lines_draw_for_a_same_column_prereq() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut script = open_window(10);
     // The Lua state: tier 1's down edge, the empty tier-2 cell's up and down, tier 3's top arrow.
     script
@@ -207,7 +207,7 @@ fn branch_lines_draw_for_a_same_column_prereq() {
 
 #[test]
 fn tooltip_is_complete_on_the_first_hover() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut script = open_window(10);
     // With the talent spell views stored up front, the first OnEnter renders the full tooltip.
     script.set_spell_tooltip(201, view("Improved Rend", "Bleed harder."));
@@ -226,7 +226,7 @@ fn tooltip_is_complete_on_the_first_hover() {
 
 #[test]
 fn tooltip_miss_still_shows_the_rank_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut script = open_window(10);
     // An empty store: the fallback still shows the talent head and records the ask.
     hover(&mut script, "TalentFrameTalent2");
@@ -248,7 +248,7 @@ fn tooltip_miss_still_shows_the_rank_line() {
 
 #[test]
 fn a_locked_tier_still_draws_the_branch_gray() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // 2 points spent, tier 3 locked: the chain still draws, gray (the texcoord tables' `-1` keys).
     let script = open_window(2);
     script
@@ -268,7 +268,7 @@ fn a_locked_tier_still_draws_the_branch_gray() {
 /// `SetItemButtonDesaturated`), not merely tinted; the learned talent is the control.
 #[test]
 fn an_unavailable_talent_reaches_the_renderer_desaturated() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut script = open_window(2);
     script.resolve();
     let icon = |quads: &[benilla_ui::script::ExtractedQuad], leaf: &str| -> (bool, [f32; 4]) {
@@ -311,7 +311,7 @@ fn an_unavailable_talent_reaches_the_renderer_desaturated() {
 
 #[test]
 fn a_wheel_spin_over_the_grid_scrolls_the_tree() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The whole chain: hit test on a talent button, bubble to the ScrollFrame's OnMouseWheel,
     // step the Slider, whose OnValueChanged pans the frame.
     let mut script = UiScript::new().expect("engine");

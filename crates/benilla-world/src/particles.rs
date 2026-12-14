@@ -2,11 +2,11 @@
 //! ages and integrates its pool every frame and expands it into camera-facing quads in the shared
 //! effect stream ([`buffer::EffectQuads`]) that the effect lane ([`render`]) draws. File flag
 //! `0x10` picks a particle's storage frame, and so whether a moving host leaves a trail; colour,
-//! alpha, size and texture cell follow the [`benilla_formats::OverLife`] ramp by normalized age.
+//! alpha, size and texture cell follow the [`formats::OverLife`] ramp by normalized age.
 
 use benilla_assets::ModelEmitter;
-use benilla_formats::ParticleEmitterDef;
 use bevy::prelude::*;
+use formats::ParticleEmitterDef;
 
 pub mod buffer;
 mod depthdump;
@@ -525,9 +525,9 @@ pub fn spawn_emitter(
 /// ascending ([`crate::sky_order`]); every batch centre lies within `reach` world yards of the
 /// origin and view z is 1-Lipschitz, so a rung above `reach` clears them. All of a model's effects
 /// take one rung, as the reference draws them in file order within the one bracket;
-/// [`benilla_formats::owner_last_rung`] rounds it.
+/// [`formats::owner_last_rung`] rounds it.
 pub(crate) fn owner_last_bias(reach: f32) -> f32 {
-    benilla_formats::owner_last_rung(reach)
+    formats::owner_last_rung(reach)
 }
 
 /// An emitter whose recursion model has not resolved, the only kind [`wire_child_emitters`] visits.
@@ -574,7 +574,7 @@ pub(crate) fn wire_child_emitters(
     }
 }
 
-/// The sequence clock the rate and enabled tracks sample ([`benilla_formats::EmitTiming`]).
+/// The sequence clock the rate and enabled tracks sample ([`formats::EmitTiming`]).
 #[derive(Clone, Copy, Default)]
 pub enum EmitClock {
     /// The loader-idle slot on the spawn-age clock: a placed doodad, a booth, a lane with no rig.
@@ -656,7 +656,7 @@ impl Plugin for ParticlePlugin {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use benilla_formats::ParticleShape;
+    use formats::ParticleShape;
 
     /// The minimal def, for sibling-module tests.
     pub(crate) fn plain_def() -> ParticleEmitterDef {

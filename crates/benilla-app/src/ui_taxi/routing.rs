@@ -4,12 +4,12 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use benilla_formats::{
+use benilla_protocol::messages::{taxi_reply, TaxiMask};
+use bevy::prelude::*;
+use formats::{
     load_taxi_nodes, load_taxi_paths, load_world_map_continent_catalog, TaxiNodes, TaxiPaths,
     WorldMapContinent, WorldMapContinentCatalog,
 };
-use benilla_protocol::messages::{taxi_reply, TaxiMask};
-use bevy::prelude::*;
 
 use benilla_ui::script::{TaxiNodeType, TaxiUiNode};
 
@@ -59,7 +59,7 @@ pub(super) fn load_taxi_catalogs(
 
 impl TaxiCatalogs {
     /// The three tables off the patch chain.
-    pub(super) fn load(chain: &mut benilla_formats::Chain) -> anyhow::Result<Self> {
+    pub(super) fn load(chain: &mut formats::Chain) -> anyhow::Result<Self> {
         Ok(Self {
             nodes: load_taxi_nodes(chain)?,
             paths: load_taxi_paths(chain)?,
@@ -418,8 +418,8 @@ mod tests {
     /// projects inside the map, Ironforge above Stormwind and Menethil Harbor west of Lakeshire.
     #[test]
     fn real_taxi_projection_matches_geography() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let nodes = load_taxi_nodes(&mut chain).expect("load TaxiNodes");
         let continents = load_world_map_continent_catalog(&mut chain).expect("load WMC");
 
@@ -478,8 +478,8 @@ mod tests {
     /// node known, the ones Stormwind cannot route to are left out.
     #[test]
     fn build_nodes_classifies_a_real_known_hop() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let cat = TaxiCatalogs {
             nodes: load_taxi_nodes(&mut chain).expect("load TaxiNodes"),
             paths: load_taxi_paths(&mut chain).expect("load TaxiPath"),

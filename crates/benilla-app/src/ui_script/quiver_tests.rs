@@ -11,7 +11,7 @@ use benilla_ui::toc::Toc;
 /// The corpus root holding a Quiver, or `None` for a skip. Quiver ships a generated bundle, so a
 /// machine that wants these tests builds it into the corpus once.
 fn quiver_root() -> Option<PathBuf> {
-    benilla_formats::addon_corpus_candidates()
+    formats::addon_corpus_candidates()
         .into_iter()
         .find(|c| c.join("Quiver").join("Quiver.toc").is_file())
 }
@@ -21,10 +21,10 @@ macro_rules! quiver_or_skip {
         match quiver_root() {
             Some(root) => root,
             None => {
-                benilla_formats::skipped(
+                formats::skipped(
                     "no Quiver in the addon corpus (set $BENILLA_ADDON_CORPUS; the folder needs \
                      Quiver.toc + Quiver.bundle.lua)",
-                    &benilla_formats::addon_corpus_candidates(),
+                    &formats::addon_corpus_candidates(),
                 );
                 return;
             }
@@ -157,7 +157,7 @@ fn seat_a_hunter(root: &Path) -> UiScript {
 /// itself, since a raise anywhere in `initSlashCommandsAndModules` loses it.
 #[test]
 fn quiver_publishes_its_global_functions_for_a_hunter() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
 
@@ -202,7 +202,7 @@ fn quiver_publishes_its_global_functions_for_a_hunter() {
 /// the raise.
 #[test]
 fn quiver_survives_a_hunter_session_start_without_raising() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
     assert!(load_addon_files(&s, &root, "Quiver").is_empty());
@@ -263,7 +263,7 @@ fn shot_state(s: &mut UiScript) -> (bool, bool, f64, f64) {
 /// write fires; with no such event its 0.5 s aim saturates and the bar stays full.
 #[test]
 fn auto_shot_bar_saturates_when_no_ammo_lock_event_ever_arrives() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
     seat_a_bow(&mut s);
@@ -293,7 +293,7 @@ fn auto_shot_bar_saturates_when_no_ammo_lock_event_ever_arrives() {
 /// The same session plus one `ITEM_LOCK_CHANGED`: the reload phase starts at once.
 #[test]
 fn auto_shot_bar_drains_the_moment_an_ammo_lock_event_arrives() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
     seat_a_bow(&mut s);
@@ -369,7 +369,7 @@ fn draws(s: &mut UiScript, leaf: &str) -> bool {
 /// `SetPlayerBuff`, then the named `TextLeft1` line compared with the spell name.
 #[test]
 fn aspect_tracker_draws_the_icon_for_an_active_aspect() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
     assert!(load_addon_files(&s, &root, "Quiver").is_empty());
@@ -394,7 +394,7 @@ fn aspect_tracker_draws_the_icon_for_an_active_aspect() {
 /// default, so the frame can be dragged.
 #[test]
 fn the_hawk_reminder_is_suppressed_only_once_frames_are_locked() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = quiver_or_skip!();
     let mut s = seat_a_hunter(&root);
     assert!(load_addon_files(&s, &root, "Quiver").is_empty());
@@ -429,7 +429,7 @@ fn the_hawk_reminder_is_suppressed_only_once_frames_are_locked() {
 /// as a server update is, fires `ITEM_LOCK_CHANGED` and starts Quiver's reload.
 #[test]
 fn spending_an_arrow_starts_quivers_reload_through_the_real_item_feed() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::ui_items::feed::{apply_container_source, FeedMemory};
     use benilla_ui::script::{ContainerSlot, ContainerState};
     use std::collections::HashMap;

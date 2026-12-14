@@ -10,7 +10,7 @@ use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_formats::{Atmosphere, LightCatalog};
+use formats::{Atmosphere, LightCatalog};
 
 use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLighting};
 
@@ -101,7 +101,7 @@ pub(super) fn setup_lighting(
                 [SPAWN_XY.0, SPAWN_XY.1, 83.5],
                 1440,
                 false,
-                benilla_formats::Submersion::Dry,
+                formats::Submersion::Dry,
                 false,
             )
         })
@@ -192,14 +192,7 @@ impl NoonSwatch {
             return c.rows;
         }
         let atmo = catalog.map_or(Atmosphere::DEFAULT, |c| {
-            c.sample_blended(
-                map,
-                wow_pos,
-                1440,
-                false,
-                benilla_formats::Submersion::Dry,
-                false,
-            )
+            c.sample_blended(map, wow_pos, 1440, false, formats::Submersion::Dry, false)
         });
         let rows = water_swatches(&atmo);
         *cache = Some(Self {
@@ -268,7 +261,7 @@ pub(super) fn update_dry_sky(
             let storm = weather
                 .as_ref()
                 .map_or(0.0, |w| crate::weather::storm_blend(w.sky_density));
-            let dry_slot = benilla_formats::Submersion::Dry;
+            let dry_slot = formats::Submersion::Dry;
             let at = clock.minute * 2;
             let clear =
                 s.0.sample_blended(map, wow_pos, at, false, dry_slot, viewer.ghost);
@@ -469,7 +462,7 @@ pub(super) fn update_time_lighting(
         }
     }
     // `WOW_LIGHT_DUMP=1` prints the resolved light once per game minute, led by the map and eye
-    // position it sampled, which `benilla-extract lightblend <map> <x> <y> <z> <minute>` replays
+    // position it sampled, which `extract lightblend <map> <x> <y> <z> <minute>` replays
     // offline; `=frame` prints every frame, for anything positional.
     static LIGHT_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     if let Some(mode) = LIGHT_DUMP.get_or_init(|| std::env::var_os("WOW_LIGHT_DUMP")) {
@@ -636,9 +629,9 @@ mod tests {
     /// noon one at dusk, where the current swatch moves.
     #[test]
     fn the_noon_swatch_is_the_swatch_at_noon() {
-        use benilla_formats::LiquidKind;
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open the install");
+        use formats::LiquidKind;
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open the install");
         let catalog = LightCatalog::load(&mut chain).expect("load Light/LightParams/*Band");
         let mut app = App::new();
         app.insert_resource(LightSampler(catalog))
@@ -681,8 +674,8 @@ mod tests {
     /// it samples.
     #[test]
     fn the_noon_swatch_is_resampled_past_a_yard_or_on_another_map() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open the install");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open the install");
         let catalog = LightCatalog::load(&mut chain).expect("load Light/LightParams/*Band");
         let at = [SPAWN_XY.0, SPAWN_XY.1, 83.5];
         let fallback = water_swatches(&Atmosphere::DEFAULT);

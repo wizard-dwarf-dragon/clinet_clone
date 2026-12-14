@@ -19,7 +19,7 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
-use benilla_formats::{impact_slot, WeaponImpactCatalog};
+use formats::{impact_slot, WeaponImpactCatalog};
 
 use crate::creature_anim::{AnimSoundEvent, SwingImpact, SwingMessage, Wielded};
 use crate::net::{Embodied, NetEntity};
@@ -80,13 +80,13 @@ const UNARMED_SUBCLASS: u32 = 13;
 
 /// `WeaponSwingSounds2.dbc`, the connecting swing's kit by `(weight, critical)`.
 #[derive(Resource)]
-pub(crate) struct WeaponSwings(pub(crate) benilla_formats::WeaponSwingCatalog);
+pub(crate) struct WeaponSwings(pub(crate) formats::WeaponSwingCatalog);
 
 fn load_weapon_swings(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_weapon_swing_catalog(&mut chain)
+        formats::load_weapon_swing_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => commands.insert_resource(WeaponSwings(cat)),
@@ -101,7 +101,7 @@ fn load_weapon_impacts(mut commands: Commands, assets: Option<Res<WorldAssets>>)
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_weapon_impact_catalog(&mut chain)
+        formats::load_weapon_impact_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -122,7 +122,7 @@ struct LastSwing(EntityHashMap<SwingMessage>);
 fn swing_weapon(
     wielded: Option<&Wielded>,
     offhand: bool,
-    materials: Option<&benilla_formats::MaterialCatalog>,
+    materials: Option<&formats::MaterialCatalog>,
 ) -> (u32, bool) {
     // `0x625400`/`0x625460` pass `visFlag = 0`: a disarmed hand swings as unarmed.
     let hand = wielded.and_then(|w| {
@@ -173,7 +173,7 @@ fn whiffed(victim_state: u32) -> bool {
 fn swing_weight(
     wielded: Option<&Wielded>,
     offhand: bool,
-    sub_classes: &benilla_formats::ItemSubClassCatalog,
+    sub_classes: &formats::ItemSubClassCatalog,
 ) -> Option<u32> {
     // `visFlag = 0`: a disarmed hand takes the empty-hand leg.
     match wielded.and_then(|w| {
@@ -225,9 +225,9 @@ fn defending_item(wielded: Option<&Wielded>, block: bool) -> Option<(u8, u8)> {
 /// class, not the victimState (`0x457de6`/`0x457dfd`): class 2 the parry pair, class 4 the
 /// shield pair, its `Material` picking metal or wood. Not crit-tiered.
 fn defense_clang(
-    row: &benilla_formats::WeaponImpactRow,
+    row: &formats::WeaponImpactRow,
     item: Option<(u8, u8)>,
-    materials: Option<&benilla_formats::MaterialCatalog>,
+    materials: Option<&formats::MaterialCatalog>,
 ) -> u32 {
     let metal = |m: u8| materials.is_some_and(|c| c.is_metal(u32::from(m)));
     let slot = match item {
@@ -241,7 +241,7 @@ fn defense_clang(
 }
 
 /// The generic weapon impact for a landed hit (`0x6247d0`), crit-tiered.
-fn landed_impact(row: &benilla_formats::WeaponImpactRow, slot: usize, crit: bool) -> u32 {
+fn landed_impact(row: &formats::WeaponImpactRow, slot: usize, crit: bool) -> u32 {
     if crit {
         row.crit[slot]
     } else {
@@ -680,12 +680,12 @@ mod tests {
     /// `0x623870`'s three answers on the shipped `ItemSubClass.dbc`. Skips without client data.
     #[test]
     fn the_swing_weight_is_the_dbc_column_not_a_guess() {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             eprintln!("skipping: no WoW install found");
             return;
         };
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let subs = formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
 
         let hand = |item: Option<(u8, u8)>| {
             swing_weight(
@@ -720,14 +720,14 @@ mod tests {
     /// data. Skips without client data.
     #[test]
     fn a_weapons_subclass_reaches_its_own_woosh_kit() {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             eprintln!("skipping: no WoW install found");
             return;
         };
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let subs = formats::load_item_sub_classes(&mut chain).expect("ItemSubClass.dbc");
         let swings =
-            benilla_formats::load_weapon_swing_catalog(&mut chain).expect("WeaponSwingSounds2.dbc");
+            formats::load_weapon_swing_catalog(&mut chain).expect("WeaponSwingSounds2.dbc");
 
         let kit = |item: Option<(u8, u8)>, crit: bool| {
             let w = swing_weight(
@@ -754,12 +754,12 @@ mod tests {
     /// client data.
     #[test]
     fn the_deflect_and_absorb_stubs_name_real_kits() {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             eprintln!("skipping: no WoW install found");
             return;
         };
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let kits = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries.dbc");
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let kits = formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries.dbc");
 
         let named = |id: u32| kits.get(id).map(|k| k.name.clone());
         assert_eq!(
@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// The shipped Sword1H-metal row's ids.
-    fn sword1h_metal() -> benilla_formats::WeaponImpactRow {
+    fn sword1h_metal() -> formats::WeaponImpactRow {
         let mut impact = [0u32; 10];
         let mut crit = [0u32; 10];
         impact[impact_slot::FLESH] = 143;
@@ -797,18 +797,18 @@ mod tests {
         crit[impact_slot::SHIELD_WOOD] = 3262;
         impact[impact_slot::PARRY_METAL] = 1002;
         impact[impact_slot::PARRY_WOOD] = 1001;
-        benilla_formats::WeaponImpactRow { impact, crit }
+        formats::WeaponImpactRow { impact, crit }
     }
 
     /// Skips without client data (the metal test is `Material.dbc`'s).
     #[test]
     fn defense_clang_follows_the_defending_items_class_and_material() {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             eprintln!("skipping: no WoW install found");
             return;
         };
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let mats = benilla_formats::load_material_catalog(&mut chain).expect("Material.dbc");
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let mats = formats::load_material_catalog(&mut chain).expect("Material.dbc");
         let m = Some(&mats);
         let row = sword1h_metal();
 
@@ -914,14 +914,13 @@ mod tests {
     /// data.
     #[test]
     fn a_players_chest_armor_picks_the_chain_and_plate_columns() {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             eprintln!("skipping: no WoW install found");
             return;
         };
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let materials = benilla_formats::load_material_catalog(&mut chain).expect("Material.dbc");
-        let impacts =
-            benilla_formats::load_weapon_impact_catalog(&mut chain).expect("WeaponImpactSounds");
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let materials = formats::load_material_catalog(&mut chain).expect("Material.dbc");
+        let impacts = formats::load_weapon_impact_catalog(&mut chain).expect("WeaponImpactSounds");
         let sword = impacts.get(7, true).expect("metal 1H sword row");
 
         let hit = |material: u32| {

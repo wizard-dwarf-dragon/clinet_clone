@@ -97,7 +97,7 @@ fn text(s: &mut UiScript, frame: &str) -> String {
 
 #[test]
 fn every_figure_lands_in_its_own_row() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_honor_page();
     for (frame, want) in [
         ("HonorFrameCurrentHKValue", "17"),
@@ -122,7 +122,7 @@ fn every_figure_lands_in_its_own_row() {
 /// The title is keyed by the internal rank and the badge by the visual one, four lower.
 #[test]
 fn the_title_is_the_internal_rank_and_the_badge_is_the_visual_one() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_honor_page();
     assert_eq!(
         text(&mut s, "HonorFrameCurrentPVPTitle"),
@@ -146,7 +146,7 @@ fn the_title_is_the_internal_rank_and_the_badge_is_the_visual_one() {
 /// (`HonorFrame.lua:44-54`).
 #[test]
 fn an_unranked_character_reads_none_and_shows_no_badge() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_honor_page();
     s.set_honor(Some(HonorState {
         rank: 0,
@@ -178,7 +178,7 @@ fn an_unranked_character_reads_none_and_shows_no_badge() {
 /// race, not its faction. The bar keeps the sideless red, so the side must stay gone.
 #[test]
 fn a_gm_flagged_player_keeps_his_rank_title_and_loses_only_the_faction_group() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_honor_page();
     s.set_honor(Some(HonorState {
         // Grand Marshal, internal rank 18.
@@ -226,7 +226,7 @@ fn a_gm_flagged_player_keeps_his_rank_title_and_loses_only_the_faction_group() {
 
 #[test]
 fn the_bar_takes_the_fraction_and_the_faction_colour() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = shown_honor_page();
     // The client multiplies by the f32 nearest 1/255 (`0x3B808081`, at `0x51aace`) rather than
     // dividing by 255; the two differ in the eighth decimal.
@@ -257,7 +257,7 @@ fn the_bar_takes_the_fraction_and_the_faction_colour() {
 /// `OnEvent`, where the flag comes from the event name.
 #[test]
 fn a_kill_repaints_the_session_but_not_the_week() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_honor_page();
     // A weekly figure moves too, and the kill must not repaint it.
     s.set_honor(Some(HonorState {
@@ -288,8 +288,8 @@ fn a_kill_repaints_the_session_but_not_the_week() {
 /// for both teams.
 #[test]
 fn the_real_global_strings_name_the_rank() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -432,7 +432,7 @@ fn shown_inspect_honor_page() -> UiScript {
 /// The rank block reads the inspected unit, not the player.
 #[test]
 fn the_inspect_page_paints_the_reply_it_holds() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_inspect_honor_page();
     for (frame, want) in [
         ("InspectHonorFrameCurrentHKValue", "17"),
@@ -469,7 +469,7 @@ fn the_inspect_page_paints_the_reply_it_holds() {
 /// Stock `InspectHonorFrame_OnShow` asks only with no reply held (`InspectHonorFrame.lua:11-17`).
 #[test]
 fn the_page_asks_only_when_it_holds_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_inspect_honor_page();
     assert_eq!(
         s.take_inspect_honor_requests(),

@@ -77,8 +77,8 @@ case "$dir/" in
 esac
 cd "$root"
 
-cargo build -q --release -p benilla
-bin=./target/release/benilla
+cargo build -q --release -p launcher
+bin=./target/release/modernclient
 
 # The binary owns the scene list.
 all=$(WOW_CAPTURE=list WOW_CAPTURE_LIST=water "$bin")

@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use benilla_formats::{SkillLineCatalog, SpellCatalog};
 use benilla_protocol::messages::TrainerSpell;
 use bevy::prelude::*;
+use formats::{SkillLineCatalog, SpellCatalog};
 
 use benilla_ui::script::{
     ScriptValue, TrainerAbilityReq, TrainerService, TrainerServiceCategory, TrainerSkillReq,

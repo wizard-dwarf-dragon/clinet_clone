@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use bevy::prelude::*;
 
-use benilla_formats::SpellCatalog;
 use benilla_protocol::messages::ActionButton;
+use formats::SpellCatalog;
 
 use crate::ui_script::UiInput;
 use crate::ui_unit::UnitFeed;
@@ -85,15 +85,15 @@ pub(crate) struct Spells {
     pub(crate) catalog: SpellCatalog,
     /// Form id to its `SpellShapeshiftForm.dbc` row: `BonusActionBar` pages the bar
     /// (`GetBonusBarOffset 0x4e7620`), `flags1` holds the stance and cancel bits.
-    pub(crate) forms: std::collections::HashMap<u32, benilla_formats::ShapeshiftForm>,
+    pub(crate) forms: std::collections::HashMap<u32, formats::ShapeshiftForm>,
     /// `SpellRange.dbc`, the `GetMinMaxRange 0x6e3480` inputs; empty on a failed load.
-    pub(crate) ranges: benilla_formats::SpellRangeCatalog,
+    pub(crate) ranges: formats::SpellRangeCatalog,
     /// `SpellCastTimes.dbc`, read through `CastingTimeIndex` (`GetCastTime 0x6e3340`).
-    pub(crate) cast_times: benilla_formats::SpellCastTimeCatalog,
+    pub(crate) cast_times: formats::SpellCastTimeCatalog,
     /// `SpellDuration.dbc`: the `$d`/`$o` tokens' source (`GetDuration 0x6ea000`).
-    pub(crate) durations: benilla_formats::SpellDurationCatalog,
+    pub(crate) durations: formats::SpellDurationCatalog,
     /// `SpellRadius.dbc`: the `$a` token's yards.
-    pub(crate) radii: benilla_formats::SpellRadiusCatalog,
+    pub(crate) radii: formats::SpellRadiusCatalog,
 }
 
 impl Spells {
@@ -104,11 +104,7 @@ impl Spells {
     /// ([`crate::spell::net`]'s `opens_cast_bar`), because a modifier can take a real cast to zero
     /// and that is not the same thing as a spell that was always instant. Everything asking how
     /// long a cast will actually take wants [`Self::cast_time_ms`].
-    pub(crate) fn cast_time_row_ms(
-        &self,
-        def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
-    ) -> u32 {
+    pub(crate) fn cast_time_row_ms(&self, def: &formats::SpellDisplay, caster_level: u32) -> u32 {
         self.cast_times
             .get(def.casting_time_index)
             .map_or(0, |row| row.resolved_ms(caster_level, def.base_level))
@@ -135,7 +131,7 @@ impl Spells {
     /// that still reads short.
     pub(crate) fn cast_time_signed_ms(
         &self,
-        def: &benilla_formats::SpellDisplay,
+        def: &formats::SpellDisplay,
         caster_level: u32,
         mods: &crate::spell::SpellModifiers,
     ) -> i32 {
@@ -152,7 +148,7 @@ impl Spells {
     /// third argument is 0). What every caller wanting a duration wants.
     pub(crate) fn cast_time_ms(
         &self,
-        def: &benilla_formats::SpellDisplay,
+        def: &formats::SpellDisplay,
         caster_level: u32,
         mods: &crate::spell::SpellModifiers,
     ) -> u32 {
@@ -168,7 +164,7 @@ impl Spells {
         Spells {
             catalog: SpellCatalog::from_displays(HashMap::new()),
             forms: HashMap::new(),
-            ranges: benilla_formats::SpellRangeCatalog::default(),
+            ranges: formats::SpellRangeCatalog::default(),
             cast_times: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
@@ -217,7 +213,7 @@ fn track_learned_abilities(
         })
     };
     let (skinning, skin_player_corpse, feed_pet) = (
-        last_with(benilla_formats::SPELL_EFFECT_SKINNING),
+        last_with(formats::SPELL_EFFECT_SKINNING),
         last_with(SPELL_EFFECT_SKIN_PLAYER_CORPSE),
         last_with(SPELL_EFFECT_FEED_PET),
     );
@@ -239,14 +235,14 @@ fn track_learned_abilities(
 /// `SpellMechanic.dbc`: the name in `SPELL_FAILED_PREVENTED_BY_MECHANIC`'s `%s` (reason `0x8d`).
 #[derive(Resource)]
 pub(crate) struct SpellMechanics {
-    pub(crate) catalog: benilla_formats::SpellMechanicCatalog,
+    pub(crate) catalog: formats::SpellMechanicCatalog,
 }
 
 fn load_spell_mechanics(mut commands: Commands, assets: Option<Res<benilla_assets::WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = benilla_assets::LockRecover::lock_recover(&*assets.chain);
-        benilla_formats::load_spell_mechanic_catalog(&mut chain)
+        formats::load_spell_mechanic_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
@@ -319,41 +315,41 @@ fn load_spells(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_spell_catalog(&mut chain)
+        formats::load_spell_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
             let forms = {
                 let mut chain = assets.chain.lock_recover();
-                benilla_formats::load_shapeshift_forms(&mut chain).unwrap_or_else(|e| {
+                formats::load_shapeshift_forms(&mut chain).unwrap_or_else(|e| {
                     warn!("ui_action: SpellShapeshiftForm.dbc failed — stance paging off: {e:#}");
                     Default::default()
                 })
             };
             let ranges = {
                 let mut chain = assets.chain.lock_recover();
-                benilla_formats::load_spell_ranges(&mut chain).unwrap_or_else(|e| {
+                formats::load_spell_ranges(&mut chain).unwrap_or_else(|e| {
                     warn!("ui_action: SpellRange.dbc failed — range indicator off: {e:#}");
-                    benilla_formats::SpellRangeCatalog::default()
+                    formats::SpellRangeCatalog::default()
                 })
             };
             let cast_times = {
                 let mut chain = assets.chain.lock_recover();
-                benilla_formats::load_spell_cast_times(&mut chain).unwrap_or_else(|e| {
+                formats::load_spell_cast_times(&mut chain).unwrap_or_else(|e| {
                     warn!("ui_action: SpellCastTimes.dbc failed — cast-time cell off: {e:#}");
                     Default::default()
                 })
             };
             let durations = {
                 let mut chain = assets.chain.lock_recover();
-                benilla_formats::load_spell_durations(&mut chain).unwrap_or_else(|e| {
+                formats::load_spell_durations(&mut chain).unwrap_or_else(|e| {
                     warn!("ui_action: SpellDuration.dbc failed — $d/$o tokens off: {e:#}");
                     Default::default()
                 })
             };
             let radii = {
                 let mut chain = assets.chain.lock_recover();
-                benilla_formats::load_spell_radii(&mut chain).unwrap_or_else(|e| {
+                formats::load_spell_radii(&mut chain).unwrap_or_else(|e| {
                     warn!("ui_action: SpellRadius.dbc failed — $a token off: {e:#}");
                     Default::default()
                 })

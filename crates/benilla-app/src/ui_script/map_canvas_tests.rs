@@ -29,7 +29,7 @@ use super::manifest::load_default_ui;
 /// The shipped interface with a session seated far enough for the map to resolve, then
 /// `PLAYER_LOGIN`, which is where the canvas is built.
 fn harness() -> Option<UiScript> {
-    benilla_formats::wow_data()?;
+    formats::wow_data()?;
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     assert!(

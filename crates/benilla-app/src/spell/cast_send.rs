@@ -377,12 +377,12 @@ fn guard_end(guard: &super::np_press::PressGuard) -> Option<std::time::Instant> 
 /// dead", unless the spell is castable while dead (`Attributes & 0x800000`, `0x6e4c55`).
 fn caster_dead_refusal(
     spell_id: u32,
-    def: Option<&benilla_formats::SpellDisplay>,
+    def: Option<&formats::SpellDisplay>,
     self_store: Option<&crate::net::ObjectStore>,
     cast_errors: &mut CastErrors,
 ) -> bool {
     if !self_store.is_some_and(|s| s.0.is_dead_or_ghost())
-        || def.is_some_and(|d| d.attributes & benilla_formats::ATTR_CASTABLE_WHILE_DEAD != 0)
+        || def.is_some_and(|d| d.attributes & formats::ATTR_CASTABLE_WHILE_DEAD != 0)
     {
         return false;
     }
@@ -427,7 +427,7 @@ fn send_spell_cast(
     let def = spells.and_then(|s| s.catalog.get(spell_id));
     // TryCast's first branch (`6e4bce`, ahead of every gate): an `Effect[0] == TRADE_SKILL` cast
     // never reaches the wire; the crafting window opens instead.
-    if def.is_some_and(|d| d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL) {
+    if def.is_some_and(|d| d.effects[0] == formats::SPELL_EFFECT_TRADE_SKILL) {
         debug!("ui_action: cast {spell_id} is a profession opener — the crafting book opens, no packet");
         trade_skill_opens.0.push(spell_id);
         return;
@@ -719,13 +719,13 @@ fn send_spell_cast(
         // The exemption scan reads the caster's raw aura slot ids, unfiltered, as the reference.
         &mut |aura_types: &[u32]| {
             let Some((d, fields)) = def.zip(self_fields) else {
-                return benilla_formats::CcExemption::default();
+                return formats::CcExemption::default();
             };
             let catalog = spells.as_ref().map(|s| &s.catalog);
             aura_types
                 .iter()
                 .map(|&ty| {
-                    benilla_formats::cc_exemption(d, fields.unit_aura_ids(), ty, |id| {
+                    formats::cc_exemption(d, fields.unit_aura_ids(), ty, |id| {
                         catalog.and_then(|c| c.get(id))
                     })
                 })
@@ -1152,8 +1152,8 @@ mod tests {
     #[test]
     fn a_mount_press_at_the_buff_cap_spends_neither_the_packet_nor_the_gcd() {
         use crate::net::ObjectStore;
-        use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use formats::SpellDisplay;
         const MOUNT: u32 = 458;
 
         // `buffs` occupied positive slots: the id a dword from field 47, the AURAFLAGS liveness
@@ -1177,7 +1177,7 @@ mod tests {
             let (mut world, rx) = world();
             world.insert_resource(crate::spell::np_press::PressRules::for_tests(enabled));
             let mut spells = crate::ui_action::Spells::empty_for_tests();
-            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            spells.catalog = formats::SpellCatalog::from_displays(
                 [(
                     MOUNT,
                     SpellDisplay {
@@ -1245,8 +1245,8 @@ mod tests {
     #[test]
     fn a_dead_or_ghost_caster_is_refused_as_dead_unless_the_spell_waives_it() {
         use crate::net::ObjectStore;
-        use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use formats::SpellDisplay;
         const PLAIN: u32 = 100;
         const WHILE_DEAD: u32 = 200;
         const PROFESSION: u32 = 300;
@@ -1254,20 +1254,20 @@ mod tests {
 
         let (mut world, rx) = world();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+        spells.catalog = formats::SpellCatalog::from_displays(
             [
                 (PLAIN, SpellDisplay::default()),
                 (
                     WHILE_DEAD,
                     SpellDisplay {
-                        attributes: benilla_formats::ATTR_CASTABLE_WHILE_DEAD,
+                        attributes: formats::ATTR_CASTABLE_WHILE_DEAD,
                         ..Default::default()
                     },
                 ),
                 (
                     PROFESSION,
                     SpellDisplay {
-                        effects: [benilla_formats::SPELL_EFFECT_TRADE_SKILL, 0, 0],
+                        effects: [formats::SPELL_EFFECT_TRADE_SKILL, 0, 0],
                         ..Default::default()
                     },
                 ),
@@ -1404,20 +1404,20 @@ mod tests {
     /// binds the selection without faction data.
     fn combat_catalog() -> Spells {
         use std::collections::HashMap;
-        let auto_shot = benilla_formats::SpellDisplay {
+        let auto_shot = formats::SpellDisplay {
             targets: 0x2,
             attributes: 0x2,
             attributes_ex2: 0x20,
             ..Default::default()
         };
-        let raptor_strike = benilla_formats::SpellDisplay {
+        let raptor_strike = formats::SpellDisplay {
             targets: 0x2,
             attributes: 0x404,
             ..Default::default()
         };
         // An instant hunter shot: ranged, not auto-repeat, and it names Auto Shot in
         // `modalNextSpell`.
-        let serpent_sting = benilla_formats::SpellDisplay {
+        let serpent_sting = formats::SpellDisplay {
             targets: 0x2,
             attributes: 0x0001_0002,
             attributes_ex2: 0x0002_0000,
@@ -1425,7 +1425,7 @@ mod tests {
             ..Default::default()
         };
         Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            catalog: formats::SpellCatalog::from_displays(HashMap::from([
                 (AUTO_SHOT, auto_shot),
                 (RAPTOR_STRIKE, raptor_strike),
                 (SERPENT_STING, serpent_sting),
@@ -1828,8 +1828,8 @@ mod tests {
     #[test]
     fn an_unaffordable_press_refuses_locally_and_items_skip_the_gate() {
         use crate::net::ObjectStore;
-        use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use formats::SpellDisplay;
 
         let (mut world, rx) = world();
         let mut displays = std::collections::HashMap::new();
@@ -1842,7 +1842,7 @@ mod tests {
             },
         );
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(displays);
+        spells.catalog = formats::SpellCatalog::from_displays(displays);
         world.insert_resource(spells);
         // 100 mana (field 23 = UNIT_FIELD_POWER1). Leaked: the one-shot closure must be 'static.
         let store: &'static ObjectStore =

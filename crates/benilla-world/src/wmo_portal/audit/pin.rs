@@ -72,13 +72,13 @@ fn wmo_group_census() {
         .as_ref()
         .expect("the census needs a placement");
     // Each group's liquid, read from its file: the local z range of its liquid vertices.
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let chain = benilla_formats::open_chain(&data).expect("open MPQ chain (set WOW_DATA)");
+    let data = formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
+    let chain = formats::open_chain(&data).expect("open MPQ chain (set WOW_DATA)");
     let stem = site.wmo.strip_suffix(".wmo").unwrap_or(site.wmo);
     let liquid: Vec<Option<(f32, f32)>> = (0..subject.model.group_nav.len())
         .map(|gi| {
             let bytes = chain.read(&format!("{stem}_{gi:03}.wmo")).ok()?;
-            let mesh = benilla_formats::wmo_group_liquid_mesh(&bytes)?;
+            let mesh = formats::wmo_group_liquid_mesh(&bytes)?;
             let zs = mesh.positions.iter().map(|p| p[2]);
             let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
             for z in zs {
@@ -129,7 +129,7 @@ fn wmo_group_census() {
         );
         for (gi, tris) in subject.model.group_collision_tris.iter().enumerate() {
             for t in tris {
-                if let Some(z) = benilla_formats::triangle_z_at(t, local[0], local[1]) {
+                if let Some(z) = formats::triangle_z_at(t, local[0], local[1]) {
                     let w = bevy_to_wow(
                         placed
                             .world_from_local
@@ -148,8 +148,8 @@ fn wmo_group_census() {
             let Ok(gbytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
                 continue;
             };
-            let Ok(benilla_wmo::ParsedWmo::Group(group)) =
-                benilla_wmo::parse_wmo(&mut std::io::Cursor::new(gbytes.as_slice()))
+            let Ok(wmo::ParsedWmo::Group(group)) =
+                wmo::parse_wmo(&mut std::io::Cursor::new(gbytes.as_slice()))
             else {
                 continue;
             };
@@ -167,7 +167,7 @@ fn wmo_group_census() {
                 let (Some(a), Some(b), Some(c)) = (pos(a), pos(b), pos(c)) else {
                     continue;
                 };
-                if let Some(z) = benilla_formats::triangle_z_at(&[a, b, c], local[0], local[1]) {
+                if let Some(z) = formats::triangle_z_at(&[a, b, c], local[0], local[1]) {
                     println!(
                         "  raw g{gi:03}: local z {z:.2}  mopy {:#04x} material {}",
                         mopy.flags, mopy.material_id
@@ -506,7 +506,7 @@ fn wmo_pin_probe() {
 /// exterior-lit group. The control stands in g61, which takes its own MFOG.
 #[test]
 fn shadowfang_courtyard_leaves_the_far_room_on_the_scene_fog() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let site = SHADOWFANG;
     let subject = load_subject(site.wmo, Some(&site));
     let placed = subject
@@ -604,7 +604,7 @@ fn shadowfang_courtyard_leaves_the_far_room_on_the_scene_fog() {
 /// `crate::interior`'s `a_settled_anchor_follows_its_rooms_fog_gate_without_moving`.
 #[test]
 fn shadowfang_sees_true_interiors_that_are_off_the_fog_chain() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let site = SHADOWFANG;
     let subject = load_subject(site.wmo, Some(&site));
     let placed = subject
@@ -694,7 +694,7 @@ fn shadowfang_sees_true_interiors_that_are_off_the_fog_chain() {
 /// doorway; the city's portal-linked outdoor areas give the walk somewhere to go.
 #[test]
 fn darnassus_pass_two_walks_on_from_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use std::collections::HashSet;
 
     /// The flood's `entered` steps split by pass, and the groups a window admitted directly.

@@ -368,7 +368,7 @@ struct AuraCastRow {
 /// Talent duration modifiers (`SPELLMOD_DURATION`) are not folded in either: `spell/mods.rs`
 /// stores the server's modifier cells but has no duration reader, so this is the unmodified DBC
 /// length. Named here rather than silently, because upstream's parenthetical promises otherwise.
-pub(crate) fn aura_duration_ms(row: Option<&benilla_formats::SpellDuration>) -> u32 {
+pub(crate) fn aura_duration_ms(row: Option<&formats::SpellDuration>) -> u32 {
     match row {
         Some(r) if !r.is_permanent() && r.per_level_ms == 0 && r.base_ms > 0 => {
             u32::try_from(r.base_ms).unwrap_or(0)
@@ -1635,11 +1635,11 @@ end)
         // plainly in the arithmetic below, and the wire carries the number either way. Auto Shot
         // points at the instant sentinel row, which is what makes `opens_cast_bar` refuse it.
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+        spells.catalog = formats::SpellCatalog::from_displays(
             [
                 (
                     FROSTBOLT,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Frostbolt".into(),
                         casting_time_index: 5,
                         ..Default::default()
@@ -1647,7 +1647,7 @@ end)
                 ),
                 (
                     ARCANE_MISSILES,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Arcane Missiles".into(),
                         casting_time_index: 1,
                         ..Default::default()
@@ -1655,7 +1655,7 @@ end)
                 ),
                 (
                     AUTO_SHOT,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Auto Shot".into(),
                         casting_time_index: 1,
                         ..Default::default()
@@ -1665,10 +1665,10 @@ end)
             .into_iter()
             .collect(),
         );
-        spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([
+        spells.cast_times = formats::SpellCastTimeCatalog::from_rows([
             (
                 1,
-                benilla_formats::SpellCastTime {
+                formats::SpellCastTime {
                     base_ms: 0,
                     per_level_ms: 0,
                     minimum_ms: 0,
@@ -1676,7 +1676,7 @@ end)
             ),
             (
                 5,
-                benilla_formats::SpellCastTime {
+                formats::SpellCastTime {
                     base_ms: 3_000,
                     per_level_ms: 0,
                     minimum_ms: 3_000,
@@ -2604,9 +2604,9 @@ end)
     const EFFECT_PERSISTENT_AREA_AURA: u32 = 27;
 
     fn aura_cast_spells() -> crate::ui_action::Spells {
-        use benilla_formats::{SpellDisplay, SpellDuration};
+        use formats::{SpellDisplay, SpellDuration};
         let mut spells = crate::ui_action::Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+        spells.catalog = formats::SpellCatalog::from_displays(
             [
                 (
                     CORRUPTION,
@@ -2670,7 +2670,7 @@ end)
             .into_iter()
             .collect(),
         );
-        spells.durations = benilla_formats::SpellDurationCatalog::from_rows([
+        spells.durations = formats::SpellDurationCatalog::from_rows([
             (
                 DUR_FIXED,
                 SpellDuration {
@@ -2828,7 +2828,7 @@ end)
     /// answers 0 — which is the consumer's own "absent" path — rather than a plausible wrong one.
     #[test]
     fn the_reported_duration_is_the_fixed_dbc_row_and_zero_where_the_row_scales() {
-        use benilla_formats::SpellDuration;
+        use formats::SpellDuration;
         let row = |base_ms, per_level_ms, max_ms| SpellDuration {
             base_ms,
             per_level_ms,

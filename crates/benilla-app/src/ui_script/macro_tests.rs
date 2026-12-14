@@ -101,7 +101,7 @@ fn no_errors(s: &UiScript, step: &str) {
 
 #[test]
 fn new_then_pick_an_icon_then_okay_creates_the_macro() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowMacroFrame()").unwrap();
     select_first(&s);
@@ -165,7 +165,7 @@ fn new_then_pick_an_icon_then_okay_creates_the_macro() {
 /// `MacroFrame_SaveMacro` commits the body from the tab switch, the list click and the OnHide.
 #[test]
 fn typing_a_body_and_closing_the_window_commits_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(r#"CreateMacro("Ambush", 1, "")"#).unwrap();
     s.run("ShowMacroFrame()").unwrap();
@@ -206,7 +206,7 @@ fn typing_a_body_and_closing_the_window_commits_it() {
 /// character tab starts at 19 (`Blizzard_MacroUI.lua:1`, `:42`).
 #[test]
 fn the_character_tab_creates_in_the_second_index_range_and_switching_saves() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(r#"CreateMacro("Acct", 1, "")"#).unwrap();
     s.run("ShowMacroFrame()").unwrap();
@@ -254,7 +254,7 @@ fn the_character_tab_creates_in_the_second_index_range_and_switching_saves() {
 /// (`Blizzard_MacroUI.xml:551-553`).
 #[test]
 fn delete_removes_the_macro_and_re_selects() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run(r#"CreateMacro("One", 1, "/say one")"#).unwrap();
     s.run(r#"CreateMacro("Two", 2, "/say two")"#).unwrap();
@@ -291,7 +291,7 @@ fn delete_removes_the_macro_and_re_selects() {
 
 #[test]
 fn dragging_a_macro_button_loads_the_cursor_with_the_macro_payload() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(r#"CreateMacro("Ambush", 1, "/cast Ambush")"#)
         .unwrap();
@@ -324,7 +324,7 @@ fn dragging_a_macro_button_loads_the_cursor_with_the_macro_payload() {
 
 #[test]
 fn the_icon_chooser_shows_the_pushed_list_and_hides_its_tail() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowMacroFrame()").unwrap();
     select_first(&s);
@@ -385,7 +385,7 @@ fn the_icon_chooser_shows_the_pushed_list_and_hides_its_tail() {
 /// *independent* of them.
 #[test]
 fn the_two_tabs_fit_inside_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     /// `sideWidths`: twice `TabButtonTemplate`'s 16-unit end slice (`UIPanelTemplates.lua:42`).
     const SIDES: f64 = 32.0;
     /// What this realm passes (`Blizzard_MacroUI.xml:502`, `:524`).
@@ -444,7 +444,7 @@ fn the_two_tabs_fit_inside_the_window() {
 
 #[test]
 fn the_icon_choosers_scroll_bar_sits_on_the_popup_plate() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ShowMacroFrame() MacroNewButton:Click()").unwrap();
     s.resolve();
@@ -469,7 +469,7 @@ fn the_icon_choosers_scroll_bar_sits_on_the_popup_plate() {
 
 #[test]
 fn the_tab_row_settles_and_stays_inside_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The widths must hold across frames, not just on the first.
     let mut s = harness_named("Onehunter");
     s.run("ShowMacroFrame()").unwrap();
@@ -507,7 +507,7 @@ fn the_tab_row_settles_and_stays_inside_the_window() {
 /// Tab 2's `150` cap (`Blizzard_MacroUI.xml:511`) holds the row inside the drawn edge for any name.
 #[test]
 fn no_character_name_can_push_the_tab_row_off_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     for name in ["Ai", "Onehunter", "Bartholomewthethird", &"W".repeat(64)] {
         let mut s = harness_named(name);
         s.run("ShowMacroFrame()").unwrap();
@@ -531,7 +531,7 @@ fn no_character_name_can_push_the_tab_row_off_the_window() {
 
 #[test]
 fn the_tab_highlight_is_exactly_its_tab() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // A name under the stock cap, one over it, and a 40-character one, checked on every frame.
     for name in ["Ai", "Onehunter", &"W".repeat(40)] {
         let mut s = harness_named(name);
@@ -583,7 +583,7 @@ fn the_tab_highlight_is_exactly_its_tab() {
 
 #[test]
 fn the_icon_picker_opens_without_raising() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     select_first(&s);
     let _ = s.errors();

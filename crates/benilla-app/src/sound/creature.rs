@@ -10,8 +10,8 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
-use benilla_formats::CreatureVoiceCatalog;
 use benilla_protocol::EntityKind;
+use formats::CreatureVoiceCatalog;
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::mount::{MountBody, MountChild};
@@ -34,7 +34,7 @@ fn load_creature_voices(mut commands: Commands, assets: Option<Res<WorldAssets>>
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_creature_voice_catalog(&mut chain)
+        formats::load_creature_voice_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -63,7 +63,7 @@ const fn bark_admitted(latched: Option<u8>, state: u8) -> bool {
 
 /// The jump table `0x623afc`; 0 plays nothing, for state 3 (`0x623af0`), a state past 4
 /// (`0x623aa0`) and an empty column alike.
-const fn bark_kit(voice: &benilla_formats::CreatureVoice, state: u8) -> u32 {
+const fn bark_kit(voice: &formats::CreatureVoice, state: u8) -> u32 {
     match state {
         BARK_AGGRO => voice.aggro,
         BARK_PET_ORDER => voice.pet_order,
@@ -90,7 +90,7 @@ fn play_bark(
     listener: Vec3,
     unit: Entity,
     pos: Vec3,
-    voice: &benilla_formats::CreatureVoice,
+    voice: &formats::CreatureVoice,
     state: u8,
 ) {
     if object_sound_playing(out, unit) {
@@ -684,7 +684,7 @@ mod tests {
     /// The five-arm jump table, column for column, and its two silences.
     #[test]
     fn the_bark_table_maps_each_state_to_its_column() {
-        let voice = benilla_formats::CreatureVoice {
+        let voice = formats::CreatureVoice {
             exertion: [0; 2],
             injury: [0; 3],
             death: 314,

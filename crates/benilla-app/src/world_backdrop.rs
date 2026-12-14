@@ -193,7 +193,7 @@ fn track_render_size(
 }
 
 /// Point the world camera at the backdrop instead of the swapchain, carrying the window's scale
-/// factor. A system, as the camera has two spawn sites; `benilla-worldview` keeps the swapchain.
+/// factor. A system, as the camera has two spawn sites; `world-viewer` keeps the swapchain.
 ///
 /// `From<Handle<Image>>` stamps `scale_factor: 1.0`, which on a physical-px image makes the logical
 /// viewport the physical size and throws every pick ray and `world_to_viewport` off by the display

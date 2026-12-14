@@ -29,7 +29,7 @@ fn toast_lines(s: &mut UiScript) -> Vec<(String, [f32; 4], f32)> {
 
 #[test]
 fn info_and_error_messages_stack_hold_and_expire() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -88,7 +88,7 @@ fn info_and_error_messages_stack_hold_and_expire() {
 /// (`UIErrorsFrame.xml:4`); within one stratum a panel's child frames would win on level.
 #[test]
 fn an_error_toast_draws_over_an_open_panel_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");

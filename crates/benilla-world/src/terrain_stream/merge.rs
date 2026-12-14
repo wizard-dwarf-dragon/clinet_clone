@@ -24,7 +24,7 @@ use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::merged_static_mesh_faded;
-use benilla_formats::{ModelBlend, RenderSubmesh};
+use formats::{ModelBlend, RenderSubmesh};
 
 use crate::interact::WorldObject;
 use crate::mesh_tag::alpha_bits;

@@ -6,17 +6,17 @@
 use crate::column_grid::ColumnGrid;
 use std::sync::Arc;
 
-use benilla_formats::{
+use bevy::asset::io::Reader;
+use bevy::asset::{Asset, AssetLoader, LoadContext};
+use bevy::prelude::*;
+use bevy::reflect::TypePath;
+use formats::{
     accumulate_wmo_group_camera_collision_split, accumulate_wmo_group_camera_only_collision,
     accumulate_wmo_group_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
     wmo_group_footprint_tris, wmo_group_header, wmo_group_liquid_mesh, wmo_group_submeshes,
     CollisionMesh, FootprintTris, LiquidMesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo,
     WmoLight, WmoPortalInfo, WmoPortalRef,
 };
-use bevy::asset::io::Reader;
-use bevy::asset::{Asset, AssetLoader, LoadContext};
-use bevy::prelude::*;
-use bevy::reflect::TypePath;
 
 use crate::model::{ModelSubmesh, WorldTextureNotes};
 
@@ -79,7 +79,7 @@ pub struct WmoModel {
     /// body and are never drawn — invisible walls, and the lids over a city's streets. Held apart
     /// from [`Self::collision_camera`] so the weather's ground oracle can ask what a raindrop
     /// would land ON rather than what would stop one
-    /// (`benilla_formats::accumulate_wmo_group_camera_collision_split`).
+    /// (`formats::accumulate_wmo_group_camera_collision_split`).
     pub collision_camera_hidden: Option<CollisionMesh>,
     /// The root's MODD doodads in WMO model space, spawned by doodad set.
     pub doodads: Vec<WmoDoodad>,
@@ -299,7 +299,7 @@ impl AssetLoader for WmoModelLoader {
                     ref_count: 0,
                     area_table_id: 0,
                     fog_indices: [0; 4],
-                    group_liquid: benilla_formats::NO_GROUP_LIQUID,
+                    group_liquid: formats::NO_GROUP_LIQUID,
                 }
             })
             .collect();
@@ -470,7 +470,7 @@ impl AssetLoader for WmoModelLoader {
         let group_collision_grids = collision_tri_grids(&group_collision_tris);
         let group_footprint_grids = footprint_tri_grids(&group_footprints);
         Ok(WmoModel {
-            wmo_id: benilla_formats::wmo_root_id(&bytes),
+            wmo_id: formats::wmo_root_id(&bytes),
             submeshes,
             submesh_group,
             portal_vertices: portals.vertices.clone(),
@@ -586,9 +586,9 @@ mod doodad_class_tests {
     /// exterior g42, with a black MODD colour.
     #[test]
     fn booty_bays_entrance_arch_is_sky_lit_not_a_black_silhouette() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let stem = "World\\wmo\\Azeroth\\Buildings\\Stranglethorn_BootyBay\\BootyBay";
-        let chain = benilla_formats::Chain::open(&data).expect("open vanilla patch chain");
+        let chain = formats::Chain::open(&data).expect("open vanilla patch chain");
         let bytes = chain
             .read(&format!("{stem}.wmo"))
             .expect("read BootyBay.wmo");

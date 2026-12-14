@@ -4,9 +4,9 @@
 //! bright arc toward the camera. The vertical fade on wall and ledge pieces is matched to
 //! captures: the reference's edge-fade ramp (`0x6147f0`) is untraced.
 
-use benilla_formats::{load_faction_catalog, reputation_rank, FactionCatalog, Reaction};
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
+use formats::{load_faction_catalog, reputation_rank, FactionCatalog, Reaction};
 
 use crate::net::{Guid, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_assets::{LockRecover, WorldAssets};
@@ -46,7 +46,7 @@ pub(super) struct RingAssets {
 /// The reference's selection-circle texture, loaded at `0x6146d0`: a white ring, tinted per vertex.
 const RING_TEXTURE: &str = "mpq://textures/unitselecttexture.blp";
 /// Ring radius for a unit with no model: the reference's degenerate-box answer, 1.2 (`0x60aee0`).
-const RING_FALLBACK_RADIUS: f32 = benilla_formats::DEGENERATE_RING_FOOTPRINT;
+const RING_FALLBACK_RADIUS: f32 = formats::DEGENERATE_RING_FOOTPRINT;
 /// The selector's own palette (`0x605960`), not the nameplate's, written as each decal vertex's
 /// diffuse: NPCs by reaction rank 0-1 red, 2 orange `0xFFFF8000`, 3 yellow, 4-7 green, dead gray
 /// `0xFF7F7F7F`; players soft blue `0xFF6060FF` or, PvP-flagged, green; party members (the table
@@ -535,7 +535,7 @@ pub(crate) fn reaction_from_player(
 /// it has no reputation slot. The bit is the one the reputation pane's war checkbox writes, so
 /// declaring war moves the plate, the cursor and attackability at once. `/reaction` prints it.
 pub(crate) fn at_war_with(
-    catalog: &benilla_formats::FactionCatalog,
+    catalog: &formats::FactionCatalog,
     reputations: &Reputations,
     faction_id: u32,
 ) -> Option<bool> {
@@ -544,7 +544,7 @@ pub(crate) fn at_war_with(
         usize::try_from(info.rep_index)
             .ok()
             .and_then(|i| reputations.0.get(i))
-            .is_some_and(|&(flags, _)| flags & benilla_formats::faction_flags::AT_WAR != 0),
+            .is_some_and(|&(flags, _)| flags & formats::faction_flags::AT_WAR != 0),
     )
 }
 
@@ -814,9 +814,9 @@ mod tests {
         use crate::net::{ObjectStore, Reputations};
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let factions = Factions(benilla_formats::load_faction_catalog(&mut chain).expect("dbc"));
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let factions = Factions(formats::load_faction_catalog(&mut chain).expect("dbc"));
         // Field indices: 35 = UNIT_FIELD_FACTIONTEMPLATE, 46 = UNIT_FIELD_FLAGS.
         let unit = |tpl: u32| ObjectStore(ObjectFields::from_pairs(&[(35, tpl)]));
         // Us: a player-controlled Human, faction template 1.
@@ -851,7 +851,7 @@ mod tests {
         let goblin = unit(120);
         assert!(category(&goblin, &quiet), "Booty Bay: friendly, not at war");
         let mut slots = vec![(0u8, 0i32); 64];
-        slots[1] = (benilla_formats::faction_flags::AT_WAR, 0); // Booty Bay = slot 1
+        slots[1] = (formats::faction_flags::AT_WAR, 0); // Booty Bay = slot 1
         let at_war = Reputations(slots);
         assert!(!category(&goblin, &at_war), "at war → enemy category");
         assert!(
@@ -876,8 +876,8 @@ mod tests {
 
         /// `UNIT_FIELD_BYTES_0`, absolute descriptor index.
         const BYTES_0: u16 = 36;
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let me = ObjectStore(ObjectFields::from_pairs(&[(BYTES_0, HUMAN_WARRIOR)]));
         // Both sides of the Honored, Revered and Exalted thresholds, and the wire's own ceiling.
         for (total, want) in [
@@ -901,7 +901,7 @@ mod tests {
             );
         }
         assert_eq!(
-            benilla_formats::reputation_rank(42_000),
+            formats::reputation_rank(42_000),
             7,
             "the ladder is not capped"
         );
@@ -914,9 +914,9 @@ mod tests {
         use crate::net::{ObjectStore, Reputations};
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let factions = Factions(benilla_formats::load_faction_catalog(&mut chain).expect("dbc"));
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let factions = Factions(formats::load_faction_catalog(&mut chain).expect("dbc"));
         // 35 = UNIT_FIELD_FACTIONTEMPLATE, 46 = UNIT_FIELD_FLAGS, 147 = UNIT_NPC_FLAGS.
         let npc = |tpl: u32, npc_flags: u32| {
             ObjectStore(ObjectFields::from_pairs(&[(35, tpl), (147, npc_flags)]))
@@ -927,7 +927,7 @@ mod tests {
         ]));
         let quiet = Reputations::default(); // nothing at war
         let mut slots = vec![(0u8, 0i32); 64];
-        slots[36] = (benilla_formats::faction_flags::AT_WAR, 0); // Cenarion Circle = slot 36
+        slots[36] = (formats::faction_flags::AT_WAR, 0); // Cenarion Circle = slot 36
         let at_war = Reputations(slots);
 
         let attackable = |u: &ObjectStore, r: &Reputations| {
@@ -991,9 +991,9 @@ mod tests {
         use crate::net::{ObjectStore, Reputations};
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let factions = Factions(benilla_formats::load_faction_catalog(&mut chain).expect("dbc"));
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let factions = Factions(formats::load_faction_catalog(&mut chain).expect("dbc"));
         let reps = Reputations::default();
         let player = |tpl: u32| {
             ObjectStore(ObjectFields::from_pairs(&[
@@ -1052,9 +1052,9 @@ mod tests {
         use crate::net::{ObjectStore, Reputations};
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let factions = Factions(benilla_formats::load_faction_catalog(&mut chain).expect("dbc"));
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let factions = Factions(formats::load_faction_catalog(&mut chain).expect("dbc"));
         let me = ObjectStore(ObjectFields::from_pairs(&[
             (35, 1),
             (46, UNIT_FLAG_PVP_ATTACKABLE),

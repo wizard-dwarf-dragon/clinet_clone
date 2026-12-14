@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use benilla_protocol::{auth, host_port, AuthReject, AUTH_PORT, CLIENT_BUILD};
-use benilla_srp::{NormalizedString, PublicKey, SrpClientChallenge};
 use sha1::{Digest, Sha1};
+use srp::{NormalizedString, PublicKey, SrpClientChallenge};
 
 /// Which `crc_hash` the arm puts in the proof packet.
 #[derive(Clone, Copy, PartialEq, Eq)]

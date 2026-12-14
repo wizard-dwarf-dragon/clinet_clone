@@ -1,6 +1,6 @@
 //! Liquid: the animated surfaces (`surface`), where the liquid is and whether a subject or the
 //! camera eye is in it (`query`, indexed by `spatial`), and the underwater drift cloud (`drift`).
-//! The MCLQ parse and flat mesh are `benilla_formats::liquid`; the shading is `liquid.wgsl`.
+//! The MCLQ parse and flat mesh are `formats::liquid`; the shading is `liquid.wgsl`.
 //!
 //! Three surfaces draw: ADT MCLQ, WMO MLIQ water (`MOGP.flags & 0x48` picks exterior or interior;
 //! one texture stage, alpha from a per-vertex authored byte) and magma/slime. Water's colour comes
@@ -130,7 +130,7 @@ fn force_submersion(mut underwater: ResMut<Underwater>, mut frame: Local<u32>) {
     let hold = forced_submersion_frames();
     *frame += 1;
     if *frame <= hold {
-        underwater.0 = benilla_formats::Submersion::Water;
+        underwater.0 = formats::Submersion::Water;
     } else if *frame == hold + 1 {
         info!(
             "WOW_FORCE_SUB: frame {} — eye verdict released to Dry",

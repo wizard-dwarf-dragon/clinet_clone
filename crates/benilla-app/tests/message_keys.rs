@@ -78,8 +78,8 @@ fn every_error_key_in_the_source_resolves_to_real_text() {
         "ERR_PET_SPELL_NOPATH",
     ];
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -120,7 +120,7 @@ fn every_error_key_in_the_source_resolves_to_real_text() {
 /// and both sexes, except the gaps in the shipped data listed below.
 #[test]
 fn every_voiced_key_the_source_raises_has_audio_for_every_playable_race() {
-    use benilla_formats::VOCAL_UI_LINES;
+    use formats::VOCAL_UI_LINES;
 
     /// Lines with no audio in any race, `0x07` (`ERR_FOOD_COOLDOWN`) and `0x20`
     /// (`ERR_LOOT_BAD_FACING`): every race's `VocalUISounds` row has kit id -1.
@@ -132,10 +132,10 @@ fn every_voiced_key_the_source_raises_has_audio_for_every_playable_race() {
         (0x31, 2, 0), // ERR_MUST_EQUIP_ITEM, Orc male
     ];
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let vocal = benilla_formats::load_vocal_ui_sounds(&mut chain).expect("VocalUISounds.dbc");
-    let kits = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries.dbc");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let vocal = formats::load_vocal_ui_sounds(&mut chain).expect("VocalUISounds.dbc");
+    let kits = formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries.dbc");
 
     let mut sources = Vec::new();
     walk(Path::new("src"), &mut sources);
@@ -192,8 +192,8 @@ fn every_voiced_key_the_source_raises_has_audio_for_every_playable_race() {
 /// `sound::message` must sound independently of the display.
 #[test]
 fn every_sounding_catalog_row_also_has_text_to_show() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -202,7 +202,7 @@ fn every_sounding_catalog_row_also_has_text_to_show() {
 
     let mut sounding = 0;
     for r in benilla_ui::messages::CATALOG {
-        let sounds = usize::from(r.type_tag) < benilla_formats::VOCAL_UI_LINES || r.sound.is_some();
+        let sounds = usize::from(r.type_tag) < formats::VOCAL_UI_LINES || r.sound.is_some();
         if !sounds {
             continue;
         }

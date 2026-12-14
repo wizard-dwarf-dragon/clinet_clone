@@ -1,12 +1,12 @@
-//! Tests for the aura-state CharProc layer over shipped kit rows (`benilla-extract charprocs`), so
+//! Tests for the aura-state CharProc layer over shipped kit rows (`extract charprocs`), so
 //! a schema or column-order regression shows as a wrong number, not a silent nothing.
 
 use std::collections::HashMap;
 
-use benilla_formats::{
+use benilla_protocol::messages::ObjectFields;
+use formats::{
     char_proc_type, CharProc, SpellVisualCatalog, VisualKit, VisualStages, KIT_CHAR_PROCS,
 };
-use benilla_protocol::messages::ObjectFields;
 
 use super::*;
 use crate::creature_anim::SpellVisuals;
@@ -264,24 +264,24 @@ fn app_with_chains() -> App {
         ]),
     )));
     app.insert_resource(crate::ui_action::Spells {
-        catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([
+        catalog: formats::SpellCatalog::from_displays(HashMap::from([
             (
                 STEALTH,
-                benilla_formats::SpellDisplay {
+                formats::SpellDisplay {
                     visual: STEALTH_VISUAL,
                     ..Default::default()
                 },
             ),
             (
                 GHOST,
-                benilla_formats::SpellDisplay {
+                formats::SpellDisplay {
                     visual: GHOST_VISUAL,
                     ..Default::default()
                 },
             ),
             (
                 ICE_BLOCK,
-                benilla_formats::SpellDisplay {
+                formats::SpellDisplay {
                     visual: ICE_BLOCK_VISUAL,
                     ..Default::default()
                 },
@@ -412,9 +412,9 @@ fn an_unmodelled_proc_only_kit_arms_nothing() {
         HashMap::from([(SAP_KIT, proc_kit(&[proc(7, 2.0)]))]),
     )));
     app.insert_resource(crate::ui_action::Spells {
-        catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+        catalog: formats::SpellCatalog::from_displays(HashMap::from([(
             SAP,
-            benilla_formats::SpellDisplay {
+            formats::SpellDisplay {
                 visual: SAP_VISUAL,
                 ..Default::default()
             },

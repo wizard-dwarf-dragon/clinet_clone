@@ -756,7 +756,7 @@ impl FlyCam {
 pub(crate) struct CameraPivot {
     pub height_local: f32,
     /// How far that height drops while swimming, model-local before scale
-    /// ([`benilla_formats::M2Bounds::swim_pivot_drop`], `StandSeq.max.z − SwimSeq.max.z`,
+    /// ([`formats::M2Bounds::swim_pivot_drop`], `StandSeq.max.z − SwimSeq.max.z`,
     /// `0x50ccf6`); `0.0` with no Swim sequence, where the two presets coincide.
     pub swim_drop_local: f32,
 }
@@ -1415,7 +1415,7 @@ mod tests {
     use super::super::camera_channel::CHANNEL_EPS;
     use super::*;
     use benilla_assets::BillboardInfo;
-    use benilla_formats::BillboardKind;
+    use formats::BillboardKind;
 
     use benilla_world::billboard::BillboardCard;
     use benilla_world::mesh_tag::alpha_bits;

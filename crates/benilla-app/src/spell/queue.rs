@@ -50,7 +50,7 @@ impl Kind {
     /// The same three tests the send path makes, in the same order: the on-next-swing attribute
     /// first (it outranks everything, since such a spell never occupies the cast slot at all),
     /// then the GCD pair.
-    pub(crate) fn of(spell: Option<&benilla_formats::SpellDisplay>) -> Self {
+    pub(crate) fn of(spell: Option<&formats::SpellDisplay>) -> Self {
         match spell {
             Some(d) if d.on_next_swing() => Kind::OnSwing,
             Some(d) if d.start_recovery_ms == 0 => Kind::NonGcd,
@@ -475,7 +475,7 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut queue: ResMut<Spell
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
+    use formats::SpellDisplay;
 
     fn display(attributes: u32, start_recovery_ms: u32) -> SpellDisplay {
         SpellDisplay {

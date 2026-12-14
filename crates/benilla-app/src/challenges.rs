@@ -226,8 +226,8 @@ local NUM_CHALLENGES = getn(Challenges)
     /// without an install.
     #[test]
     fn the_offer_is_the_chains_own_list_with_every_caption_and_icon_present() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let bytes = chain.read_file(CHALLENGE_LIST).expect("ChallengeList.lua");
         let list = parse_challenges(&String::from_utf8_lossy(&bytes));
         assert!(!list.is_empty(), "the chain carries a challenge list");

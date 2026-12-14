@@ -1145,8 +1145,8 @@ fn global_strings() -> Option<&'static str> {
     use std::sync::OnceLock;
     static SRC: OnceLock<Option<String>> = OnceLock::new();
     SRC.get_or_init(|| {
-        let data = benilla_formats::wow_data()?;
-        let mut chain = benilla_formats::open_chain(&data).ok()?;
+        let data = formats::wow_data()?;
+        let mut chain = formats::open_chain(&data).ok()?;
         let bytes = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .ok()?;
@@ -1539,16 +1539,16 @@ fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
     use std::sync::OnceLock;
     static TREE: OnceLock<Vec<benilla_ui::script::AuctionCategory>> = OnceLock::new();
     TREE.get_or_init(|| {
-        let Some(data) = benilla_formats::wow_data() else {
+        let Some(data) = formats::wow_data() else {
             return Vec::new();
         };
-        let Ok(mut chain) = benilla_formats::open_chain(&data) else {
+        let Ok(mut chain) = formats::open_chain(&data) else {
             return Vec::new();
         };
-        let classes = benilla_formats::load_item_classes(&mut chain)
+        let classes = formats::load_item_classes(&mut chain)
             .ok()
             .map(crate::ui_items::ItemClasses);
-        let subclasses = benilla_formats::load_item_sub_classes(&mut chain)
+        let subclasses = formats::load_item_sub_classes(&mut chain)
             .ok()
             .map(crate::ui_items::ItemSubClasses);
         crate::ui_auction::categories(classes.as_ref(), subclasses.as_ref())
@@ -1566,9 +1566,9 @@ fn area_names() -> Option<&'static std::collections::BTreeMap<u32, String>> {
     static NAMES: OnceLock<Option<std::collections::BTreeMap<u32, String>>> = OnceLock::new();
     NAMES
         .get_or_init(|| {
-            let data = benilla_formats::wow_data()?;
-            let mut chain = benilla_formats::open_chain(&data).ok()?;
-            let cat = benilla_formats::load_area_table_catalog(&mut chain).ok()?;
+            let data = formats::wow_data()?;
+            let mut chain = formats::open_chain(&data).ok()?;
+            let cat = formats::load_area_table_catalog(&mut chain).ok()?;
             Some(
                 cat.names()
                     .map(|(id, name)| (id, name.to_owned()))
@@ -1604,15 +1604,14 @@ fn world_map_catalog() -> Option<&'static (
     > = OnceLock::new();
     CATALOG
         .get_or_init(|| {
-            let data = benilla_formats::wow_data()?;
-            let mut chain = benilla_formats::open_chain(&data).ok()?;
-            let areas = benilla_formats::load_area_table_catalog(&mut chain).ok()?;
-            let maps =
-                benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).ok()?);
+            let data = formats::wow_data()?;
+            let mut chain = formats::open_chain(&data).ok()?;
+            let areas = formats::load_area_table_catalog(&mut chain).ok()?;
+            let maps = benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).ok()?);
             let (views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)?;
-            let nodes = benilla_formats::load_taxi_nodes(&mut chain)
+            let nodes = formats::load_taxi_nodes(&mut chain)
                 .ok()
-                .zip(benilla_formats::load_taxi_paths(&mut chain).ok())
+                .zip(formats::load_taxi_paths(&mut chain).ok())
                 .map(|(n, p)| crate::ui_taxi::taxi_map_catalog(&n, &p, &ui_data, &areas))
                 .unwrap_or_default();
             Some((views, nodes))
@@ -1621,13 +1620,13 @@ fn world_map_catalog() -> Option<&'static (
 }
 
 /// `SpellDuration.dbc`, behind nampower's `GetSpellDuration`; `None` when the chain lacks it.
-fn spell_durations() -> Option<&'static benilla_formats::SpellDurationCatalog> {
+fn spell_durations() -> Option<&'static formats::SpellDurationCatalog> {
     use std::sync::OnceLock;
-    static ROWS: OnceLock<Option<benilla_formats::SpellDurationCatalog>> = OnceLock::new();
+    static ROWS: OnceLock<Option<formats::SpellDurationCatalog>> = OnceLock::new();
     ROWS.get_or_init(|| {
-        let data = benilla_formats::wow_data()?;
-        let mut chain = benilla_formats::open_chain(&data).ok()?;
-        benilla_formats::load_spell_durations(&mut chain).ok()
+        let data = formats::wow_data()?;
+        let mut chain = formats::open_chain(&data).ok()?;
+        formats::load_spell_durations(&mut chain).ok()
     })
     .as_ref()
 }
@@ -1637,19 +1636,19 @@ fn spell_durations() -> Option<&'static benilla_formats::SpellDurationCatalog> {
 fn spell_detail_tables() -> Option<crate::ui_script::SpellDetailTables> {
     use std::sync::OnceLock;
     type Tables = (
-        benilla_formats::SpellCastTimeCatalog,
-        benilla_formats::SpellRadiusCatalog,
-        Option<benilla_formats::SkillLineCatalog>,
+        formats::SpellCastTimeCatalog,
+        formats::SpellRadiusCatalog,
+        Option<formats::SkillLineCatalog>,
     );
     static ROWS: OnceLock<Option<Tables>> = OnceLock::new();
     let (cast_times, radii, skill_lines) = ROWS
         .get_or_init(|| {
-            let data = benilla_formats::wow_data()?;
-            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            let data = formats::wow_data()?;
+            let mut chain = formats::open_chain(&data).ok()?;
             Some((
-                benilla_formats::load_spell_cast_times(&mut chain).unwrap_or_default(),
-                benilla_formats::load_spell_radii(&mut chain).unwrap_or_default(),
-                benilla_formats::load_skill_line_catalog(&mut chain).ok(),
+                formats::load_spell_cast_times(&mut chain).unwrap_or_default(),
+                formats::load_spell_radii(&mut chain).unwrap_or_default(),
+                formats::load_skill_line_catalog(&mut chain).ok(),
             ))
         })
         .as_ref()?;
@@ -1662,25 +1661,25 @@ fn spell_detail_tables() -> Option<crate::ui_script::SpellDetailTables> {
 }
 
 /// `SpellMechanic.dbc`, behind `C_Spell.GetSpellMechanicByID`'s name.
-fn spell_mechanics() -> Option<&'static benilla_formats::SpellMechanicCatalog> {
+fn spell_mechanics() -> Option<&'static formats::SpellMechanicCatalog> {
     use std::sync::OnceLock;
-    static ROWS: OnceLock<Option<benilla_formats::SpellMechanicCatalog>> = OnceLock::new();
+    static ROWS: OnceLock<Option<formats::SpellMechanicCatalog>> = OnceLock::new();
     ROWS.get_or_init(|| {
-        let data = benilla_formats::wow_data()?;
-        let mut chain = benilla_formats::open_chain(&data).ok()?;
-        benilla_formats::load_spell_mechanic_catalog(&mut chain).ok()
+        let data = formats::wow_data()?;
+        let mut chain = formats::open_chain(&data).ok()?;
+        formats::load_spell_mechanic_catalog(&mut chain).ok()
     })
     .as_ref()
 }
 
-fn spell_catalog() -> Option<&'static benilla_formats::SpellCatalog> {
+fn spell_catalog() -> Option<&'static formats::SpellCatalog> {
     use std::sync::OnceLock;
-    static CATALOG: OnceLock<Option<benilla_formats::SpellCatalog>> = OnceLock::new();
+    static CATALOG: OnceLock<Option<formats::SpellCatalog>> = OnceLock::new();
     CATALOG
         .get_or_init(|| {
-            let data = benilla_formats::wow_data()?;
-            let mut chain = benilla_formats::open_chain(&data).ok()?;
-            benilla_formats::load_spell_catalog(&mut chain).ok()
+            let data = formats::wow_data()?;
+            let mut chain = formats::open_chain(&data).ok()?;
+            formats::load_spell_catalog(&mut chain).ok()
         })
         .as_ref()
 }
@@ -1690,12 +1689,12 @@ fn spell_catalog() -> Option<&'static benilla_formats::SpellCatalog> {
 /// `GlobalStrings.lua`. `None` with no install.
 fn talent_snapshot(script: &UiScript) -> Option<benilla_ui::script::TalentUiState> {
     use std::sync::OnceLock;
-    static TALENTS: OnceLock<Option<benilla_formats::TalentCatalog>> = OnceLock::new();
+    static TALENTS: OnceLock<Option<formats::TalentCatalog>> = OnceLock::new();
     let talents = TALENTS
         .get_or_init(|| {
-            let data = benilla_formats::wow_data()?;
-            let mut chain = benilla_formats::open_chain(&data).ok()?;
-            benilla_formats::load_talent_catalog(&mut chain).ok()
+            let data = formats::wow_data()?;
+            let mut chain = formats::open_chain(&data).ok()?;
+            formats::load_talent_catalog(&mut chain).ok()
         })
         .as_ref()?;
     let spells = spell_catalog()?;
@@ -3678,7 +3677,7 @@ mod dependency_tests {
     /// addon declares itself.
     #[test]
     fn the_inherits_census_counts_templates_and_not_fonts() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let tmp =
             std::env::temp_dir().join(format!("benilla-harness-inherits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -3815,7 +3814,7 @@ mod dependency_tests {
     /// `missing_methods` stays empty: some widget answers every name here.
     #[test]
     fn the_per_kind_census_finds_a_verb_wired_to_the_wrong_kind() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let tmp =
             std::env::temp_dir().join(format!("benilla-harness-perkind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -4160,7 +4159,7 @@ mod dependency_tests {
     /// unpublished name `None`.
     #[test]
     fn a_published_name_carries_its_kind() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let script = seated_vm();
         assert_eq!(script.widget_kind("UIErrorsFrame"), Some("MessageFrame"));
         assert_eq!(script.widget_kind("UIParent"), Some("Frame"));
@@ -4183,7 +4182,7 @@ mod dependency_tests {
     /// the data.
     #[test]
     fn the_seated_session_answers_the_login_scoped_catalogues() {
-        if benilla_formats::wow_data().is_none() {
+        if formats::wow_data().is_none() {
             eprintln!("skipping: no WoW client data");
             return;
         }
@@ -4264,7 +4263,7 @@ mod dependency_tests {
     /// recorded.
     #[test]
     fn the_ui_probe_hovers_and_records_what_a_tooltip_hook_raises() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
@@ -4288,7 +4287,7 @@ mod dependency_tests {
     /// install, so the entry points are asserted to exist first and the test needs client data.
     #[test]
     fn the_ui_probe_is_silent_on_a_clean_vm() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);

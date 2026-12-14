@@ -66,7 +66,7 @@ fn state() -> TradeState {
 
 #[test]
 fn trade_frame_loads_and_key_regions_exist() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_ui(&s);
     for name in [
@@ -95,7 +95,7 @@ fn trade_frame_loads_and_key_regions_exist() {
 
 #[test]
 fn trade_show_opens_and_both_columns_populate() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade(Some(state()));
@@ -170,7 +170,7 @@ fn trade_show_opens_and_both_columns_populate() {
 
 #[test]
 fn enchant_slot_shows_the_not_traded_note() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     let mut st = state();
@@ -189,7 +189,7 @@ fn enchant_slot_shows_the_not_traded_note() {
 
 #[test]
 fn accept_update_drives_the_column_glows() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade(Some(state()));
@@ -230,7 +230,7 @@ fn accept_update_drives_the_column_glows() {
 
 #[test]
 fn closing_the_window_queues_the_cancel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade(Some(state()));
@@ -252,7 +252,7 @@ fn closing_the_window_queues_the_cancel() {
 
 #[test]
 fn trade_button_click_queues_accept() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade(Some(state()));
@@ -270,7 +270,7 @@ fn trade_button_click_queues_accept() {
 /// fires the event.
 #[test]
 fn player_money_input_reflects_then_offers() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_money(1_000_000); // SetTradeMoney is purse-gated
     load_ui(&s);
@@ -324,7 +324,7 @@ fn player_money_input_reflects_then_offers() {
 /// partner's column calls `ClickTargetTradeButton`, which queues nothing (`TradeFrame.xml:101`).
 #[test]
 fn slot_click_routes_player_to_clear_and_recipient_to_inert() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_trade(Some(state())); // both slot 1s are filled
@@ -364,7 +364,7 @@ fn slot_click_routes_player_to_clear_and_recipient_to_inert() {
 /// that here now.
 #[test]
 fn pfuis_money_input_scan_finds_the_coin_and_not_the_caret() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_money(1_000_000);
     load_ui(&s);

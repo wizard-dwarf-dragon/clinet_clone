@@ -1,11 +1,11 @@
 //! Dressing a unit's model parts: the per-batch spawn shared by the first build and the in-place
 //! re-dress ([`super::redress`]), so both dress a part by one law.
 
-use benilla_formats::CharSkinSlot;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
+use formats::CharSkinSlot;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::billboard::BillboardCard;
@@ -98,7 +98,7 @@ impl OwnedMaterials {
 /// Give this part materials of its own, registered against its instance's clock, when its file
 /// sequences bake different UV or tint loops: the registries key by material, so a shared one
 /// cannot play two instances' slots. GameObjects only: no unit, player, corpse or held item in
-/// the shipped data authors such a set (`benilla-extract entityuvscan`).
+/// the shipped data authors such a set (`extract entityuvscan`).
 fn own_per_sequence_materials(
     part: &EntityPart,
     dress: &PartDress<'_>,
@@ -456,7 +456,7 @@ mod tests {
     fn part(char_slot: Option<CharSkinSlot>, two_sided: bool) -> EntityPart {
         EntityPart {
             mesh: Handle::default(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
+            geometry: std::sync::Arc::new(formats::RenderSubmesh::default()),
             aabb: None,
             skinned_mesh: None,
             welded_billboard: false,
@@ -464,7 +464,7 @@ mod tests {
             classified: true,
             fade_blend: None,
             zfill: None,
-            blend: benilla_formats::ModelBlend::Opaque,
+            blend: formats::ModelBlend::Opaque,
             additive: false,
             two_sided,
             geoset_id: 0,
@@ -588,7 +588,7 @@ mod tests {
         card.billboard = Some(benilla_assets::BillboardInfo {
             pivot: Vec3::ZERO,
             bone: 1,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             scale_anim: None,
             seq_translations: Vec::new(),
         });
@@ -662,7 +662,7 @@ mod tests {
             billboard.billboard = Some(benilla_assets::BillboardInfo {
                 pivot: Vec3::ZERO,
                 bone: 1,
-                kind: benilla_formats::BillboardKind::Spherical,
+                kind: formats::BillboardKind::Spherical,
                 scale_anim: None,
                 seq_translations: Vec::new(),
             });

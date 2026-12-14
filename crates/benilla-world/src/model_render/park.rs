@@ -110,7 +110,7 @@ mod tests {
             .spawn((
                 ModelPart {
                     kind: super::super::ModelKind::Doodad,
-                    blend: benilla_formats::ModelBlend::Opaque,
+                    blend: formats::ModelBlend::Opaque,
                 },
                 Mesh3d(Handle::default()),
                 InheritedVisibility::HIDDEN,
@@ -157,7 +157,7 @@ mod tests {
             .spawn((
                 ModelPart {
                     kind: super::super::ModelKind::Doodad,
-                    blend: benilla_formats::ModelBlend::Blend,
+                    blend: formats::ModelBlend::Blend,
                 },
                 Mesh3d(Handle::default()),
                 InheritedVisibility::HIDDEN,

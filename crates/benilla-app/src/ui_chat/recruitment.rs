@@ -209,14 +209,12 @@ mod tests {
         let mut script = UiScript::new().expect("a VM");
         assert!(script.register_chat_window_channel(0, "GuildRecruitment", GUILD_RECRUITMENT));
         let mut channels = ChannelState {
-            channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-                benilla_formats::ChatChannelRow {
-                    id: GUILD_RECRUITMENT,
-                    flags: 0x32,
-                    pattern: "GuildRecruitment - %s".into(),
-                    shortcut: "GuildRecruitment".into(),
-                },
-            ]),
+            channels: formats::ChatChannelsCatalog::from_rows(vec![formats::ChatChannelRow {
+                id: GUILD_RECRUITMENT,
+                flags: 0x32,
+                pattern: "GuildRecruitment - %s".into(),
+                shortcut: "GuildRecruitment".into(),
+            }]),
             zone_mask: Some(1 << (GUILD_RECRUITMENT - 1)),
             ..Default::default()
         };

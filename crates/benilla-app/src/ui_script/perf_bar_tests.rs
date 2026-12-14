@@ -52,7 +52,7 @@ fn bar_quad(s: &mut UiScript) -> (usize, [f32; 4], Option<[f32; 4]>) {
 /// off its TOPRIGHT, in the recess between the last micro button and the bags.
 #[test]
 fn the_meter_sits_in_the_bar_recess_the_reference_leaves_for_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     s.resolve();
 
@@ -79,7 +79,7 @@ fn the_meter_sits_in_the_bar_recess_the_reference_leaves_for_it() {
 /// The meter is LOW strata (`MainMenuBar.xml:344`): it paints under the bar art, through its slot.
 #[test]
 fn the_meter_paints_under_the_bar_art_it_shows_through() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     let (meter, _, _) = bar_quad(&mut s);
 
@@ -116,7 +116,7 @@ fn the_meter_paints_under_the_bar_art_it_shows_through() {
 /// beyond; the tint is the whole readout, the bar never changes height.
 #[test]
 fn the_meter_tints_by_latency_on_the_reference_thresholds() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
 
     // updateInterval starts at 0 (`MainMenuBar.xml:373`), so the first tick polls: 0 ms, green.
@@ -179,7 +179,7 @@ fn poll_beat(s: &mut UiScript) {
 /// The app pushes the averaged RTT; both bandwidth returns stay 0, as benilla counts no throughput.
 #[test]
 fn get_net_stats_reports_the_pushed_latency() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[]);
     assert_eq!(
         s.eval::<(f64, f64, f64)>("return GetNetStats()").unwrap(),
@@ -204,7 +204,7 @@ fn get_net_stats_reports_the_pushed_latency() {
 /// The hover tooltip is `GameTooltip_AddNewbieTip` (`MainMenuBar.xml:400`); each poll rewrites it.
 #[test]
 fn hovering_the_meter_shows_the_live_latency() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness(&[r"Interface\FrameXML\UIParent.xml"]);
     s.set_latency_ms(Some(42));
     // The 1.12 default (`UIOptionsFrame.lua:100`); the options file is not loaded here.
@@ -278,7 +278,7 @@ fn hovering_the_meter_shows_the_live_latency() {
 
 #[test]
 fn the_meter_adds_its_two_frames_to_the_bar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness(&[]);
     for name in [
         "MainMenuBarPerformanceBarFrame",

@@ -135,7 +135,7 @@ fn parse_localize_overrides(src: &str) -> HashMap<String, String> {
 
 /// Builds the table as [`load_glue_strings`] does, for tests against the real chain.
 #[cfg(test)]
-pub(crate) fn table_from_chain(chain: &mut benilla_formats::Chain) -> GlueStrings {
+pub(crate) fn table_from_chain(chain: &mut formats::Chain) -> GlueStrings {
     let base = chain.read_file(GLUE_STRINGS).expect("GlueStrings.lua");
     let mut map = parse_glue_strings(&String::from_utf8_lossy(&base));
     let patch = chain
@@ -208,8 +208,8 @@ end
     /// Three keys whose base and patched text differ. Skips without client data.
     #[test]
     fn the_real_chain_patches_the_login_refusals_and_the_realm_suffixes() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
 
         let base = chain.read_file(GLUE_STRINGS).expect("GlueStrings.lua");
         let base = parse_glue_strings(&String::from_utf8_lossy(&base));

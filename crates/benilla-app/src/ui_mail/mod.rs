@@ -49,7 +49,7 @@ const STATIONERY_ICON_GM: &str = "Interface\\Icons\\Mail_GMIcon";
 
 /// The `Stationery.dbc` catalog; without it every mail gets the default backdrop.
 #[derive(Resource)]
-pub(crate) struct Stationery(pub(crate) benilla_formats::StationeryCatalog);
+pub(crate) struct Stationery(pub(crate) formats::StationeryCatalog);
 
 /// A `SEND` result queued for [`feed_mail`]. `MAIL_FAILED` fires on every one, success included:
 /// the reference uses it as "the send resolved" (`0x4ad15f`), and the stock handler only
@@ -256,7 +256,7 @@ fn resolve_row(
 
     let stationery_texture = stationery
         .map(|s| s.0.texture(entry.stationery).to_string())
-        .unwrap_or_else(|| benilla_formats::StationeryCatalog::DEFAULT_TEXTURE.to_string());
+        .unwrap_or_else(|| formats::StationeryCatalog::DEFAULT_TEXTURE.to_string());
 
     // The raw body: the invoice parses it before any `$`-macro expansion.
     let raw_body = (entry.item_text_id != 0)

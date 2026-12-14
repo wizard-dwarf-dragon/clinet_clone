@@ -24,7 +24,7 @@
 
 use benilla_assets::column_grid::ColumnGrid;
 use benilla_assets::{WmoGroupNav, WmoModel, WmoPortalInfo, WmoPortalRef};
-pub use benilla_formats::triangle_z_at as floor_z_at;
+pub use formats::triangle_z_at as floor_z_at;
 
 use super::{
     point_in_poly_2d, portal_poly, EXTERIOR, MAX_FLOOR_DROP, NEAREST_TIE_EPS, PORTAL_NEAR_PARALLEL,
@@ -403,7 +403,7 @@ mod tests {
             ref_count,
             area_table_id: 0,
             fog_indices: [0; 4],
-            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            group_liquid: formats::NO_GROUP_LIQUID,
         }
     }
 

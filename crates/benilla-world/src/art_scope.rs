@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::time::Real;
 
 use benilla_assets::SpatialCache;
-use benilla_formats::TILE_SIZE;
+use formats::TILE_SIZE;
 
 /// Real-clock seconds between sweeps (housekeeping, not world time); also the stamp's resolution.
 const SWEEP_SECS: f32 = 1.0;

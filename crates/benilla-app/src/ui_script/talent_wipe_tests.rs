@@ -27,7 +27,7 @@ fn setup() -> UiScript {
 /// Accept's one `ConfirmTalentWipe()` becomes the outbound `MSG_TALENT_WIPE_CONFIRM`.
 #[test]
 fn the_confirm_shows_and_accept_queues_the_wipe() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_TALENT_WIPE", vec![ScriptValue::Int(15_000)]);
     assert!(
@@ -52,7 +52,7 @@ fn the_confirm_shows_and_accept_queues_the_wipe() {
 /// The cost, `arg1`, goes to the dialog's money frame, not its text (`UIParent.lua:536`).
 #[test]
 fn the_cost_lands_in_the_money_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     assert!(
         !s.eval::<bool>("return StaticPopup1MoneyFrame:IsVisible()")
@@ -92,7 +92,7 @@ fn the_cost_lands_in_the_money_frame() {
 /// There is no decline: `MSG_TALENT_WIPE_CONFIRM` asks one way and answers the other.
 #[test]
 fn declining_sends_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_TALENT_WIPE", vec![ScriptValue::Int(15_000)]);
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
@@ -110,7 +110,7 @@ fn declining_sends_nothing() {
 /// The popup's OnUpdate hides it once `CheckTalentMasterDist()` fails (`StaticPopup.lua:1297`).
 #[test]
 fn leaving_the_trainers_range_hides_the_confirm() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_TALENT_WIPE", vec![ScriptValue::Int(15_000)]);
     s.run("StaticPopup_OnUpdate(StaticPopup1, 0.1)").unwrap();

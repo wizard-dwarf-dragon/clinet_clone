@@ -1,8 +1,8 @@
 //! The emission shape kernel and its RNG: one birth's position and direction, as the reference's
 //! three spawn generators make them (`0x7b8890` plane, `0x7b8d70` sphere, `0x7b9500` spline).
 
-use benilla_formats::ParticleEmitterDef;
 use bevy::prelude::*;
+use formats::ParticleEmitterDef;
 
 /// xorshift32 for particle jitter: visual only, determinism not required.
 pub(super) fn next_u32(state: &mut u32) -> u32 {
@@ -34,7 +34,7 @@ pub(super) fn rand_s11(state: &mut u32) -> f32 {
 /// - any shape with `zSource ≠ 0`: direction radial from the pivot `(0, 0, zSource)`.
 pub(super) fn emit_local(
     def: &ParticleEmitterDef,
-    now: &benilla_formats::ParamsNow,
+    now: &formats::ParamsNow,
     rng: &mut u32,
 ) -> (Vec3, Vec3) {
     let origin = Vec3::from(def.position);
@@ -46,7 +46,7 @@ pub(super) fn emit_local(
     // about the tangent by S11·spin (`vertical_range`; the reference's −ψ is the same
     // distribution) and jittered along it by U01·scatter (`horizontal_range`); else zero. No
     // parsed chain falls through to the plane kernel.
-    if let (benilla_formats::ParticleShape::Spline, Some(spline)) = (def.shape, &def.spline) {
+    if let (formats::ParticleShape::Spline, Some(spline)) = (def.shape, &def.spline) {
         let (t0, t1) = (
             now.area_length.clamp(0.0, 1.0),
             now.area_width.clamp(0.0, 1.0),
@@ -70,7 +70,7 @@ pub(super) fn emit_local(
     }
     // A sphere's one lat/lon unit vector is both the shell point and the radial direction (the
     // reference reuses the sincos pair, `0x7b8fba`), so a zero-radius sphere still sprays.
-    let (local, shell) = if def.shape == benilla_formats::ParticleShape::Sphere {
+    let (local, shell) = if def.shape == formats::ParticleShape::Sphere {
         let r = now.area_length + rand01(rng) * (now.area_width - now.area_length).max(0.0);
         let lat = rand_s11(rng) * now.vertical_range;
         let lon = rand_s11(rng) * now.horizontal_range;
@@ -114,9 +114,9 @@ pub(super) fn emit_local(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use benilla_formats::ParticleShape;
+    use formats::ParticleShape;
 
-    pub(crate) fn now() -> benilla_formats::ParamsNow {
+    pub(crate) fn now() -> formats::ParamsNow {
         crate::testing::particle_params_now()
     }
 
@@ -218,7 +218,7 @@ pub(crate) mod tests {
     fn spline_kernel_births_on_the_chain() {
         let x = |v: f32| [v, 0.0, 0.0];
         let mut d = def(ParticleShape::Spline);
-        d.spline = benilla_formats::SplineData::new(vec![
+        d.spline = formats::SplineData::new(vec![
             x(0.0),
             x(1.0),
             x(2.0),

@@ -3,10 +3,10 @@
 //! [`RigPose`](benilla_world::rig_anim::RigPose) buffer on the booth root; riders, cards and
 //! effect hosts seat on demand-spawned anchors ([`BoothRig::anchor`]).
 
-use benilla_formats::BillboardKind;
 use bevy::animation::RepeatAnimation;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
+use formats::BillboardKind;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::model_fade::FadeMaterials;
@@ -18,7 +18,7 @@ pub(super) struct BoothPart {
     pub(super) material: Handle<WowModelMaterial>,
     /// The batch's animated material alpha, often an authored dimming constant (UI_Tauren's 0.55
     /// `LENSALPHA` vignette); `None` for an opaque batch.
-    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    pub(super) alpha_anim: Option<std::sync::Arc<formats::AlphaAnim>>,
     /// The blend and depth-prime twins a batch draws through when the instance alpha is below 1;
     /// `None` for a batch the reference's twin gate says cannot feather.
     pub(super) twins: BoothTwins,
@@ -421,7 +421,7 @@ pub(super) fn spawn_booth_model(
         &Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
-    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    catalog: Option<&formats::AnimDataCatalog>,
     motion: BoothMotion,
     // Per-hand weapon grip `[right, left]`: a hand whose attach point holds a weapon keeps its
     // `HandsClosed` pose (`0x5059a0`). Round portraits pass `[false, false]`: the reference's
@@ -708,7 +708,7 @@ fn fade_frac(fade: &super::Fade, now: f64) -> f32 {
 fn arm_turn(
     player: &mut AnimationPlayer,
     anims: &benilla_assets::ModelAnimations,
-    catalog: &benilla_formats::AnimDataCatalog,
+    catalog: &formats::AnimDataCatalog,
     rng: &mut benilla_assets::AnimRng,
     turn: &mut super::Turn,
     id: u16,
@@ -823,7 +823,7 @@ pub(super) fn drive_booth_turn(
 fn step_turn(
     player: &mut AnimationPlayer,
     anims: &benilla_assets::ModelAnimations,
-    catalog: &benilla_formats::AnimDataCatalog,
+    catalog: &formats::AnimDataCatalog,
     rng: &mut benilla_assets::AnimRng,
     turn: &mut super::Turn,
     now: f64,
@@ -938,11 +938,11 @@ mod tests {
     use benilla_world::doodad_anim::MatAnim;
 
     /// A constant authored alpha, the shape the glue scenes use (UI_Tauren's vignette is 0.55).
-    fn constant_alpha(v: f32) -> std::sync::Arc<benilla_formats::AlphaAnim> {
+    fn constant_alpha(v: f32) -> std::sync::Arc<formats::AlphaAnim> {
         std::sync::Arc::new(
-            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+            formats::AlphaAnim::new(vec![formats::AlphaSeq {
                 color: None,
-                weight: Some(benilla_formats::ScalarAnim {
+                weight: Some(formats::ScalarAnim {
                     period: 0.0,
                     step: true,
                     wrap: true, // period 0: a constant has no clock
@@ -1362,10 +1362,7 @@ mod tests {
     /// `blendTime`; the weights sum to 1 throughout.
     #[test]
     fn a_turn_blends_both_ways_over_the_incoming_clips_own_time() {
-        let (anims, catalog) = (
-            turning_model(),
-            benilla_formats::AnimDataCatalog::from_rows([]),
-        );
+        let (anims, catalog) = (turning_model(), formats::AnimDataCatalog::from_rows([]));
         let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             // Arrow down: the shuffle is armed but contributes nothing yet.
@@ -1434,10 +1431,7 @@ mod tests {
     /// one secondary slot.
     #[test]
     fn a_reversal_is_refused_inside_the_half_blend_and_displaces_it_after() {
-        let (anims, catalog) = (
-            turning_model(),
-            benilla_formats::AnimDataCatalog::from_rows([]),
-        );
+        let (anims, catalog) = (turning_model(), formats::AnimDataCatalog::from_rows([]));
 
         // Reverse at 0.1 s of a 0.25 s blend: 60% still to run, λ = 0.648, refused.
         let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
@@ -1488,10 +1482,7 @@ mod tests {
     /// half to run.
     #[test]
     fn a_second_nudge_inside_stands_own_blend_is_refused() {
-        let (anims, catalog) = (
-            turning_model(),
-            benilla_formats::AnimDataCatalog::from_rows([]),
-        );
+        let (anims, catalog) = (turning_model(), formats::AnimDataCatalog::from_rows([]));
         let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             spun: Some(SHUFFLE_LEFT),
@@ -1532,13 +1523,13 @@ mod tests {
         anims.clips.retain(|c| c.anim_id == STAND);
         // The model's own baked resolution: both shuffles fall back to Stand.
         anims.playable_animation_lookup = vec![
-            benilla_formats::PlayableAnim {
+            formats::PlayableAnim {
                 resolved_id: STAND,
                 dir_flags: 0,
             };
             usize::from(SHUFFLE_RIGHT) + 1
         ];
-        let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
+        let catalog = formats::AnimDataCatalog::from_rows([]);
         let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn::default();
         for t in [1.0, 1.1, 1.2, 2.0] {

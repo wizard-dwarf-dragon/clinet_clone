@@ -3,7 +3,7 @@
 //! the along-ray and perpendicular gap to the previous hit, the incidence angle, the material,
 //! bound texture and shading inputs. `WOW_PICK_COUNT=<n>` and `WOW_PICK_EVERY=<secs>` (0 = one
 //! per frame) repeat the cast; the cast honours `Visibility`, so a hit that vanishes between casts
-//! was culled. Pixels are in `benilla-visual`'s space and divided by the window scale factor, since
+//! was culled. Pixels are in `image-compare`'s space and divided by the window scale factor, since
 //! `viewport_to_world` works in logical units.
 
 use bevy::mesh::MeshTag;

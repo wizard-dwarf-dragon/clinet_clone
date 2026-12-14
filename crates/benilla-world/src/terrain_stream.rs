@@ -10,10 +10,10 @@ use bevy::tasks::{block_on, Task};
 
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::{AdtTile, M2Model, WdtIndex, WmoModel};
-use benilla_formats::{Doodad, WmoInstance};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
+use formats::{Doodad, WmoInstance};
 
 use crate::clutter::{scatter_tile_clutter, ClutterConfig, GroundClutter};
 use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder};
@@ -664,7 +664,7 @@ fn stream_terrain(
         info!(
             "terrain: residency window ±{} chunks ({:.0} yd), release past ±{} — farclip {:.0}",
             window.outer,
-            window.outer as f32 * benilla_formats::CHUNK_SIZE,
+            window.outer as f32 * formats::CHUNK_SIZE,
             window.outer + window::KEEP_BAND_CHUNKS,
             view.farclip
         );
@@ -798,7 +798,7 @@ fn stream_terrain(
                 layer_array: adt.layer_array.clone(),
                 alpha_array: adt.alpha_array.clone(),
                 normal_array: adt.normal_array.clone(),
-                params: Vec4::new(benilla_formats::TERRAIN_LAYER_TILES, 0.0, 0.0, 0.0),
+                params: Vec4::new(formats::TERRAIN_LAYER_TILES, 0.0, 0.0, 0.0),
                 scene_light: shared_light.0.clone(),
                 // MONKEY (outdoor torch shadows: terrain): cloned per tile like the light buffer -
                 // a handle + a `Buffer` (an Arc), so the per-tile cost is two refcount bumps and
@@ -1369,7 +1369,7 @@ fn handoff_straddlers(
 fn resume_awaited(placements: &mut Placements, fresh: &[(i32, i32)]) {
     let arrived = |at: Vec3| {
         let wow = bevy_to_wow(at);
-        let (tx, ty) = benilla_formats::world_to_tile(wow[0], wow[1]);
+        let (tx, ty) = formats::world_to_tile(wow[0], wow[1]);
         fresh.contains(&(tx as i32, ty as i32))
     };
     let mut resumed = 0usize;
@@ -1608,7 +1608,7 @@ mod straddler_tests {
 
     /// Where a placement stands and the tile under it, in the streamer's own keying.
     fn standing_at(wow_x: f32, wow_y: f32) -> (Vec3, (i32, i32)) {
-        let (tx, ty) = benilla_formats::world_to_tile(wow_x, wow_y);
+        let (tx, ty) = formats::world_to_tile(wow_x, wow_y);
         (wow_to_bevy([wow_x, wow_y, 0.0]), (tx as i32, ty as i32))
     }
 

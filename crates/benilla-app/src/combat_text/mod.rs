@@ -515,11 +515,11 @@ mod tests {
         const AUTO_SHOT: u32 = 75;
 
         let catalog = || {
-            benilla_formats::SpellCatalog::from_displays(
+            formats::SpellCatalog::from_displays(
                 [
                     (
                         FIREBALL,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Fireball".into(),
                             speed: 24.0,
                             ..Default::default()
@@ -527,7 +527,7 @@ mod tests {
                     ),
                     (
                         AUTO_SHOT,
-                        benilla_formats::SpellDisplay {
+                        formats::SpellDisplay {
                             name: "Auto Shot".into(),
                             speed: 40.0,
                             attributes_ex3: 0x8000,

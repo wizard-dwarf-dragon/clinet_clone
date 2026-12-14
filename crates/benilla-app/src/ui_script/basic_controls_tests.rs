@@ -17,7 +17,7 @@ fn basic_controls() -> UiScript {
 
 #[test]
 fn message_shows_the_script_errors_dialog_carrying_its_text() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = basic_controls();
     assert!(
         !s.eval::<bool>("return ScriptErrors:IsVisible()").unwrap(),
@@ -49,7 +49,7 @@ fn message_shows_the_script_errors_dialog_carrying_its_text() {
 
 #[test]
 fn error_message_returns_its_argument_and_can_be_replaced() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = basic_controls();
     assert_eq!(
         s.eval::<String>(r#"return _ERRORMESSAGE("boom")"#).unwrap(),
@@ -71,7 +71,7 @@ fn error_message_returns_its_argument_and_can_be_replaced() {
 /// `BasicControls.xml:16` installs `_ERRORMESSAGE` as the error handler.
 #[test]
 fn error_message_is_the_installed_handler_and_the_host_channel_stays_sighted() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = basic_controls();
     assert!(
         s.eval::<bool>("return geterrorhandler() == _ERRORMESSAGE")
@@ -107,7 +107,7 @@ fn error_message_is_the_installed_handler_and_the_host_channel_stays_sighted() {
 
 #[test]
 fn text_is_the_identity_function_the_corpus_expects() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = basic_controls();
     assert_eq!(
         s.eval::<String>(r#"return TEXT("Level")"#).unwrap(),
@@ -118,7 +118,7 @@ fn text_is_the_identity_function_the_corpus_expects() {
 
 #[test]
 fn a_dialog_box_from_the_template_names_and_closes_the_callers_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = basic_controls();
     s.run(
         r#"MyDialog = CreateFrame("Frame", "MyDialog", UIParent, "DialogBoxFrame")

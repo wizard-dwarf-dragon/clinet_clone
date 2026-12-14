@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use avian3d::prelude::{Collider, CollisionLayers, RigidBody};
 use benilla_assets::coords::wow_to_bevy;
-use benilla_formats::CollisionMesh;
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
 use bevy::tasks::futures_lite::future;
 use bevy::tasks::{block_on, AsyncComputeTaskPool, Task};
+use formats::CollisionMesh;
 
 /// Wall clock per frame for attaching finished colliders (one costs ~0.004 ms plus ~1.8e-5 ms per
 /// triangle); the rest wait, and the streamer loads far enough ahead that none is reachable yet.
@@ -186,7 +186,7 @@ pub fn placement_collider_data(
 /// A terrain tile's collider: one trimesh welded from its decoded MCNK chunks in draw space, the
 /// loader's hole-masked indices rebased onto the running vertex count.
 pub(super) fn terrain_collider_data(
-    chunks: &[benilla_formats::ChunkMesh],
+    chunks: &[formats::ChunkMesh],
 ) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
     let mut verts: Vec<Vec3> = Vec::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
@@ -225,7 +225,7 @@ const FENCE_REACH: f32 = 32000.0;
 /// The segment and ray path never reads the flag: camera pull-in, mouse-pick and LOS are
 /// wall-blind, and terrain height is not gated.
 pub(super) fn impassable_wall_data(
-    chunks: &[benilla_formats::ChunkMesh],
+    chunks: &[formats::ChunkMesh],
 ) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
     let mut verts: Vec<Vec3> = Vec::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
@@ -274,7 +274,7 @@ mod tests {
     use bevy::app::TaskPoolPlugin;
     use bevy::ecs::system::RunSystemOnce;
 
-    use benilla_formats::{ChunkMesh, CHUNK_SIZE};
+    use formats::{ChunkMesh, CHUNK_SIZE};
 
     /// One flat MCNK at `(ix, iy)` with only what the wall builder reads. The tile's NW corner is
     /// the WoW origin: rows step −x and columns −y, as `adt_to_tile_mesh` lays them out.
@@ -409,13 +409,11 @@ mod tests {
     /// `is_some()` over thousands of camera-to-unit spans across the mountain.
     #[test]
     fn the_sight_line_ray_matches_ray_body_on_dun_morogh() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let tiles: Vec<benilla_formats::TileMesh> = [(33, 40), (33, 41), (34, 40), (34, 41)]
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let tiles: Vec<formats::TileMesh> = [(33, 40), (33, 41), (34, 40), (34, 41)]
             .into_iter()
-            .filter_map(|(tx, ty)| {
-                benilla_formats::load_tile_mesh(&mut chain, "Azeroth", tx, ty).ok()
-            })
+            .filter_map(|(tx, ty)| formats::load_tile_mesh(&mut chain, "Azeroth", tx, ty).ok())
             .collect();
         assert!(!tiles.is_empty(), "Dun Morogh tiles");
         let mut app = App::new();
@@ -473,23 +471,22 @@ mod tests {
     fn a_body_walking_east_from_the_pin_is_stopped_at_the_wall() {
         /// The pin, and the MCNK boundary the flagged chunk starts at (WoW y; east is −y).
         const PIN: [f32; 3] = [-6601.98, -531.87, 335.60];
-        const WALL_Y: f32 = 32.0 * benilla_formats::TILE_SIZE - 528.0 * CHUNK_SIZE;
+        const WALL_Y: f32 = 32.0 * formats::TILE_SIZE - 528.0 * CHUNK_SIZE;
         const R: f32 = 0.5;
         const SKIN: f32 = 0.01;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         // Both sides of the seam: the pin's tile and the one that authors the wall.
-        let tiles: Vec<benilla_formats::TileMesh> = [(32, 44), (33, 44)]
+        let tiles: Vec<formats::TileMesh> = [(32, 44), (33, 44)]
             .into_iter()
             .map(|(tx, ty)| {
-                benilla_formats::load_tile_mesh(&mut chain, "Azeroth", tx, ty)
-                    .expect("Azeroth tile")
+                formats::load_tile_mesh(&mut chain, "Azeroth", tx, ty).expect("Azeroth tile")
             })
             .collect();
         let ground = tiles
             .iter()
-            .find_map(|t| benilla_formats::terrain_height_at(&t.chunks, PIN))
+            .find_map(|t| formats::terrain_height_at(&t.chunks, PIN))
             .expect("terrain under the pin");
 
         // How far a body walks east from height `z`, with or without the walls.

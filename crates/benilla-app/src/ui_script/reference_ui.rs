@@ -16,9 +16,9 @@
 
 use std::sync::OnceLock;
 
-use benilla_formats::Chain;
 use benilla_ui::toc::Toc;
 use bevy::prelude::*;
+use formats::Chain;
 
 use super::addons::{Addon, Source};
 
@@ -292,7 +292,7 @@ fn chain() -> Option<&'static Chain> {
     static CHAIN: OnceLock<Option<Chain>> = OnceLock::new();
     CHAIN
         .get_or_init(|| {
-            let Some(data) = benilla_formats::wow_data() else {
+            let Some(data) = formats::wow_data() else {
                 warn!(
                     "ui_script: no client data — every interface file this client SOURCES off the \
                      player's install (benilla.toc's `Interface\\…` entries) is absent, so the \
@@ -300,7 +300,7 @@ fn chain() -> Option<&'static Chain> {
                 );
                 return None;
             };
-            match benilla_formats::open_chain(&data) {
+            match formats::open_chain(&data) {
                 Ok(chain) => Some(chain),
                 Err(e) => {
                     error!("ui_script: opening the patch chain to source the reference UI: {e:#}");
@@ -415,7 +415,7 @@ mod tests {
     /// says what arrived.
     #[test]
     fn every_row_the_tail_adds_is_readable_from_the_chain() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let tail = super::tail();
         eprintln!(
             "the realm's toc carries {} row(s) benilla.toc does not name: {}",
@@ -442,7 +442,7 @@ mod tests {
     /// row it names must really differ between the two archives, so the check cannot be noise.
     #[test]
     fn a_stale_archive_shadowing_the_toc_is_reported_with_the_rows_it_also_shadows() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let Some(chain) = super::chain() else { return };
         let copies = chain.read_all(super::CHAIN_TOC);
         let (rows, from) = super::richest_toc(&copies).expect("a copy of the realm's toc");
@@ -496,7 +496,7 @@ mod tests {
     /// and this is where it gets noticed.
     #[test]
     fn no_aio_block_we_shim_is_one_the_realm_now_handles() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let shim = super::super::content::read("AIOHandlers.lua").expect("our AIO shim");
         let names: Vec<String> = shim
             .lines()
@@ -544,7 +544,7 @@ mod tests {
     /// nobody has any more — and the next reader would take it for a live decision.
     #[test]
     fn every_declined_row_is_one_the_realm_still_carries() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let bytes = super::read(super::CHAIN_TOC).expect("the realm's own FrameXML.toc");
         let carried = benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&bytes)).files;
         let stale: Vec<&str> = super::DECLINED
@@ -565,7 +565,7 @@ mod tests {
     /// `FriendsFrame.lua:13`) is uncovered, not failed; the covered count is asserted.
     #[test]
     fn our_saved_ui_globals_default_to_the_references_own_values() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // Only `NAME = "literal"` or `NAME = number` at a line's head: a guarded or copied
         // assignment is not a factory default.
@@ -744,7 +744,7 @@ mod tests {
     /// collision's winner is invisible until an addon calls the wrong body; both are asserted.
     #[test]
     fn a_chain_entry_loads_and_the_later_line_owns_the_collision() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut s = UiScript::new().expect("VM");
         s.set_screen_size(1024.0, 768.0);
 
@@ -835,7 +835,7 @@ mod tests {
     #[test]
     #[ignore = "instrument: run by hand when choosing the next window to migrate"]
     fn chain_readiness_report() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // The stock toc's order, off the chain; a file's position there is where its manifest line
         // goes, so the report prints it.
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     #[ignore = "instrument: run by hand when choosing what to build next"]
     fn chain_gap_report() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // The reference's `_G`, each name with its origin (`engine`, `framexml`, `lua`).
         let tsv = concat!(
@@ -1307,7 +1307,7 @@ mod tests {
     #[test]
     #[ignore = "instrument: run by hand before attempting a window swap"]
     fn shadowed_reference_functions() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // Every `name="X"` a document declares, minus the `$parent`-relative ones.
         let declares = |text: &str| -> Vec<String> {
@@ -1565,7 +1565,7 @@ mod tests {
     /// reached through `getglobal` and to widget methods; it checks existence, not the body.
     #[test]
     fn every_global_a_migrated_window_calls_is_answered() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // The reference's `_G`, which filters out locals, fields and widget methods.
         let tsv = concat!(
@@ -1821,7 +1821,7 @@ mod tests {
     /// Without it every global the file should define reads nil, and nothing errors.
     #[test]
     fn every_chain_xml_brings_its_own_lua() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let toc = &super::super::addons::Addon::builtin().toc.files;
         let listed: std::collections::HashSet<&str> = toc
             .iter()
@@ -1963,7 +1963,7 @@ mod tests {
     /// disk. Ours overriding a stock one from a later line is not checked here.
     #[test]
     fn nothing_we_ship_is_shadowed_by_a_later_chain_entry() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let toc = &super::super::addons::Addon::builtin().toc.files;
         let mut ours: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut shadowed: Vec<String> = Vec::new();
@@ -1993,7 +1993,7 @@ mod tests {
     /// of the template's regions, children or `<Scripts>`, so its `<OnLoad>` state stays nil.
     #[test]
     fn every_template_the_manifest_inherits_is_declared_by_the_manifest() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let toc = &super::super::addons::Addon::builtin().toc.files;
 
         let mut declared: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2257,7 +2257,7 @@ mod tests {
     /// means a window migration brought it.
     #[test]
     fn every_event_a_chain_file_registers_has_a_producer() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
 
         // Names built at runtime, which a literal scan cannot see; each entry is a promise that
         // something fires it.
@@ -2583,7 +2583,7 @@ mod tests {
     /// receive. Test files are skipped; they fire synthetic names (`E3`) on purpose.
     #[test]
     fn every_event_we_fire_is_an_event_the_reference_has() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let exe = data.parent().expect("install root").join("WoW.exe");
         let Ok(bytes) = std::fs::read(&exe) else {
             eprintln!("skipping: no WoW.exe at {exe:?}");

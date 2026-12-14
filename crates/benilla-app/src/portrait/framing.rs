@@ -28,7 +28,7 @@ pub(super) fn diag_to_vert(fov: f32, aspect: f32) -> f32 {
 
 /// The authored aspect of every 1.12 glue composition, 4/3: the Lua screen is `768a × 768`
 /// (`GetScreenWidth 0x48b480`, `GetScreenHeight 0x48b4d0`), so the design space is 1024×768.
-pub(super) use benilla_formats::{ArtExtent, GLUE_AUTHORED_ASPECT};
+pub(super) use formats::{ArtExtent, GLUE_AUTHORED_ASPECT};
 
 /// The glue scene's vertical opening angle.
 ///
@@ -778,7 +778,7 @@ mod tests {
     /// inside its own authored box.
     #[test]
     fn the_glue_frame_is_the_narrowest_box_no_scene_pays_for() {
-        use benilla_formats::{authored_half_height, SHIPPED_GLUE_SCENES};
+        use formats::{authored_half_height, SHIPPED_GLUE_SCENES};
         let mut widest = 0.0_f32;
         for scene in SHIPPED_GLUE_SCENES {
             let t0 = authored_half_height(scene.fov);

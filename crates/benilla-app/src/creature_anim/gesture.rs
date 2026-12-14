@@ -10,7 +10,7 @@ use crate::net::GuidIndex;
 use super::{EmoteAnim, PlaySeq};
 
 /// A gesture code, the integer `0x60bb30` takes: one of five `EmoteFlags` bits, resolved by
-/// scanning `Emotes.dbc` for it ([`benilla_formats::EmoteSoundCatalog::gesture`]).
+/// scanning `Emotes.dbc` for it ([`formats::EmoteSoundCatalog::gesture`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Gesture {
     /// `EmoteFlags 0x08`: a plain say, and every NPC interaction.
@@ -242,9 +242,9 @@ mod tests {
         use crate::net::{GuidIndex, ObjectStore};
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
 
         let mut app = App::new();
         app.init_resource::<GestureQueue>()

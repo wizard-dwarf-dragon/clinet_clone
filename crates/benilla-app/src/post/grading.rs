@@ -34,7 +34,7 @@ pub(super) struct GradingPlugin;
 
 #[derive(Resource)]
 struct GradeCatalog {
-    rows: benilla_formats::MonkeyZoneGrades,
+    rows: formats::MonkeyZoneGrades,
     luts: HashMap<String, Handle<Image>>,
     identity: Handle<Image>,
 }
@@ -161,7 +161,7 @@ fn load_catalog(
         return;
     };
     let mut chain = assets.chain.lock_recover();
-    let loose_root = benilla_formats::wow_data();
+    let loose_root = formats::wow_data();
     let loaded_rows = loose_root
         .as_ref()
         .map(|root| root.join("DBFilesClient").join("MonkeyZoneGrade.dbc"))
@@ -169,9 +169,9 @@ fn load_catalog(
         .map(|path| {
             std::fs::read(path)
                 .map_err(anyhow::Error::from)
-                .and_then(|bytes| benilla_formats::parse_monkey_zone_grades(&bytes))
+                .and_then(|bytes| formats::parse_monkey_zone_grades(&bytes))
         })
-        .unwrap_or_else(|| benilla_formats::load_monkey_zone_grades(&mut chain));
+        .unwrap_or_else(|| formats::load_monkey_zone_grades(&mut chain));
     let rows = match loaded_rows {
         Ok(rows) => rows,
         Err(error) => {
@@ -202,7 +202,7 @@ fn load_catalog(
                 Some(bytes) => Ok(bytes),
                 None => chain.read_file(&path.replace('/', "\\")),
             })
-            .and_then(|bytes| benilla_formats::blp_bytes_to_mip_chain(&bytes));
+            .and_then(|bytes| formats::blp_bytes_to_mip_chain(&bytes));
         match result.and_then(|blp| strip_to_cube(&blp)) {
             Ok(cube) => {
                 luts.insert(path, images.add(volume_image(cube)));
@@ -222,7 +222,7 @@ fn load_catalog(
     });
 }
 
-fn strip_to_cube(blp: &benilla_formats::BlpMipChain) -> anyhow::Result<Vec<u8>> {
+fn strip_to_cube(blp: &formats::BlpMipChain) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         blp.width == 1024 && blp.height == 32,
         "expected 1024x32, got {}x{}",

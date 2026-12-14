@@ -73,7 +73,7 @@ fn visible(s: &UiScript, frame: &str) -> bool {
 
 #[test]
 fn the_queue_icon_follows_the_slots_across_update_battlefield_status() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     assert!(!visible(&s, "MiniMapBattlefieldFrame"), "no queue at load");
 
@@ -137,7 +137,7 @@ fn the_queue_icon_follows_the_slots_across_update_battlefield_status() {
 
 #[test]
 fn the_list_window_opens_on_battlefields_show_and_joins_the_selection() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     s.set_battlefield_list(BattlefieldListView {
         instances: vec![4, 9],
@@ -234,7 +234,7 @@ fn the_list_window_opens_on_battlefields_show_and_joins_the_selection() {
 
 #[test]
 fn the_list_rows_carry_the_queue_status() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     s.set_battlefield_list(BattlefieldListView {
         instances: vec![4],

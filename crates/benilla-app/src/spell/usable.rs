@@ -13,7 +13,7 @@
 
 use benilla_protocol::messages::ItemUseSpell;
 
-use benilla_formats::{
+use formats::{
     SpellDisplay, ATTR_CASTABLE_WHILE_DEAD, ATTR_NOT_IN_COMBAT, ATTR_ONLY_STEALTHED,
     SPELL_EFFECT_TRADE_SKILL,
 };

@@ -10,7 +10,7 @@
 //!
 //! **Real formats, not self-consistent ones.** A profile string is pasted between players, so a
 //! blob this client writes has to be readable by the real one and the other way round. So: zlib
-//! through `flate2` (the inflate `benilla-mpq` already uses for MPQ sectors), RFC 4648 base64 with
+//! through `flate2` (the inflate `mpq` already uses for MPQ sectors), RFC 4648 base64 with
 //! padding, RFC 8949 CBOR, and RFC 8259 JSON. Nothing here is a format invented for this file —
 //! the trap a hand-rolled codec falls into is round-tripping with *itself* while being wrong,
 //! which `credential.rs` carries its own note about.

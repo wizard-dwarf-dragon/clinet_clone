@@ -82,6 +82,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adt"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -479,21 +486,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "benilla"
-version = "0.2.0"
-dependencies = [
- "benilla-app",
- "benilla-buildstamp",
-]
-
-[[package]]
-name = "benilla-adt"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
-]
-
-[[package]]
 name = "benilla-app"
 version = "0.2.0"
 dependencies = [
@@ -503,10 +495,7 @@ dependencies = [
  "assert_no_alloc",
  "avian3d",
  "benilla-assets",
- "benilla-formats",
  "benilla-protocol",
- "benilla-render",
- "benilla-srp",
  "benilla-ui",
  "benilla-water",
  "benilla-world",
@@ -518,6 +507,7 @@ dependencies = [
  "cpal 0.17.3",
  "crossbeam-channel",
  "fontdb",
+ "formats",
  "half",
  "image",
  "include_dir",
@@ -533,12 +523,14 @@ dependencies = [
  "rand 0.8.6",
  "raw-window-handle",
  "regex",
+ "render-records",
  "rfd",
  "rtrb",
  "serde",
  "serde_json",
  "sha1",
  "smithay-clipboard",
+ "srp",
  "symphonia",
  "toml",
  "wgpu",
@@ -551,79 +543,14 @@ name = "benilla-assets"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "benilla-formats",
- "benilla-render",
  "bevy",
+ "formats",
  "half",
  "image",
  "naga",
  "naga_oil",
+ "render-records",
  "serde",
-]
-
-[[package]]
-name = "benilla-blp"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
- "texpresso",
-]
-
-[[package]]
-name = "benilla-buildstamp"
-version = "0.2.0"
-
-[[package]]
-name = "benilla-bytes"
-version = "0.2.0"
-
-[[package]]
-name = "benilla-dbc"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
-]
-
-[[package]]
-name = "benilla-depthgen"
-version = "0.2.0"
-dependencies = [
- "image",
- "rayon",
-]
-
-[[package]]
-name = "benilla-formats"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "benilla-adt",
- "benilla-blp",
- "benilla-bytes",
- "benilla-dbc",
- "benilla-m2",
- "benilla-mpq",
- "benilla-wdt",
- "benilla-wmo",
- "clap",
- "glam 0.31.1",
- "image",
- "rayon",
-]
-
-[[package]]
-name = "benilla-m2"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
-]
-
-[[package]]
-name = "benilla-mpq"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
- "flate2",
 ]
 
 [[package]]
@@ -631,27 +558,14 @@ name = "benilla-protocol"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "benilla-srp",
  "clap",
  "flate2",
  "num-bigint",
  "rand 0.8.6",
  "serde",
  "sha1",
+ "srp",
  "strum",
-]
-
-[[package]]
-name = "benilla-render"
-version = "0.2.0"
-
-[[package]]
-name = "benilla-srp"
-version = "0.2.0"
-dependencies = [
- "num-bigint",
- "rand 0.8.6",
- "sha1",
 ]
 
 [[package]]
@@ -664,38 +578,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "benilla-visual"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "image",
-]
-
-[[package]]
 name = "benilla-water"
 version = "0.2.0"
 dependencies = [
+ "adt",
  "anyhow",
- "benilla-adt",
  "benilla-assets",
- "benilla-formats",
  "benilla-world",
  "bevy",
  "bytemuck",
+ "formats",
  "naga",
  "naga_oil",
  "rustfft",
-]
-
-[[package]]
-name = "benilla-wdt"
-version = "0.2.0"
-
-[[package]]
-name = "benilla-wmo"
-version = "0.2.0"
-dependencies = [
- "benilla-bytes",
 ]
 
 [[package]]
@@ -704,24 +599,15 @@ version = "0.2.0"
 dependencies = [
  "avian3d",
  "benilla-assets",
- "benilla-formats",
- "benilla-render",
- "benilla-wmo",
  "bevy",
  "bytemuck",
+ "formats",
  "image",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
-]
-
-[[package]]
-name = "benilla-worldview"
-version = "0.2.0"
-dependencies = [
- "benilla-buildstamp",
- "benilla-water",
- "benilla-world",
+ "render-records",
+ "wmo",
 ]
 
 [[package]]
@@ -2222,6 +2108,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blp"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+ "texpresso",
+]
+
+[[package]]
 name = "bstr"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2232,10 +2126,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "buildstamp"
+version = "0.2.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+
+[[package]]
+name = "byte-reader"
+version = "0.2.0"
 
 [[package]]
 name = "bytemuck"
@@ -2912,6 +2814,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
+name = "dbc"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+]
+
+[[package]]
+name = "depthgen"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "rayon",
+]
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3335,6 +3252,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "formats"
+version = "0.2.0"
+dependencies = [
+ "adt",
+ "anyhow",
+ "blp",
+ "byte-reader",
+ "clap",
+ "dbc",
+ "glam 0.31.1",
+ "image",
+ "m2",
+ "mpq",
+ "rayon",
+ "wdt",
+ "wmo",
 ]
 
 [[package]]
@@ -3939,6 +3875,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-compare"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "image",
+]
+
+[[package]]
 name = "include_dir"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4191,6 +4135,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "launcher"
+version = "0.2.0"
+dependencies = [
+ "benilla-app",
+ "buildstamp",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4322,6 +4274,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+]
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4445,6 +4404,14 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mpq"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+ "flate2",
 ]
 
 [[package]]
@@ -5734,6 +5701,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
+name = "render-records"
+version = "0.2.0"
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6206,6 +6177,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eda41003dc44290527a59b13432d4a0379379fa074b70174882adfbdfd917844"
 dependencies = [
  "bitflags 2.11.1",
+]
+
+[[package]]
+name = "srp"
+version = "0.2.0"
+dependencies = [
+ "num-bigint",
+ "rand 0.8.6",
+ "sha1",
 ]
 
 [[package]]
@@ -7280,6 +7260,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wdt"
+version = "0.2.0"
+
+[[package]]
 name = "web-sys"
 version = "0.3.99"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8062,6 +8046,22 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser",
+]
+
+[[package]]
+name = "wmo"
+version = "0.2.0"
+dependencies = [
+ "byte-reader",
+]
+
+[[package]]
+name = "world-viewer"
+version = "0.2.0"
+dependencies = [
+ "benilla-water",
+ "benilla-world",
+ "buildstamp",
 ]
 
 [[package]]

@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use benilla_formats::{ItemDisplay, ItemDisplayCatalog};
 use benilla_protocol::messages::{ActionButton, ItemSpellEntry, ACTION_KIND_ITEM};
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
+use formats::{ItemDisplay, ItemDisplayCatalog};
 
 use super::feed::{feed_actions, MISSING_ITEM_ICON};
 use super::{CastErrors, MountErrors, PetTameFailures, PlayerActions, UiErrorKeys, UiErrorTexts};
@@ -372,7 +372,7 @@ fn a_macro_slot_shows_the_macros_own_icon_and_follows_an_edit() {
 /// an `SMSG_AREA_TRIGGER_MESSAGE` yellow.
 #[test]
 fn pre_resolved_lines_land_on_the_errors_frame_in_the_arms_colour() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let (mut app, _rx) = app_with_food_on_the_bar();
     {
         let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
@@ -487,7 +487,7 @@ fn a_notice_under_the_loading_cover_fires_at_the_reveal() {
 #[test]
 fn a_pets_refused_cast_writes_no_combat_log_line() {
     use crate::ui_action::{CastFail, Caster, Spells};
-    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use formats::{SpellCatalog, SpellDisplay};
 
     const GROWL: u32 = 2649;
 

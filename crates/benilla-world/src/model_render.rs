@@ -2,13 +2,13 @@
 //! texture, alpha and cull plus the `WowModelExt` shading, deduped so a shared look is one draw.
 
 use benilla_assets::surface_bits;
-use benilla_formats::ModelBlend;
-use benilla_render::{Blend, FogColor, MaterialData};
 use bevy::asset::AssetId;
 use bevy::mesh::MeshTag;
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
+use formats::ModelBlend;
+use render_records::{Blend, FogColor, MaterialData};
 
 use benilla_assets::materials::{
     ModelDraw, TorchBinds, WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF,
@@ -23,7 +23,7 @@ pub use batch::{BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, S
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one
 /// mesh centre, and the reference keeps their authored order inside the instance's sort key
-/// (`0x707db1`). Under [`benilla_formats::owner_last_rung`]'s 1-yd floor, over f32 noise at 500 yd.
+/// (`0x707db1`). Under [`formats::owner_last_rung`]'s 1-yd floor, over f32 noise at 500 yd.
 pub(crate) const BATCH_ORDER_SORT_EPS: f32 = 1e-3;
 
 /// The eps product's ceiling, since `depth_bias as i32` is a pipeline-key axis: under 1.0, and
@@ -95,8 +95,8 @@ fn record_words(m: &MaterialData) -> [u32; 12] {
 /// in the record (`uv_offset`, `color_tint`).
 #[derive(Clone, Copy, Default)]
 pub struct BatchLoops<'a> {
-    pub uv: Option<&'a std::sync::Arc<benilla_formats::UvAnim>>,
-    pub rgb: Option<&'a std::sync::Arc<benilla_formats::RgbAnim>>,
+    pub uv: Option<&'a std::sync::Arc<formats::UvAnim>>,
+    pub rgb: Option<&'a std::sync::Arc<formats::RgbAnim>>,
 }
 
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
@@ -858,7 +858,7 @@ pub struct ModelTwinSync;
 
 #[cfg(test)]
 mod tests {
-    use benilla_render::FogColor;
+    use render_records::FogColor;
 
     #[test]
     fn the_fog_colour_round_trips_through_the_surface_word() {
@@ -870,7 +870,7 @@ mod tests {
             FogColor::Off,
         ] {
             let surface = super::WowModelExt::surface_of(
-                &benilla_render::MaterialData {
+                &render_records::MaterialData {
                     fog,
                     ..Default::default()
                 },
@@ -879,17 +879,14 @@ mod tests {
             assert_eq!(surface.y, fog as u32);
         }
         // The shader's numbers are the formats' fog policies (the M2 state setter's table).
-        assert_eq!(FogColor::Off as u32, benilla_formats::FogPolicy::Off as u32);
-        assert_eq!(
-            FogColor::Grey as u32,
-            benilla_formats::FogPolicy::Grey as u32
-        );
+        assert_eq!(FogColor::Off as u32, formats::FogPolicy::Off as u32);
+        assert_eq!(FogColor::Grey as u32, formats::FogPolicy::Grey as u32);
     }
 
     /// Every record field reaches the material key: two records that differ anywhere never share.
     #[test]
     fn every_record_field_splits_the_material_key() {
-        use benilla_render::*;
+        use render_records::*;
         let base = MaterialData::default();
         let k = super::record_words(&base);
         let variants = [
@@ -998,7 +995,7 @@ mod tests {
         let deepest =
             (super::BATCH_ORDER_SORT_EPS * f32::from(u16::MAX)).min(super::BATCH_ORDER_SORT_CAP);
         assert!(
-            deepest < benilla_formats::owner_last_rung(0.0),
+            deepest < formats::owner_last_rung(0.0),
             "a model's last batch must still sort before its own effects' rung"
         );
         let far_noise = 500.0_f32 * f32::EPSILON;

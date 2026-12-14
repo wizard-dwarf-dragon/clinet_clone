@@ -20,7 +20,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::SpellDisplay;
+use formats::SpellDisplay;
 
 use crate::chr_classes::ChrClassTable;
 use crate::net::{ObjectStore, SelfPlayer};
@@ -462,9 +462,9 @@ mod tests {
     /// Real `Spell.dbc` family masks; Cleanse 4987 sets bits 12 and 33, across both dwords.
     #[test]
     fn real_spells_sum_their_own_family_bits() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_spell_catalog(&mut chain).expect("load Spell.dbc");
 
         // A paladin: Cleanse 4987 is family 10, bits 12 and 33.
         let mut mods = SpellModifiers::default();

@@ -1,5 +1,5 @@
 //! Spell chain beams: Chain Lightning's arcs, the Drain Life and Mind Flay beams, Chain Heal. A kit
-//! whose `CharProc` decodes to a chain ([`benilla_formats::ChainProc`]) draws a polyline of hops,
+//! whose `CharProc` decodes to a chain ([`formats::ChainProc`]) draws a polyline of hops,
 //! `caster → t1 → t2 → …`, one ribbon per hop, subdivided, jittered every frame and scrolled: the
 //! reference's `LightningObject` (`0x6ec460`) and `CLightning` (`0x7af9b0`/`0x7afcb0`).
 //!
@@ -19,8 +19,8 @@
 //! copies of one polyline; the reference builds them from identical arguments and they diverge only
 //! through their interleaved draws on one shared PRNG.
 
-use benilla_formats::{ChainEffect, MISSILE_ATTACH_TABLE};
 use bevy::prelude::*;
+use formats::{ChainEffect, MISSILE_ATTACH_TABLE};
 
 use crate::creature_anim::{ChainProcPlay, FxClass, SpellKitFx, SpellVisuals};
 use crate::net::GuidIndex;
@@ -481,18 +481,18 @@ pub(crate) fn simulate_chain_beams(
 mod tests {
     use std::collections::HashMap;
 
-    use benilla_formats::{
+    use formats::{
         char_proc_type, ChainProc, SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualStages,
     };
 
     use super::*;
     use crate::net::ObjectStore;
 
-    /// Chain Lightning (`benilla-extract <Data> spellvis 421`): visual 36, chain effect id 1.
+    /// Chain Lightning (`extract <Data> spellvis 421`): visual 36, chain effect id 1.
     const CHAIN_SPELL: u32 = 421;
     const CHAIN_VISUAL: u32 = 36;
 
-    /// Chain Lightning's `SpellChainEffects` row as shipped (`benilla-extract <Data> chaincensus`).
+    /// Chain Lightning's `SpellChainEffects` row as shipped (`extract <Data> chaincensus`).
     fn lightning() -> ChainEffect {
         ChainEffect {
             avg_seg_len: 2.78,

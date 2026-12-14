@@ -4,7 +4,6 @@
 //! The WGSL is embedded (`embedded://benilla_assets/shaders/…`), not served: a relative path would
 //! resolve against the host binary's `AssetPlugin::file_path` and render nothing elsewhere.
 
-use benilla_render::MaterialData;
 use bevy::image::Image;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
@@ -19,6 +18,7 @@ use bevy::render::render_resource::{
     WgpuLimits,
 };
 use bevy::shader::{load_shader_library, Shader, ShaderRef};
+use render_records::MaterialData;
 
 /// Compile the WGSL files into the binary and register them under
 /// `embedded://benilla_assets/shaders/…`. Call **after** Bevy's `AssetPlugin` (it fills the
@@ -199,15 +199,15 @@ pub struct ModelLanes {
 
 crate::scene_material! { full:
 /// The model material's extension: the Bevy adapter's translation of a general `MaterialData`
-/// (benilla-render, step M3). Every uniform packs into binding 100, one buffer entry, to stay
+/// (render-records, step M3). Every uniform packs into binding 100, one buffer entry, to stay
 /// under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
 /// `ModelParams` in `wow_model.wgsl` must match the field order.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 #[bind_group_data(WowModelKey)]
 pub struct WowModelExt {
     /// `x` = the surface bits ([`crate::surface_bits`]), `y` = the fog colour
-    /// ([`benilla_render::FogColor`] as a number), `z` = the second layer
-    /// ([`benilla_render::SecondLayer`] as a number), `w` = the coplanar layer.
+    /// ([`render_records::FogColor`] as a number), `z` = the second layer
+    /// ([`render_records::SecondLayer`] as a number), `w` = the coplanar layer.
     #[uniform(100)]
     pub surface: UVec4,
     /// `xy` = the distance fade's plateau end and zero (yd); ground cover only.
@@ -889,7 +889,7 @@ pub const ATTRIBUTE_WOW_SURFACE_NORMAL: bevy::mesh::MeshVertexAttribute =
         bevy::render::render_resource::VertexFormat::Float32x3,
     );
 
-/// Per vertex, the water's two reflection tiers (`benilla_formats::PlanarMap`): `x` how far the
+/// Per vertex, the water's two reflection tiers (`formats::PlanarMap`): `x` how far the
 /// planar mirrors serve it, 0 on probe water ramping to 1 over a few cells; `y`, `z` the two probe
 /// spots it reads, lower id first (65535: none); `w` the second spot's share at the vertex
 /// (`WaterClasses::mix_at`), so it runs on smoothly across the cells reading one pair. The spot ids
@@ -905,7 +905,7 @@ pub const ATTRIBUTE_WOW_PLANAR: bevy::mesh::MeshVertexAttribute =
     );
 
 /// Per vertex, the water's **current**, mesh-local XZ yards a second: downstream, zero on still
-/// water (`benilla_formats::WaterClasses::flow`). The stylised lane carries its ripple along it; zero
+/// water (`formats::WaterClasses::flow`). The stylised lane carries its ripple along it; zero
 /// on a mesh without it.
 ///
 /// Own attribute id and shader location 13, beside [`ATTRIBUTE_WOW_PLANAR`].

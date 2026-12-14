@@ -115,7 +115,7 @@ pub(super) fn spellbook_ui(w: f32, h: f32) -> UiScript {
 
 #[test]
 fn shipped_spellbook_loads_clean() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -149,7 +149,7 @@ fn shipped_spellbook_loads_clean() {
 
 #[test]
 fn shipped_spellbook_drives_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = spellbook_ui(1024.0, 768.0);
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
 
@@ -227,7 +227,7 @@ fn shipped_spellbook_drives_end_to_end() {
 /// (enable 0, as Stealth until `SMSG_COOLDOWN_EVENT`) draws none and dims the icon (`:361-365`).
 #[test]
 fn shipped_spellbook_shows_the_cooldown_pie() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::QuadContent;
 
     let mut s = spellbook_ui(1024.0, 768.0);
@@ -290,7 +290,7 @@ fn shipped_spellbook_shows_the_cooldown_pie() {
 /// unchecks, so there is no `CheckButtonHilight` glow.
 #[test]
 fn shipped_spellbook_empty_slot_draws_its_background_and_socket_ring() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = spellbook_ui(640.0, 700.0);
     // One spell: SpellButton5, id 3, takes the `id > offset + numSpells` disable path.
     let mut b = book();
@@ -329,7 +329,7 @@ fn shipped_spellbook_empty_slot_draws_its_background_and_socket_ring() {
 /// (`SpellBookFrame.lua:132`, `:134`, `:268`, `:296-303`, `:336`).
 #[test]
 fn set_checked_uses_blizzard_bool_coercion() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = spellbook_ui(1024.0, 768.0);
     for (arg, want) in [
         ("1", true),
@@ -392,7 +392,7 @@ fn pet_book() -> benilla_ui::script::PetBookState {
 
 #[test]
 fn the_pet_tab_switches_books_and_renders_the_pets_spells() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = spellbook_ui(1024.0, 768.0);
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     s.set_spellbook(book());
@@ -626,7 +626,7 @@ fn the_pet_tab_switches_books_and_renders_the_pets_spells() {
 /// `/cast` line is 1.12's; the bare-name insert is a later client's.
 #[test]
 fn the_macro_editor_takes_a_shift_click_and_only_a_shift_click() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run(

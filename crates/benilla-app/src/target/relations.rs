@@ -96,7 +96,7 @@ pub(crate) fn corpse_friendly(
     factions: Option<&Factions>,
     self_store: Option<&ObjectStore>,
 ) -> bool {
-    use benilla_formats::Reaction;
+    use formats::Reaction;
     let reaction = (|| {
         let catalog = factions?.catalog();
         let own = catalog.template(self_store?.0.unit_faction_template()?)?;
@@ -186,10 +186,10 @@ mod tests {
     /// stands friendly toward every Alliance race's corpse and not toward a Horde one's.
     #[test]
     fn the_corpse_gate_splits_the_sides_on_the_shipped_tables() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let factions = Factions::from_catalog(
-            benilla_formats::load_faction_catalog(&mut chain).expect("faction tables"),
+            formats::load_faction_catalog(&mut chain).expect("faction tables"),
         );
         let me = fx::caster(1.5);
         let gate = |race| corpse_friendly(&fx::corpse(race, false), Some(&factions), Some(&me));

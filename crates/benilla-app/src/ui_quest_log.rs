@@ -793,7 +793,7 @@ fn quests_with_progressed_objectives(
 
 /// The `ZoneOrSort` header names; without client data only id 0's header has a name.
 #[derive(Resource)]
-pub(crate) struct QuestHeaderNamesRes(pub benilla_formats::QuestHeaderNames);
+pub(crate) struct QuestHeaderNamesRes(pub formats::QuestHeaderNames);
 
 /// Startup: reads the `AreaTable` and `QuestSort` names off the patch chain.
 fn load_quest_header_names(
@@ -804,7 +804,7 @@ fn load_quest_header_names(
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_quest_header_names(&mut chain)
+        formats::load_quest_header_names(&mut chain)
     };
     match loaded {
         Ok(names) => commands.insert_resource(QuestHeaderNamesRes(names)),
@@ -814,7 +814,7 @@ fn load_quest_header_names(
 
 /// The quest tag names by `Type` (`QuestInfo.dbc`); without client data no quest has a tag.
 #[derive(Resource)]
-pub(crate) struct QuestTagNamesRes(pub benilla_formats::QuestTagNames);
+pub(crate) struct QuestTagNamesRes(pub formats::QuestTagNames);
 
 /// Startup: reads the `QuestInfo.dbc` tag names off the patch chain.
 fn load_quest_tag_names(mut commands: Commands, assets: Option<Res<benilla_assets::WorldAssets>>) {
@@ -822,7 +822,7 @@ fn load_quest_tag_names(mut commands: Commands, assets: Option<Res<benilla_asset
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_quest_tag_names(&mut chain)
+        formats::load_quest_tag_names(&mut chain)
     };
     match loaded {
         Ok(names) => commands.insert_resource(QuestTagNamesRes(names)),
@@ -1116,8 +1116,8 @@ mod tests {
     /// Against the real `GlobalStrings.lua`; skips without client data.
     #[test]
     fn the_leaderboard_keys_resolve_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

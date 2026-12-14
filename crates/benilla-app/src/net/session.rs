@@ -659,7 +659,7 @@ fn reputation_delta(
     reputations: &mut Reputations,
     quest: &mut QuestGiver,
 ) {
-    use benilla_formats::faction_flags as flag;
+    use formats::faction_flags as flag;
     for (list_id, standing) in standings {
         let Some(i) = reputation_slot(list_id, "SMSG_SET_FACTION_STANDING") else {
             continue;
@@ -685,7 +685,7 @@ fn reputation_visible(list_id: u32, reputations: &mut Reputations) {
     if reputations.0.len() <= i {
         reputations.0.resize(i + 1, (0, 0));
     }
-    reputations.0[i].0 |= benilla_formats::faction_flags::VISIBLE;
+    reputations.0[i].0 |= formats::faction_flags::VISIBLE;
 }
 
 /// A wire `repListId` as a store index, or `None` (logged) past the `FACTION_LIST_LEN` array

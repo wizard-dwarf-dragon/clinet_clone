@@ -1147,7 +1147,7 @@ mod tests {
         ghost: bool,
         guide: bool,
         dist: f32,
-        factions: Option<benilla_formats::FactionCatalog>,
+        factions: Option<formats::FactionCatalog>,
     ) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         let mut world = World::new();
@@ -1188,9 +1188,9 @@ mod tests {
 
     macro_rules! catalog_or_skip {
         () => {{
-            let data = benilla_formats::wow_data_or_skip!();
-            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-            benilla_formats::load_faction_catalog(&mut chain).expect("FactionTemplate.dbc")
+            let data = formats::wow_data_or_skip!();
+            let mut chain = formats::open_chain(&data).expect("open chain");
+            formats::load_faction_catalog(&mut chain).expect("FactionTemplate.dbc")
         }};
     }
 
@@ -1526,9 +1526,9 @@ mod tests {
 
     #[test]
     fn spell_2584_never_trips_the_cancel_gate() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         let ex = catalog
             .get(AREA_SPIRIT_HEALER_SPELL)
             .map(|d| d.attributes_ex)
@@ -1668,10 +1668,9 @@ mod tests {
 
     #[test]
     fn the_status_table_and_the_rebuild_follow_the_handler() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas =
-            AreaTableRes(benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable"));
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas = AreaTableRes(formats::load_area_table_catalog(&mut chain).expect("AreaTable"));
         let s = UiScript::new().unwrap();
         s.run(
             r#"MEETINGSTONE_TOOLTIP = "Looking for more for %s" UNKNOWN = "Unknown"

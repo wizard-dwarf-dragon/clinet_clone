@@ -4,7 +4,6 @@
 //! below [`LAYER_TEX_SIZE`] fills the top mips by NEAREST upsample. One array has one format and
 //! one mip-0 size, so a tile uploads its layers as S3TC blocks only when all of them can.
 
-use benilla_formats::{BlpMipChain, BlpTexels};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
@@ -12,6 +11,7 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
+use formats::{BlpMipChain, BlpTexels};
 
 /// Every layer's edge in the tile array; Elwynn's ground BLPs are natively 256² with 8 mips.
 pub(crate) const LAYER_TEX_SIZE: u32 = 256;
@@ -386,7 +386,7 @@ mod tests {
             })
             .collect();
         BlpMipChain {
-            texels: benilla_formats::BlpTexels::Rgba8Unorm,
+            texels: formats::BlpTexels::Rgba8Unorm,
             width: size,
             height: size,
             mips: levels,
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(img.texture_descriptor.mip_level_count, LAYER_MIP_COUNT);
     }
 
-    /// Zeroed levels in `form`, padded to whole blocks as `benilla_blp::decode_native` delivers.
+    /// Zeroed levels in `form`, padded to whole blocks as `blp::decode_native` delivers.
     fn block_chain(form: BlpTexels, size: u32, mips: u32) -> BlpMipChain {
         let levels = (0..mips)
             .map(|i| {

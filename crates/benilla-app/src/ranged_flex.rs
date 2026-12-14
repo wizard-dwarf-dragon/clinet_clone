@@ -260,7 +260,7 @@ mod tests {
         let top = clips.iter().map(|c| c.anim_id).max().unwrap_or(0) as usize;
         let mut animation_lookup = vec![0xffffu16; top + 1];
         let mut playable = vec![
-            benilla_formats::PlayableAnim {
+            formats::PlayableAnim {
                 resolved_id: STAND,
                 dir_flags: 0,
             };
@@ -508,12 +508,12 @@ mod tests {
     /// On the real chain: a firearm's muzzle blast is authored only on BowRelease(161).
     #[test]
     fn a_firearms_muzzle_blast_is_authored_only_on_bowrelease() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let path = "Item\\ObjectComponents\\Weapon\\Firearm_2H_Rifle_A_01.m2";
         let bytes = chain.read_file(path).expect("the rifle model");
 
-        let seqs = benilla_formats::parse_m2_animations(&bytes);
+        let seqs = formats::parse_m2_animations(&bytes);
         let ids: Vec<u16> = seqs.iter().map(|s| s.anim_id).collect();
         assert_eq!(
             ids,
@@ -522,7 +522,7 @@ mod tests {
         );
         assert!(!seqs[1].looping, "BowRelease clamps — one blast per arm");
 
-        let emitters = benilla_formats::parse_m2_particle_emitters(&bytes).expect("emitters");
+        let emitters = formats::parse_m2_particle_emitters(&bytes).expect("emitters");
         assert_eq!(emitters.len(), 7, "the muzzle bank");
         // Each emitter holds a constant rate in every sequence and keys only `enabled` (the track
         // at `def+0x1dc`, `u8`, step): 0 across Stand, 1 from the head of BowRelease for its own
@@ -555,13 +555,13 @@ mod tests {
     /// attach's `flexes` gate to data.
     #[test]
     fn only_ranged_weapon_models_author_the_flex_clips() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let ids = |path: &str, chain: &mut benilla_formats::Chain| -> Vec<u16> {
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let ids = |path: &str, chain: &mut formats::Chain| -> Vec<u16> {
             let bytes = chain
                 .read_file(path)
                 .unwrap_or_else(|e| panic!("{path}: {e}"));
-            let mut v: Vec<u16> = benilla_formats::parse_m2_animations(&bytes)
+            let mut v: Vec<u16> = formats::parse_m2_animations(&bytes)
                 .iter()
                 .map(|s| s.anim_id)
                 .collect();

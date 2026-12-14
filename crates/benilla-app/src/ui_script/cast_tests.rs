@@ -42,7 +42,7 @@ fn tex_quad<'a>(quads: &'a [ExtractedQuad], leaf: &str) -> Option<&'a ExtractedQ
 
 #[test]
 fn cast_fills_then_completes_green_and_fades() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     assert!(
         !s.eval::<bool>("return CastingBarFrame:IsShown()").unwrap(),
@@ -90,7 +90,7 @@ fn cast_fills_then_completes_green_and_fades() {
 
 #[test]
 fn a_hit_pushes_the_bar_back_it_does_not_cancel() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     // Pushback (`SMSG_SPELL_DELAYED` fires `SPELLCAST_DELAYED`) slides the window out and never
     // hides or fails the bar (`CastingBarFrame.lua:69-74`).
     let mut s = harness();
@@ -134,7 +134,7 @@ fn a_hit_pushes_the_bar_back_it_does_not_cancel() {
 
 #[test]
 fn failed_cast_turns_red_holds_then_fades() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_START",
@@ -167,7 +167,7 @@ fn failed_cast_turns_red_holds_then_fades() {
 
 #[test]
 fn channel_counts_down_not_up() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     // SPELLCAST_CHANNEL_START is (ms, name), reversed from START. The name is the word
     // "Channeling" for all but 9 of the 323 channeled spells (`ui_cast::channel_start_args`).
@@ -230,7 +230,7 @@ fn channel_counts_down_not_up() {
 /// hidden frame, which both stop-arm guards ignore.
 #[test]
 fn a_finished_channel_fades_on_its_own_clock_and_the_late_stop_is_inert() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_CHANNEL_START",
@@ -282,7 +282,7 @@ const FILL: &str = "UI-StatusBar";
 /// every casting `OnUpdate` hides it (`CastingBarFrame.lua:109`).
 #[test]
 fn the_flash_stays_hidden_for_the_whole_cast() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_START",
@@ -307,7 +307,7 @@ fn the_flash_stays_hidden_for_the_whole_cast() {
 /// the frame stays opaque until the ramp ends.
 #[test]
 fn the_flash_blooms_from_zero_only_on_completion() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const REF_TICK: f32 = 1.0 / 30.0; // any frame time: the ramp steps once per OnUpdate
     let mut s = harness();
     s.fire_event(
@@ -337,7 +337,7 @@ fn the_flash_blooms_from_zero_only_on_completion() {
 /// Only `SPELLCAST_STOP` and `SPELLCAST_CHANNEL_STOP` arm the ramp (`CastingBarFrame.lua:35-54`).
 #[test]
 fn a_failed_cast_never_flashes() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_START",
@@ -359,7 +359,7 @@ fn a_failed_cast_never_flashes() {
 /// ARTWORK border art.
 #[test]
 fn the_fill_draws_beneath_the_border_art() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_START",
@@ -380,7 +380,7 @@ fn the_fill_draws_beneath_the_border_art() {
 /// quad is f of the width and samples u in [0, f].
 #[test]
 fn the_fill_crops_its_texture_rather_than_stretching_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "SPELLCAST_START",
@@ -421,7 +421,7 @@ fn bottom(s: &UiScript, name: &str) -> f64 {
 /// and `pet` terms, with chat's extra 23 when both apply (`UIParent.lua:1657-1659`).
 #[test]
 fn managed_positions_track_the_bottom_bar_stack() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -491,7 +491,7 @@ fn managed_positions_track_the_bottom_bar_stack() {
 /// drive the bar through it, so this asserts identity, not just existence.
 #[test]
 fn the_casting_bar_publishes_its_status_bar_alias() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     assert!(
         s.eval::<bool>("return CastingBarFrameStatusBar ~= nil")

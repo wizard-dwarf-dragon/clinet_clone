@@ -159,17 +159,17 @@ they are named today.
 
 | Crate today | What it holds today | Where it goes |
 |---|---|---|
-| `benilla-protocol`, `benilla-formats`, `benilla-mpq`, `benilla-blp`, `benilla-dbc`, `benilla-adt`, `benilla-wdt`, `benilla-wmo`, `benilla-m2`, `benilla-bytes` | Wire protocol, file formats | Already clean: Controller support (network) and content loaders. No change. |
+| `benilla-protocol`, `formats`, `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2`, `byte-reader` | Wire protocol, file formats | Already clean: Controller support (network) and content loaders. No change. |
 | `benilla-ui` | Engine-free FrameXML parsing, anchors, z-order | Already engine-free: becomes part of the UI state (Model) and the UI script runner (Controller). |
 | `benilla-assets` | Bevy asset loaders over the MPQs, and the shaders | Splits: the loaders become content loaders; the shaders move to the engine side. |
 | `benilla-world` | **Mixed**: rendering (`static_gx`, `lighting`, `model_render`, `mesh_tag.rs`, sky, particles) next to game rules (`collision`, `terrain_stream`, `interact`, `rig_anim`) | Splits over time: rendering moves behind the interface (engine + Bevy adapter); collision and other rules go to the Model; `terrain_stream` becomes the World streaming class. |
 | `benilla-water` | Improved water rendering + wave simulation | Engine side (the wave simulation that only looks good is rendering, not game rules). |
 | `benilla-app` | **Mixed**: everything else, in one crate: net, player, camera, UI glue (`ui_*`), entities, and render reach-ins (`post`, `portrait`, `torch_shadow`, ~31 files spawning Bevy meshes) | Splits over time into Model, Controller and the Bevy adapter, area by area (section 6). |
-| `benilla-worldview` | The world viewer: the engine with no game attached | Stays useful: a second user of the interface, proving the engine works without the game. |
-| `benilla`, `benilla-buildstamp` | Launcher, build stamp | No change. |
-| `benilla-visual`, `benilla-depthgen` | Test and offline tools | No change. |
+| `world-viewer` | The world viewer: the engine with no game attached | Stays useful: a second user of the interface, proving the engine works without the game. |
+| `launcher`, `buildstamp` | Launcher, build stamp | No change. |
+| `image-compare`, `depthgen` | Test and offline tools | No change. |
 
-M creates `render-records` (born as `benilla-render`). The splits of `benilla-world` and `benilla-app` happen gradually, one
+M created `render-records` (born as `benilla-render`). The splits of `benilla-world` and `benilla-app` happen gradually, one
 area at a time (section 6), never as one big move.
 
 ## 2. The rules

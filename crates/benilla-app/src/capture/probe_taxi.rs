@@ -9,8 +9,8 @@
 //! it unattended".
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{load_taxi_nodes, load_taxi_path_nodes};
 use bevy::prelude::*;
+use formats::{load_taxi_nodes, load_taxi_path_nodes};
 
 use super::probes::ProbeClock;
 use crate::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};

@@ -10,7 +10,7 @@ use benilla_assets::ModelAnimations;
 /// `MeshTag` and hides the batch at 0, the reference's `A ≤ 0` cull (`0x707b3a`–`0x707b5c`).
 #[derive(Component)]
 pub struct MatAnim {
-    anim: std::sync::Arc<benilla_formats::AlphaAnim>,
+    anim: std::sync::Arc<formats::AlphaAnim>,
     /// The entity whose `AnimationPlayer` names the sequence to read, re-resolved every frame (the
     /// unit lane: a voidwalker's upper armour is weight 0 in Stand, 1 in Death). `None` pins the
     /// instance to [`Self::seq`] on its spawn clock: a spell effect, or a placed doodad, which
@@ -40,11 +40,7 @@ pub struct MatAnim {
 }
 
 impl MatAnim {
-    pub(crate) fn new(
-        anim: std::sync::Arc<benilla_formats::AlphaAnim>,
-        now: f32,
-        frozen: bool,
-    ) -> Self {
+    pub(crate) fn new(anim: std::sync::Arc<formats::AlphaAnim>, now: f32, frozen: bool) -> Self {
         // Seed at both clocks' 0: nothing is armed, and the gseq cursor opens at its anchor.
         let current = anim.sample(None, 0.0, 0.0);
         Self {
@@ -63,7 +59,7 @@ impl MatAnim {
     /// The spell-effect lane: never frozen, driving the part's tag itself, and pinned to the
     /// sequence its rig plays (`seq`: the missile's InFlight, else the file-order-first clip).
     pub fn driving_tag(
-        anim: std::sync::Arc<benilla_formats::AlphaAnim>,
+        anim: std::sync::Arc<formats::AlphaAnim>,
         now: f32,
         seq: Option<usize>,
     ) -> Self {
@@ -84,7 +80,7 @@ impl MatAnim {
 
     /// The unit lane: sequence and clock come from `host`'s live `AnimationPlayer`, and the tag is
     /// composed by `entities::apply_unit_mat_alpha`, not driven here.
-    pub fn following(anim: std::sync::Arc<benilla_formats::AlphaAnim>, host: Entity) -> Self {
+    pub fn following(anim: std::sync::Arc<formats::AlphaAnim>, host: Entity) -> Self {
         Self {
             host: Some(host),
             ..Self::new(anim, 0.0, false)
@@ -93,7 +89,7 @@ impl MatAnim {
 
     /// The attach-model lane (a held weapon, a helm): pinned to the file's first sequence, where a
     /// rig-less item model rests, and composed by the unit lane.
-    pub fn resting(anim: std::sync::Arc<benilla_formats::AlphaAnim>) -> Self {
+    pub fn resting(anim: std::sync::Arc<formats::AlphaAnim>) -> Self {
         Self {
             unit_lane: true,
             ..Self::new(anim, 0.0, false)
@@ -174,10 +170,10 @@ pub enum UvLoop {
     /// Deviation: every instance scrolls in one phase, where the reference phases a band loop per
     /// arm and a gseq loop from each instance's attach (`CM2Model+0x68`), because one uniform
     /// serves the material and a seamless scroll looks the same at any phase.
-    Shared(Option<std::sync::Arc<benilla_formats::UvAnim>>),
+    Shared(Option<std::sync::Arc<formats::UvAnim>>),
     /// The slots disagree: this material belongs to one placement, on whichever slot `host` plays.
     PerSeq {
-        seqs: std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>,
+        seqs: std::sync::Arc<formats::SeqLoops<[f32; 2]>>,
         host: Entity,
     },
     /// The spell-effect lane: one effect instance's own clone, scrolling on that instance's clip
@@ -185,8 +181,8 @@ pub enum UvLoop {
     /// its animation: `SwipeCaster.m2`'s UVs lie outside a clamped sheet until the scroll drags
     /// the claw in. `seqs` when the slots disagree, `single` otherwise; at least one is present.
     Instance {
-        seqs: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-        single: Option<std::sync::Arc<benilla_formats::UvAnim>>,
+        seqs: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
+        single: Option<std::sync::Arc<formats::UvAnim>>,
         host: Entity,
         /// `Time::elapsed_secs` at attach: the band clock when the model arms no player, and the
         /// gseq anchor (`sceneNow − attach`, a fresh instance per play) always.
@@ -207,8 +203,8 @@ pub struct UvAnimEntry {
 /// A texture transform's rotation and scaling, which the translation row cannot carry: a second
 /// table row (`crate::mat_anim_table::affine_row`'s encoding) on the translation's clocks.
 struct UvAffine {
-    rot: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
-    scale: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    rot: Option<std::sync::Arc<formats::SeqLoops<[f32; 4]>>>,
+    scale: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
     /// The affine row's slot (`anim_rows.z`); the row is a delta from the identity, not a seed.
     slot: u16,
 }
@@ -311,7 +307,7 @@ impl UvAnimEntry {
     }
 
     /// The loop this entry samples now, resolved as [`Self::delta`] does, for [`matanim_probe`].
-    fn resolved(&self, playing: Option<(usize, f32)>) -> Option<&benilla_formats::UvAnim> {
+    fn resolved(&self, playing: Option<(usize, f32)>) -> Option<&formats::UvAnim> {
         match &self.anim {
             UvLoop::Shared(a) => a.as_deref(),
             UvLoop::PerSeq { seqs, .. } => seqs.seq(playing.map(|(seq, _)| seq)),
@@ -417,8 +413,8 @@ fn attach_affine(
     table: &mut crate::mat_anim_table::MatAnimTable,
     materials: &mut bevy::asset::Assets<benilla_assets::materials::WowModelMaterial>,
     id: bevy::asset::AssetId<benilla_assets::materials::WowModelMaterial>,
-    rot: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
-    scale: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    rot: Option<std::sync::Arc<formats::SeqLoops<[f32; 4]>>>,
+    scale: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
 ) {
     if rot.is_none() && scale.is_none() {
         return;
@@ -518,10 +514,10 @@ pub fn register_entity_uv(
 /// one loop, and the per-slot rotation and scaling sets.
 #[derive(Default)]
 pub struct UvLoops {
-    pub seqs: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-    pub single: Option<std::sync::Arc<benilla_formats::UvAnim>>,
-    pub rot: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
-    pub scale: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    pub seqs: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
+    pub single: Option<std::sync::Arc<formats::UvAnim>>,
+    pub rot: Option<std::sync::Arc<formats::SeqLoops<[f32; 4]>>>,
+    pub scale: Option<std::sync::Arc<formats::SeqLoops<[f32; 2]>>>,
 }
 
 impl UvLoops {
@@ -680,9 +676,9 @@ fn matanim_live() -> bool {
 /// RGB twin: `Shared`, with the same phase deviation as [`UvLoop::Shared`], or `PerSeq` on one
 /// placement's slot. Spell-effect instances tick their own tint clones and never register here.
 pub enum TintLoop {
-    Shared(std::sync::Arc<benilla_formats::RgbAnim>),
+    Shared(std::sync::Arc<formats::RgbAnim>),
     PerSeq {
-        seqs: std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>,
+        seqs: std::sync::Arc<formats::SeqLoops<[f32; 3]>>,
         host: Entity,
     },
 }
@@ -928,11 +924,11 @@ mod delta_tests {
     }
 
     /// A rotation-only loop: a quarter turn about Z over two seconds, in file slot 0 only.
-    fn quarter_turn() -> std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>> {
+    fn quarter_turn() -> std::sync::Arc<formats::SeqLoops<[f32; 4]>> {
         const Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
         const QUARTER: [f32; 4] = [0.0, 0.0, Q, Q];
         std::sync::Arc::new(
-            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::KeyAnim {
+            formats::SeqLoops::new(vec![Some(formats::KeyAnim {
                 period: 2.0,
                 step: false,
                 wrap: true,
@@ -955,7 +951,7 @@ mod delta_tests {
         assert!(rot_only.animates(), "and it still moves");
 
         let constant = UvLoops {
-            single: Some(std::sync::Arc::new(benilla_formats::UvAnim {
+            single: Some(std::sync::Arc::new(formats::UvAnim {
                 period: 0.0,
                 step: false,
                 wrap: false,
@@ -1042,7 +1038,7 @@ mod delta_tests {
         e.affine = Some(UvAffine {
             rot: None,
             scale: Some(std::sync::Arc::new(
-                benilla_formats::SeqLoops::new(vec![Some(benilla_formats::UvAnim {
+                formats::SeqLoops::new(vec![Some(formats::UvAnim {
                     period: 2.0,
                     step: false,
                     wrap: false,
@@ -1068,8 +1064,8 @@ mod delta_tests {
         );
     }
 
-    fn uv_loop() -> std::sync::Arc<benilla_formats::UvAnim> {
-        std::sync::Arc::new(benilla_formats::UvAnim {
+    fn uv_loop() -> std::sync::Arc<formats::UvAnim> {
+        std::sync::Arc::new(formats::UvAnim {
             period: 2.0,
             step: false,
             wrap: true,
@@ -1114,9 +1110,9 @@ mod delta_tests {
     #[test]
     fn the_per_placement_lane_reads_its_hosts_sequence() {
         let seqs = std::sync::Arc::new(
-            benilla_formats::SeqLoops::new(vec![
+            formats::SeqLoops::new(vec![
                 None, // slot 0: the dead hold the shared lane is pinned to
-                Some(benilla_formats::UvAnim {
+                Some(formats::UvAnim {
                     period: 4.0,
                     step: true,
                     wrap: true,
@@ -1149,7 +1145,7 @@ mod delta_tests {
 
     #[test]
     fn the_tint_delta_reproduces_the_old_absolute_write() {
-        let anim = std::sync::Arc::new(benilla_formats::RgbAnim {
+        let anim = std::sync::Arc::new(formats::RgbAnim {
             period: 1.0,
             step: false,
             wrap: true,

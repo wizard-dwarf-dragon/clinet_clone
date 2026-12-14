@@ -26,7 +26,7 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
-use benilla_formats::{CameraShake, CameraShakeCatalog, SpellShakeGroup};
+use formats::{CameraShake, CameraShakeCatalog, SpellShakeGroup};
 
 use crate::creature_anim::{
     footfall_culls, footfall_side, move_flags, AnimSoundEvent, MovementState, SpellKitShake,
@@ -173,7 +173,7 @@ fn load_shakes(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let table = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_camera_shakes(&mut chain)
+        formats::load_camera_shakes(&mut chain)
     };
     match table {
         Ok(t) => {

@@ -6,7 +6,7 @@ use bevy::render::renderer::RenderDevice;
 
 use crate::art_scope::{ArtScope, ArtSlot};
 use benilla_assets::{AssetSet, RenderConfig, WorldAssets};
-use benilla_formats::open_chain;
+use formats::open_chain;
 
 /// Opens the patch chain at startup and inserts the shared [`WorldAssets`] and [`RenderConfig`].
 pub(crate) struct AssetPlugin;
@@ -47,7 +47,7 @@ fn scope_world_art(mut scope: ArtScope, assets: Option<ResMut<WorldAssets>>) {
     }
 }
 
-/// Open the vanilla patch chain from wherever the install is ([`benilla_formats::wow_data`] —
+/// Open the vanilla patch chain from wherever the install is ([`formats::wow_data`] —
 /// `$WOW_DATA`, the project folder on a dev build, else beside the binary; decision 1175) and
 /// insert the shared [`WorldAssets`] (chain + dedup caches) + [`RenderConfig`]. If the client data
 /// can't be found or opened, `WorldAssets` is simply absent and downstream startup falls back to
@@ -78,10 +78,10 @@ fn open_world_assets(
     };
     commands.insert_resource(torch_image);
     commands.insert_resource(torch_buffer);
-    let Some(data) = benilla_formats::wow_data() else {
+    let Some(data) = formats::wow_data() else {
         warn!(
             "no WoW install found — looked in {:?}; starting with no world",
-            benilla_formats::candidates()
+            formats::candidates()
         );
         return;
     };

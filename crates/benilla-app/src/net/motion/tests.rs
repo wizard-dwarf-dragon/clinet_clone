@@ -921,7 +921,7 @@ const RAVENWIND_POST: [(u32, [f32; 3], f32, [f32; 4]); 7] = [
 ];
 
 /// The plank's mid-point in model space (WoW axes), the centre of the model's collision hull
-/// (`benilla-extract m2coll`: x +-0.197, y 0.338 to 2.075, z 3.062 to 3.624).
+/// (`extract m2coll`: x +-0.197, y 0.338 to 2.075, z 3.062 to 3.624).
 const PLANK_MID_MODEL: [f32; 3] = [0.0, 1.206, 3.343];
 
 /// The post's axis, where the six untilted arms spawn.

@@ -1195,7 +1195,7 @@ mod tests {
     /// (`0x51c78f`), and `0x51c9b0` returns on a name already registered (`0x51ca10`).
     #[test]
     fn the_archive_pass_registers_first_and_wins_a_duplicate() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let _l = crate::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1250,7 +1250,7 @@ mod tests {
     /// through them are rows, and `benilla.toc` lists none, like the reference's `FrameXML.toc`.
     #[test]
     fn the_chain_carries_blizzards_load_on_demand_addons_as_registry_rows() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let rows = chain_addons();
         assert!(
             rows.iter().any(|a| a.name == "Blizzard_TrainerUI"),

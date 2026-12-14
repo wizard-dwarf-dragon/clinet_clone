@@ -166,7 +166,7 @@ fn seed_items(s: &mut UiScript) {
 /// `SetItemRef` shows `ItemRefTooltip` with `ANCHOR_PRESERVE`, keeping its XML seat, `BOTTOM` +80.
 #[test]
 fn item_ref_tooltip_renders_a_chat_link() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     seed_items(&mut s);
     s.run(
@@ -196,7 +196,7 @@ fn item_ref_tooltip_renders_a_chat_link() {
 /// instance's live durability, not the template's maximum.
 #[test]
 fn doll_hover_renders_the_live_instance() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness_with_bags();
     s.set_unit("player", Some(player()));
     seed_items(&mut s);
@@ -273,7 +273,7 @@ fn doll_hover_renders_the_live_instance() {
 /// worn item's ordinary tooltip under a gray `Currently Equipped` line.
 #[test]
 fn shipped_merchant_row_raises_the_compare_plates() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     // Two worn rings, a third on the shelf: offset 1 and 2 both find a candidate.
     let mut inv: InventorySlots = Default::default();

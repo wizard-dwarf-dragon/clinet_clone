@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use benilla_assets::ModelAnimations;
-use benilla_formats::AnimDataCatalog;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
+use formats::AnimDataCatalog;
 
 use crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM;
 use crate::net::{

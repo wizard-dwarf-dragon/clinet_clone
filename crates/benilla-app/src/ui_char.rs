@@ -336,7 +336,7 @@ fn feed_skills(
 /// skips it; the checks run in that build's order.
 pub(crate) fn skills_row(
     slot: &benilla_protocol::messages::PlayerSkillSlot,
-    catalog: &benilla_formats::SkillLineCatalog,
+    catalog: &formats::SkillLineCatalog,
     race: u8,
     class: u8,
     level: u32,
@@ -822,7 +822,7 @@ fn inventory_slots(
     pending: &PendingItemOps,
     names: &crate::names::NameCache,
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
-    classes: Option<&benilla_formats::ChrClasses>,
+    classes: Option<&formats::ChrClasses>,
     repair: (Option<&crate::ui_merchant::RepairTables>, f64),
     cooldowns: (
         Option<&crate::spell::Cooldowns>,
@@ -1569,10 +1569,10 @@ mod tests {
     /// One level-20 row at 1 copper a point for a sword (weapon subclass 7), quality 1's
     /// multiplier (row `2·1 + 1`) at 1 — [`crate::ui_merchant`]'s own purse fixture tables, so the
     /// arithmetic under test here is the merchant window's.
-    fn repair_tables() -> benilla_formats::DurabilityTables {
+    fn repair_tables() -> formats::DurabilityTables {
         let mut row = vec![0u32; 29];
         row[7] = 1;
-        benilla_formats::DurabilityTables::from_rows([(20, row)], [(3, 1.0)])
+        formats::DurabilityTables::from_rows([(20, row)], [(3, 1.0)])
     }
 
     /// A world wearing one level-20 sword 40 durability points down in the main hand, the repair

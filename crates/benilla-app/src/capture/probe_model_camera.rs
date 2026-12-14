@@ -27,7 +27,7 @@ use super::probes::ProbeClock;
 use crate::net::SelfPlayer;
 use crate::ui_models::{TilePerspectiveCamera, TileRoot, UiModelTiles};
 
-/// The file framed. `Creature\Wolf\Wolf.m2` carries two cameras (`benilla-extract m2cam`: index
+/// The file framed. `Creature\Wolf\Wolf.m2` carries two cameras (`extract m2cam`: index
 /// 0 type 0, eye `(1.6927, 0.7238, 0.8837)`, fov `0.95002`; index 1 type 1, eye
 /// `(5.5556, 0, 1.8056)`, fov `0.67620`), so index 9 is past the count.
 const FILE: &str = r"Creature\\Wolf\\Wolf.mdx";

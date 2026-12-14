@@ -150,7 +150,7 @@ pub(crate) fn decay_span(anims: Option<&ModelAnimations>) -> Option<f32> {
 //
 // The synthesis — which effects are luminous at all (fire / holy / fel, never frost, nature,
 // arcane or shadow), what colour they burn and how far they reach — is
-// [`benilla_formats::fire_light`]'s spell route, decided once per MODEL at asset load. What lives
+// [`formats::fire_light`]'s spell route, decided once per MODEL at asset load. What lives
 // here is everything that is per-INSTANCE: when the light comes up, how it goes out, and how many
 // of them may exist at once.
 //
@@ -295,7 +295,7 @@ pub(crate) struct SpellLight {
     /// SCALES this, so nothing downstream can drift the calibration.
     base: f32,
     /// Seconds from spawn before the light comes up — the emitter's own rate-track onset
-    /// (`benilla_formats::fire_light::emit_onset`). A firework shell detonates half a second into
+    /// (`formats::fire_light::emit_onset`). A firework shell detonates half a second into
     /// its model's clip and a rocket that lit the sky on the way UP would be exactly backwards.
     onset: f32,
     /// The lifecycle ([`SpellLightMode`]).

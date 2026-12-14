@@ -4,19 +4,19 @@
 
 use std::sync::Arc;
 
-use benilla_formats::{
-    hand_grip_finger_poses, parse_m2_animations, parse_m2_attachments, parse_m2_bounds,
-    parse_m2_collision_hull, parse_m2_global_sequence_bones, parse_m2_lights,
-    parse_m2_particle_emitters, parse_m2_playable_animation_lookup, parse_m2_portrait_camera,
-    parse_m2_render_submeshes, parse_m2_skeleton, CollisionMesh, M2Bounds, M2Light,
-    ParticleEmitterDef,
-};
 use bevy::animation::graph::AnimationGraph;
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use formats::{
+    hand_grip_finger_poses, parse_m2_animations, parse_m2_attachments, parse_m2_bounds,
+    parse_m2_collision_hull, parse_m2_global_sequence_bones, parse_m2_lights,
+    parse_m2_particle_emitters, parse_m2_playable_animation_lookup, parse_m2_portrait_camera,
+    parse_m2_render_submeshes, parse_m2_skeleton, CollisionMesh, M2Bounds, M2Light,
+    ParticleEmitterDef,
+};
 
 use crate::bone_target_id;
 use crate::coords::wow_to_bevy;
@@ -120,7 +120,7 @@ pub struct PaneCamera {
     /// The rig at rest (bases plus first keys); every camera a `<Model>` pane can name is static.
     pub still: PortraitCamera,
     /// The tracks in WoW space, kept only when one moves (the `Cameras\*.m2` fly-bys).
-    tracks: Option<Arc<benilla_formats::M2CameraTracks>>,
+    tracks: Option<Arc<formats::M2CameraTracks>>,
 }
 
 impl PaneCamera {
@@ -146,7 +146,7 @@ impl PaneCamera {
 /// The billboard bone an emitter's chain reaches; see [`ModelEmitter::billboard`].
 #[derive(Clone, Copy, Debug)]
 pub struct EmitterBillboard {
-    pub kind: benilla_formats::BillboardKind,
+    pub kind: formats::BillboardKind,
     /// The bone's pivot, WoW model space.
     pub pivot: [f32; 3],
     /// The bone, so a rigged consumer seats the frame on its joint, the chain above folded in.
@@ -172,7 +172,7 @@ pub struct ModelEmitter {
     /// The geometry model, drawn per particle in place of a quad (`0x7b4840`).
     pub geometry: Option<Handle<M2Model>>,
     /// How far the owner model's transparent batches sort from its origin, model-local yards:
-    /// the owner-last draw-order rung's size ([`benilla_formats::m2_owner_reach`]).
+    /// the owner-last draw-order rung's size ([`formats::m2_owner_reach`]).
     pub owner_reach: f32,
     /// The owner model's bound sphere for the water-plane side, Bevy model space: the reference
     /// classifies once per model, above when `d ≥ −r`, `r = |world matrix row 0| × radius`
@@ -186,7 +186,7 @@ pub struct ModelEmitter {
 /// The doodad content gate: whether looping `anim` differs from the static mesh, the bind pose.
 /// A constant pose away from rest counts: `DuelingFlag.m2`'s Stand holds the flag 9 yd below its
 /// bind pose. It decides the rig only; the playing sequence is [`ModelAnimations::idle_seq`].
-fn idle_pose_differs(anim: &benilla_formats::ModelAnimation) -> bool {
+fn idle_pose_differs(anim: &formats::ModelAnimation) -> bool {
     !anim.is_rest_pose()
 }
 
@@ -204,7 +204,7 @@ fn m2_dep_url(raw: &str) -> String {
 /// One ribbon emitter, riding its bone like [`ModelEmitter::bone_pivot`] (`0x718960`).
 #[derive(Clone)]
 pub struct ModelRibbon {
-    pub def: benilla_formats::RibbonEmitterDef,
+    pub def: formats::RibbonEmitterDef,
     pub texture: Option<Handle<Image>>,
     pub bone_pivot: [f32; 3],
     /// As [`ModelEmitter::owner_reach`]: a trail takes its model's owner-last rung too.
@@ -221,7 +221,7 @@ pub struct ModelLight {
     pub bone_pivot: [f32; 3],
     /// MONKEY (fire GO lights): `true` when this light was **synthesised** from the model's flame
     /// particle emitter rather than read off an authored light block
-    /// ([`benilla_formats::fire_light`]). Only ~17 of the ~430 fire-ish props in the chain author
+    /// ([`formats::fire_light`]). Only ~17 of the ~430 fire-ish props in the chain author
     /// one, so without this every wall torch, magic brazier, forge and candle in the game lights
     /// nothing.
     ///
@@ -232,8 +232,8 @@ pub struct ModelLight {
     /// ADT map doodads, GameObjects/creatures, transport props — takes it like an authored one.
     pub synthetic: bool,
     /// MONKEY (flame flicker): `true` when the synthesis took the **FLAME** route — an additive
-    /// fire particle emitter ([`benilla_formats::synthesize_fire_light`]) — as opposed to the LAMP
-    /// route ([`benilla_formats::synthesize_lamp_light`]: a lamppost's unlit glass geoset). Always
+    /// fire particle emitter ([`formats::synthesize_fire_light`]) — as opposed to the LAMP
+    /// route ([`formats::synthesize_lamp_light`]: a lamppost's unlit glass geoset). Always
     /// `false` on an authored block.
     ///
     /// `synthetic` alone cannot answer this, and the difference is exactly what decides whether the
@@ -244,7 +244,7 @@ pub struct ModelLight {
     /// `benilla_world::lighting::flame_kind_for`.
     pub flame: bool,
     /// MONKEY (spell light): `true` when this light came from the **SPELL** route
-    /// ([`benilla_formats::synthesize_spell_light`]) — a spell effect's or a firework's emitter.
+    /// ([`formats::synthesize_spell_light`]) — a spell effect's or a firework's emitter.
     /// Always `false` on an authored block and on the two world routes.
     ///
     /// It exists so the PLACED lanes can keep refusing spell content exactly as they did before
@@ -254,7 +254,7 @@ pub struct ModelLight {
     /// a missile, a firework GameObject — take it, and there it is budgeted, enveloped and reaped
     /// with its effect (`entities::carried_light`'s spell-light helper).
     ///
-    /// It also carries the light's **onset**: `benilla_formats::fire_light::emit_onset`, the delay
+    /// It also carries the light's **onset**: `formats::fire_light::emit_onset`, the delay
     /// before the emitter this light stands for actually fires. A firework's shell detonates half
     /// a second into its model's clip, and a light lit at spawn would flash the rocket's flight
     /// instead of its burst.
@@ -265,9 +265,9 @@ pub struct ModelLight {
 /// itself — see [`ModelLight::spell`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpellLightInfo {
-    /// The school judged at synthesis ([`benilla_formats::SpellLightKind`]) — for the trace and
+    /// The school judged at synthesis ([`formats::SpellLightKind`]) — for the trace and
     /// for any future per-school gain. Never `None` (that case yields no light at all).
-    pub kind: benilla_formats::SpellLightKind,
+    pub kind: formats::SpellLightKind,
     /// Seconds from the instance's birth before the light comes up (the emitter's rate-track
     /// onset). `0.0` for everything with a constant emission rate, which is every missile and
     /// every kit glow.
@@ -300,7 +300,7 @@ impl AssetLoader for M2ModelLoader {
         let subs = parse_m2_render_submeshes(&bytes, "", &[]).map_err(to_io)?;
         let bounds = parse_m2_bounds(&bytes).ok();
         // One owner bound for every effect: the reference draws them all after the batches.
-        let owner_reach = benilla_formats::m2_owner_reach(&subs);
+        let owner_reach = formats::m2_owner_reach(&subs);
         // The water-plane sphere: the header box's midpoint and the header sphere's radius.
         let water_bound = bounds.as_ref().map_or((Vec3::ZERO, 0.0), |b| {
             (
@@ -407,7 +407,7 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
 
-        let ribbons: Vec<ModelRibbon> = benilla_formats::parse_m2_ribbon_emitters(&bytes)
+        let ribbons: Vec<ModelRibbon> = formats::parse_m2_ribbon_emitters(&bytes)
             .unwrap_or_default()
             .into_iter()
             .map(|def| {
@@ -449,8 +449,8 @@ impl AssetLoader for M2ModelLoader {
         // MONKEY (fire GO lights) / MONKEY (lamp lights): a prop that authors NO casting light gets
         // ONE derived from what it DOES author — its flame emitter, or (lamps, lanterns, sconces,
         // chandeliers, which author no particles whatsoever) its unlit glass geoset. Both rules,
-        // their calibration and the `benilla-extract m2firescan` audit live in
-        // [`benilla_formats::fire_light`]. This is the single site the synthesis happens, so every
+        // their calibration and the `extract m2firescan` audit live in
+        // [`formats::fire_light`]. This is the single site the synthesis happens, so every
         // lane that already consumes `M2Model::lights` inherits it for free and nothing downstream
         // has to know an emitter or a render batch was ever read.
         //
@@ -474,31 +474,27 @@ impl AssetLoader for M2ModelLoader {
             // is flagged ([`ModelLight::spell`]) so the PLACED lanes can keep refusing it exactly
             // as they do today — only the entity lanes, which reap a light with its effect, take
             // one.
-            let synth =
-                benilla_formats::synthesize_spell_light(&path, emitters.iter().map(|e| &e.def))
-                    .map(|fx| {
-                        let src = &emitters[fx.emitter].def;
-                        (
-                            src.position,
-                            src.bone,
-                            fx.color,
-                            fx.intensity,
-                            // Never a FLAME for the flicker's purposes: a spell light runs its own
-                            // lifecycle envelope (ramp in / hold / decay) and a fire wobble on top of it
-                            // would read as the effect stuttering, not as fire breathing.
-                            false,
-                            Some(SpellLightInfo {
-                                kind: fx.kind,
-                                onset: fx.onset,
-                            }),
-                        )
-                    })
-                    .or_else(|| {
-                        benilla_formats::synthesize_fire_light(
-                            &path,
-                            emitters.iter().map(|e| &e.def),
-                        )
-                        .map(|fire| {
+            let synth = formats::synthesize_spell_light(&path, emitters.iter().map(|e| &e.def))
+                .map(|fx| {
+                    let src = &emitters[fx.emitter].def;
+                    (
+                        src.position,
+                        src.bone,
+                        fx.color,
+                        fx.intensity,
+                        // Never a FLAME for the flicker's purposes: a spell light runs its own
+                        // lifecycle envelope (ramp in / hold / decay) and a fire wobble on top of it
+                        // would read as the effect stuttering, not as fire breathing.
+                        false,
+                        Some(SpellLightInfo {
+                            kind: fx.kind,
+                            onset: fx.onset,
+                        }),
+                    )
+                })
+                .or_else(|| {
+                    formats::synthesize_fire_light(&path, emitters.iter().map(|e| &e.def)).map(
+                        |fire| {
                             let src = &emitters[fire.emitter].def;
                             (
                                 src.position,
@@ -508,23 +504,24 @@ impl AssetLoader for M2ModelLoader {
                                 true,
                                 None,
                             )
-                        })
-                    })
-                    .or_else(|| {
-                        // MONKEY (lamp lights): a lamppost/lantern/chandelier authors NO particle emitter
-                        // at all — its glow is an UNLIT (render-flag 0x01) glass geoset. The rule reads the
-                        // already-built render batches, so nothing extra is parsed; the position it returns
-                        // is that geoset's CENTROID (the lamp head, 4-5 yd up a lamppost), never the model
-                        // origin at the base of the pole. `bounds` is the fallback for a name-route hit
-                        // whose glass we can't find — see `fire_light::lamp_position`.
-                        let batches: Vec<benilla_formats::EmissiveBatch<'_>> = submeshes
-                            .iter()
-                            .map(|s| benilla_formats::EmissiveBatch::from(&*s.geometry))
-                            .collect();
-                        let bbox = bounds.as_ref().map(|b| (b.bbox_min, b.bbox_max));
-                        benilla_formats::synthesize_lamp_light(&path, &batches, bbox)
-                            .map(|l| (l.position, l.bone, l.color, l.intensity, false, None))
-                    });
+                        },
+                    )
+                })
+                .or_else(|| {
+                    // MONKEY (lamp lights): a lamppost/lantern/chandelier authors NO particle emitter
+                    // at all — its glow is an UNLIT (render-flag 0x01) glass geoset. The rule reads the
+                    // already-built render batches, so nothing extra is parsed; the position it returns
+                    // is that geoset's CENTROID (the lamp head, 4-5 yd up a lamppost), never the model
+                    // origin at the base of the pole. `bounds` is the fallback for a name-route hit
+                    // whose glass we can't find — see `fire_light::lamp_position`.
+                    let batches: Vec<formats::EmissiveBatch<'_>> = submeshes
+                        .iter()
+                        .map(|s| formats::EmissiveBatch::from(&*s.geometry))
+                        .collect();
+                    let bbox = bounds.as_ref().map(|b| (b.bbox_min, b.bbox_max));
+                    formats::synthesize_lamp_light(&path, &batches, bbox)
+                        .map(|l| (l.position, l.bone, l.color, l.intensity, false, None))
+                });
             if let Some((position, src_bone, color, intensity, flame, spell)) = synth {
                 // The light sits at the FLAME (or the lamp glass), not the model origin: a brazier's
                 // origin is under its bowl, and a light there back-lights the bowl into every
@@ -576,7 +573,7 @@ impl AssetLoader for M2ModelLoader {
             &skeleton_pivots(&skeleton_raw),
         );
         let markers = crate::model::build_markers(
-            &benilla_formats::parse_m2_event_markers(&bytes).unwrap_or_default(),
+            &formats::parse_m2_event_markers(&bytes).unwrap_or_default(),
             &skeleton_pivots(&skeleton_raw),
         );
         let pivots = skeleton_pivots(&skeleton_raw);
@@ -652,13 +649,12 @@ impl AssetLoader for M2ModelLoader {
             // Read before the clip walk: the loader-idle seed resolves through it.
             let playable_animation_lookup =
                 parse_m2_playable_animation_lookup(&bytes).unwrap_or_default();
-            let animation_lookup =
-                benilla_formats::parse_m2_animation_lookup(&bytes).unwrap_or_default();
+            let animation_lookup = formats::parse_m2_animation_lookup(&bytes).unwrap_or_default();
             let mut clips = Vec::new();
             // The loader-idle seed (`0x71019b`): id 0 via the playable lookup, not file slot 0.
             let idle_id = playable_animation_lookup
                 .first()
-                .map_or(0, |p: &benilla_formats::PlayableAnim| p.resolved_id);
+                .map_or(0, |p: &formats::PlayableAnim| p.resolved_id);
             let mut first_seq = None;
             for (i, anim) in sequences.iter().enumerate() {
                 // Every sequence becomes a clip, since the clip is the sequence clock;
@@ -797,7 +793,7 @@ impl AssetLoader for M2ModelLoader {
         }
 
         // Cameras take the meshes' WoW-to-Bevy rotation, so eye and target share their frame.
-        let to_bevy = |c: benilla_formats::M2PortraitCamera| PortraitCamera {
+        let to_bevy = |c: formats::M2PortraitCamera| PortraitCamera {
             eye: wow_to_bevy(c.position),
             target: wow_to_bevy(c.target),
             roll: c.roll,
@@ -806,9 +802,9 @@ impl AssetLoader for M2ModelLoader {
             far: c.far_clip,
         };
         let portrait_camera = parse_m2_portrait_camera(&bytes).map(to_bevy);
-        let camera0 = benilla_formats::parse_m2_camera(&bytes, 0).map(to_bevy);
-        let pane_camera = benilla_formats::parse_m2_camera(&bytes, 1).map(to_bevy);
-        let cameras: Vec<PaneCamera> = benilla_formats::parse_m2_pane_cameras(&bytes)
+        let camera0 = formats::parse_m2_camera(&bytes, 0).map(to_bevy);
+        let pane_camera = formats::parse_m2_camera(&bytes, 1).map(to_bevy);
+        let cameras: Vec<PaneCamera> = formats::parse_m2_pane_cameras(&bytes)
             .into_iter()
             .map(|c| PaneCamera {
                 camera_type: c.camera_type,
@@ -817,14 +813,14 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
 
-        let string_anchors = benilla_formats::parse_m2_string_anchors(&bytes).map(|a| {
+        let string_anchors = formats::parse_m2_string_anchors(&bytes).map(|a| {
             [
                 (a.top.0, wow_to_bevy(a.top.1)),
                 (a.bottom.0, wow_to_bevy(a.bottom.1)),
             ]
         });
 
-        let cch_marker = benilla_formats::parse_m2_cch_marker(&bytes).map(|(_, p)| wow_to_bevy(p));
+        let cch_marker = formats::parse_m2_cch_marker(&bytes).map(|(_, p)| wow_to_bevy(p));
 
         // `GlobalModelFlags` sits at MD20 `+0x10`, outside every sectioned parser.
         let global_flags = bytes

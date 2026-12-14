@@ -33,7 +33,7 @@ fn load_unit_frames(s: &UiScript) {
 /// The stock unit frames driven by snapshots: bar fill, the target's hide and show, a late name.
 #[test]
 fn shipped_unit_frames_drive_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -249,7 +249,7 @@ fn extracted_text_height(s: &mut UiScript, text: &str) -> Option<f32> {
 /// (`CombatFeedback.lua:2-4`). The frame takes only `arg1 == "player"` (`PlayerFrame.lua:88-91`).
 #[test]
 fn unit_combat_drives_the_player_hit_indicator() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -343,7 +343,7 @@ fn unit_combat_drives_the_player_hit_indicator() {
 /// opens the SELF popup on a right click: no menu solo, the leader's rows in a party.
 #[test]
 fn left_clicking_the_player_frame_targets_self() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -487,7 +487,7 @@ fn left_clicking_the_player_frame_targets_self() {
 /// `DropDownList2`) and clicks Skull; the mark queues against the menu's unit.
 #[test]
 fn raid_mark_clicks_through_the_nested_level() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -599,7 +599,7 @@ fn raid_mark_clicks_through_the_nested_level() {
 /// colour, and a corpse or `UnitLevel` −1 (hostile, 10+ up) shows the skull instead.
 #[test]
 fn shipped_target_frame_runs_the_level_law() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::PlayerReqState;
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -784,7 +784,7 @@ fn shipped_target_frame_runs_the_level_law() {
 /// needs a side, and `igPVPUpdate` sounds on `UNIT_FACTION`, not on every repaint.
 #[test]
 fn pvp_icon_follows_the_three_branch_law() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -900,7 +900,7 @@ fn plate_color(s: &mut UiScript) -> [f32; 4] {
 /// A friendly player's plate is green when PvP-flagged, else blue (`TargetFrame.lua:163-172`).
 #[test]
 fn flagged_friendly_player_plate_is_green() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -950,8 +950,8 @@ fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
 
     /// `UNIT_FIELD_BYTES_0`, absolute descriptor index.
     const BYTES_0: u16 = 36;
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1002,7 +1002,7 @@ fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
 /// and `UNIT_CLASSIFICATION_CHANGED` alone repaints it.
 #[test]
 fn target_frame_border_follows_the_classification_law() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1119,7 +1119,7 @@ fn target_frame_border_follows_the_classification_law() {
 /// frames down (`PlayerFrame.xml:50-55`), the target's bars drop one (`TargetFrame.lua:32-34`).
 #[test]
 fn the_ring_art_paints_over_the_bars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1181,7 +1181,7 @@ fn the_ring_art_paints_over_the_bars() {
 /// The same on the party member frames, which reach it through their own template.
 #[test]
 fn the_party_art_paints_over_the_bars() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
@@ -1301,7 +1301,7 @@ fn the_party_art_paints_over_the_bars() {
 /// text lights on `UnitHealth("target") <= 0` (`TargetFrame.lua:221`).
 #[test]
 fn a_feigning_target_paints_empty_bars_and_the_dead_text() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1394,7 +1394,7 @@ fn a_feigning_target_paints_empty_bars_and_the_dead_text() {
 /// ring, swords and disc; resting wins when both hold, and neither clears them all.
 #[test]
 fn the_player_frame_flashes_zzz_while_resting() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1491,7 +1491,7 @@ fn the_player_frame_flashes_zzz_while_resting() {
 /// of its own layer.
 #[test]
 fn the_rest_badge_covers_the_level_number() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1544,7 +1544,7 @@ fn the_rest_badge_covers_the_level_number() {
 /// region (`TargetFrame.xml:486-487` names undeclared ones); a hover there shows the unit tooltip.
 #[test]
 fn status_bar_text_paints_the_player_numerals_but_not_the_targets() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1689,7 +1689,7 @@ fn status_bar_text_paints_the_player_numerals_but_not_the_targets() {
 /// (`PetFrame.xml:87-104`).
 #[test]
 fn no_two_numeral_strings_overlap_on_any_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);
@@ -1759,7 +1759,7 @@ fn no_two_numeral_strings_overlap_on_any_frame() {
 /// (`TipBuddy.lua:2770-2773`), so the stock `this`-shaped names must exist.
 #[test]
 fn the_unit_frame_hover_hooks_carry_the_references_names() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_unit_frames(&s);
 
@@ -1802,7 +1802,7 @@ fn the_unit_frame_hover_hooks_carry_the_references_names() {
 /// 4×4 sheet; its row divides by `ROWS`, not `COLUMNS`, which is harmless at 4×4.
 #[test]
 fn the_raid_mark_helper_maps_each_index_to_its_cell() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_unit_frames(&s);
     s.run(r#"RTMark = UIParent:CreateTexture("RTMark", "OVERLAY")"#)
@@ -1840,7 +1840,7 @@ fn the_raid_mark_helper_maps_each_index_to_its_cell() {
 /// own seat, and that we are grouped.
 #[test]
 fn the_player_frame_wears_the_leader_and_master_looter_icons() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{PartyMemberInfo, PartyState};
 
     let mut s = UiScript::new().unwrap();
@@ -1918,7 +1918,7 @@ fn the_player_frame_wears_the_leader_and_master_looter_icons() {
 /// reference's own, so additions pass and only an absence fails.
 #[test]
 fn the_unit_frames_publish_every_name_the_reference_declares() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_unit_frames(&s);
 
@@ -2018,7 +2018,7 @@ fn the_unit_frames_publish_every_name_the_reference_declares() {
 /// target shows without a re-target.
 #[test]
 fn the_target_leader_crown_follows_player_flags_changed() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_unit_frames(&s);

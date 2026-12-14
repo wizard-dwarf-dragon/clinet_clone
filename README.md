@@ -74,7 +74,7 @@ structure updates its diagram in the same commit.
 - The renderer-interface design (Model, Controller, View) accepted.
 
 **Next**, each step checked in game before the next one starts:
-1. **M**: the renderer's records and shared scene inputs (`benilla-render`), the first code built on
+1. **M**: the renderer's records and shared scene inputs (`render-records`), the first code built on
    the new design.
 2. **L3 and L4**: our own GPU sun shadows out to the view distance, and light shadows that include
    moving characters.

@@ -64,7 +64,7 @@ impl Plugin for UiMacroPlugin {
 }
 
 /// Build the icon catalogs once per VM, in **one** walk of the chain's `Interface\Icons\` names
-/// ([`benilla_formats::load_macro_icon_catalog`]): 1.12's own `Spell_`/`Ability_` chooser list, and
+/// ([`formats::load_macro_icon_catalog`]): 1.12's own `Spell_`/`Ability_` chooser list, and
 /// the two buckets the modern enumeration serves behind `IconDataProviderMixin` (the same spell
 /// names as uppercase basenames, plus the `INV_*` item icons 1.12's filter drops).
 ///
@@ -87,7 +87,7 @@ fn load_icon_catalog(
     }
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_macro_icon_catalog(&mut chain)
+        formats::load_macro_icon_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

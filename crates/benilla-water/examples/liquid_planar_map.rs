@@ -11,15 +11,15 @@
 use std::io::Write;
 use std::time::Instant;
 
-use benilla_formats::{adt_liquids, LiquidMesh};
 use benilla_water::PlanarMap;
+use formats::{adt_liquids, LiquidMesh};
 
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (map, out) = (a[0].clone(), a[1].clone());
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
-    let tiles = benilla_formats::MapTiles::load(&mut chain, &map)?;
+    let data = formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
+    let mut chain = formats::open_chain(&data)?;
+    let tiles = formats::MapTiles::load(&mut chain, &map)?;
 
     let t0 = Instant::now();
     let mut water: Vec<LiquidMesh> = Vec::new();
@@ -33,11 +33,11 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let t_read = t0.elapsed();
-    let areas = benilla_formats::load_area_table_catalog(&mut chain)?;
+    let areas = formats::load_area_table_catalog(&mut chain)?;
     let mut names = std::collections::BTreeMap::new();
     for bytes in &bytes_all {
         let mut cur = std::io::Cursor::new(bytes.as_slice());
-        let Ok(benilla_adt::ParsedAdt::Root(root)) = benilla_adt::parse_adt(&mut cur) else {
+        let Ok(adt::ParsedAdt::Root(root)) = adt::parse_adt(&mut cur) else {
             continue;
         };
         for mcnk in &root.mcnk_chunks {

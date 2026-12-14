@@ -72,7 +72,7 @@ impl Drop for Fixtures {
 /// painting.
 #[test]
 fn the_render_column_can_fail() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let fx = Fixtures::new("cannotfail");
     // Paints: a texture on a window of its own.
     fx.addon(
@@ -166,9 +166,9 @@ fn the_render_column_can_fail() {
 /// Bagnon builds its own window of item-slot buttons.
 #[test]
 fn omnicc_and_bagnon_come_out_on_opposite_sides() {
-    benilla_formats::wow_data_or_skip!();
-    // A skip the gate can refuse (`benilla_formats::install`).
-    let corpus = benilla_formats::addon_corpus_or_skip!();
+    formats::wow_data_or_skip!();
+    // A skip the gate can refuse (`formats::install`).
+    let corpus = formats::addon_corpus_or_skip!();
     // Symlinked into a small root: the full corpus sweep is the `addon_harness` example's job.
     let fx = Fixtures::new("oracle");
     for name in ["!OmniCC", "Bagnon", "Bagnon_Core", "Bagnon_Forever"] {

@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use benilla_protocol::messages::{self, opcode};
 use benilla_protocol::{SessionEvent, WorldWriter};
-use benilla_srp::vanilla_header::HeaderCrypto;
-use benilla_srp::{
-    password_verifier, NormalizedString, GENERATOR, LARGE_SAFE_PRIME_LITTLE_ENDIAN,
-    SESSION_KEY_LENGTH,
-};
 use crossbeam_channel::{Receiver, Sender};
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
+use srp::vanilla_header::HeaderCrypto;
+use srp::{
+    password_verifier, NormalizedString, GENERATOR, LARGE_SAFE_PRIME_LITTLE_ENDIAN,
+    SESSION_KEY_LENGTH,
+};
 
 use super::{run, Cycle, LoginRequest, Parks, PingClock};
 use crate::net::{CharRequest, RealmRequest};

@@ -10,10 +10,10 @@
 //! [`commit`] through `SetSelection` (`0x493540`), the attack acquire (`0x612df0` at `0x6130b5`),
 //! the ATTACKERSTATEUPDATE acquire (`0x6259c9`–`0x6259fe`) and the 41 yd range.
 
-use benilla_formats::CreatureTypeFlags;
 use benilla_protocol::{guid, EntityKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use formats::CreatureTypeFlags;
 
 use crate::creature_anim::{Engaged, SwingMessage};
 use crate::names::NameCache;
@@ -193,7 +193,7 @@ pub(super) fn load_creature_types(mut commands: Commands, world_assets: Option<R
         return;
     };
     let mut chain = world_assets.chain.lock_recover();
-    match benilla_formats::load_creature_type_flags(&mut chain) {
+    match formats::load_creature_type_flags(&mut chain) {
         Ok(flags) => {
             info!("creature types: {} rows", flags.len());
             commands.insert_resource(CreatureTypes(flags));

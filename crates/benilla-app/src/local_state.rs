@@ -2,7 +2,7 @@
 //! this module is the only place that computes a path into it; each path fn's doc says what it
 //! holds. The 1.12 client is portable the same way, its `WTF/` and `Cache/` in its own folder.
 //!
-//! Resolution, in order, the same shape as [`benilla_formats::wow_data`]:
+//! Resolution, in order, the same shape as [`formats::wow_data`]:
 //! 1. `$BENILLA_HOME`.
 //! 2. `<project folder>/benilla-config/`, dev builds only: a shipped binary must not carry the
 //!    build machine's source tree.

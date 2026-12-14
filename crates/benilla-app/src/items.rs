@@ -197,7 +197,7 @@ pub(crate) struct HeldTemplate {
 /// `SpellItemEnchantment.dbc`, for the weapon glow ([`crate::entities::item_glow`]) and the
 /// tooltip enchant line ([`crate::ui_items`]). Optional: absent, neither draws.
 #[derive(Resource)]
-pub(crate) struct Enchants(pub(crate) benilla_formats::EnchantCatalog);
+pub(crate) struct Enchants(pub(crate) formats::EnchantCatalog);
 
 /// One enchant slot: `(slot index, id, charges, remaining ms)`. The id is signed: the sign picks
 /// the line's colour only, and `abs(id)` names the DBC row (`0x52c9f9`).
@@ -275,7 +275,7 @@ fn enchant_lines_quiet(
 /// `ItemRandomProperties.dbc`, the random-suffix roll: a name suffix and tooltip enchant slots
 /// 2..6 (`0x52b7e0`). Optional: absent, names stay unsuffixed.
 #[derive(Resource)]
-pub(crate) struct RandomProperties(pub(crate) benilla_formats::RandomPropertyCatalog);
+pub(crate) struct RandomProperties(pub(crate) formats::RandomPropertyCatalog);
 
 /// The item's display name, the reference's one formatter `0x5d8b00(entry, randomPropertyId)`:
 /// `ITEM_SUFFIX_TEMPLATE` (`"%s %s"`) with the roll's suffix, or the plain name when the id names
@@ -294,12 +294,12 @@ pub(crate) fn item_display_name(
 /// The tooltip lines of a roll, for a source with no item object: the reference (`0x52b7bf` to
 /// `0x52b7fb`) copies the row's five enchant ids into slots 2..6 and prints them as its own.
 pub(crate) fn random_property_lines(
-    row: &benilla_formats::RandomProperty,
+    row: &formats::RandomProperty,
     enchants: Option<&Enchants>,
 ) -> Vec<benilla_ui::script::EnchantView> {
     let slots = row.enchants.iter().enumerate().map(|(i, &id)| {
         (
-            benilla_formats::RANDOM_PROPERTY_FIRST_SLOT + i as u8,
+            formats::RANDOM_PROPERTY_FIRST_SLOT + i as u8,
             id as i32,
             0,
             None,
@@ -1001,7 +1001,7 @@ mod tests {
     /// `abs(id)` names the row and the sign only travels (`0x52c9f9`).
     #[test]
     fn enchant_lines_join_named_ids_in_slot_order() {
-        let cat = Enchants(benilla_formats::EnchantCatalog::from_rows(
+        let cat = Enchants(formats::EnchantCatalog::from_rows(
             Default::default(),
             [
                 (2564, "Agility +15".to_string()),
@@ -1038,7 +1038,7 @@ mod tests {
     /// `SpellItemEnchantment` field 23 for three synthetic rows: one that binds, one that binds
     /// AND hides its tooltip line (the Firestone shape), one that does neither.
     fn catalog() -> Enchants {
-        Enchants(benilla_formats::EnchantCatalog::from_rows(
+        Enchants(formats::EnchantCatalog::from_rows(
             HashMap::new(),
             HashMap::new(),
             HashMap::from([(11, 0x1), (12, 0x1 | 0x2), (13, 0x0)]),

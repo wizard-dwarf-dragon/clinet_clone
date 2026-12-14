@@ -11,10 +11,10 @@
 //! the entity sits at the pivot with the rebuilt basis as its rotation.
 
 use benilla_assets::BillboardInfo;
-use benilla_formats::{BillboardKind, BoneScaleAnim};
 use bevy::math::{Affine3A, Mat3A, Vec3A};
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
+use formats::{BillboardKind, BoneScaleAnim};
 
 use crate::view::WorldCamera;
 
@@ -142,12 +142,12 @@ impl BillboardCard {
 /// the bone and drops only its orientation, so a mount carries its rider without rocking them.
 /// The reference's row K is our column K, both the image of basis vector K.
 pub(crate) fn parent_arm_matrix(
-    arm: benilla_formats::ParentArm,
+    arm: formats::ParentArm,
     parent: Affine3A,
     root: Affine3A,
     pivot: Vec3,
 ) -> Affine3A {
-    use benilla_formats::ParentBasis;
+    use formats::ParentBasis;
     // `0x714bdb`'s unit guard: a degenerate axis is left as it is.
     const UNIT_EPS: f32 = 1.0 / (1 << 22) as f32;
     // `0x80c5c8`, the ratio leg's own constant, not the unit eps above.
@@ -242,7 +242,7 @@ pub struct BillboardJointRig {
     parents: Vec<i16>,
     kinds: Vec<Option<BillboardKind>>,
     /// Bone flags `0x1/0x2/0x4` per joint: the HandArrow/Bullet helpers, every mount's rider seat.
-    arms: Vec<Option<benilla_formats::ParentArm>>,
+    arms: Vec<Option<formats::ParentArm>>,
     /// Each bone's bind local translation, the pivot the arm preserves; the animated local is not
     /// interchangeable, as the reference rotates it by the new basis.
     binds: Vec<Vec3>,
@@ -954,7 +954,7 @@ mod tests {
     /// pivot-preserving tail.
     #[test]
     fn the_parent_arm_legs_match_their_byte_definitions() {
-        use benilla_formats::{ParentArm, ParentBasis};
+        use formats::{ParentArm, ParentBasis};
         let pivot = Vec3::new(0.0, 2.0, 0.0);
         let parent = Affine3A::from_scale_rotation_translation(
             Vec3::new(1.0, 2.0, 4.0),
@@ -1075,9 +1075,9 @@ mod tests {
                     parent: 0,
                     local_translation: Vec3::Y,
                     billboard: None,
-                    parent_arm: Some(benilla_formats::ParentArm {
+                    parent_arm: Some(formats::ParentArm {
                         ignore_translate: false,
-                        basis: benilla_formats::ParentBasis::RootDirection,
+                        basis: formats::ParentBasis::RootDirection,
                     }),
                 },
             ],
@@ -1152,9 +1152,9 @@ mod tests {
                     parent: -1,
                     local_translation: Vec3::ZERO,
                     billboard: None,
-                    parent_arm: Some(benilla_formats::ParentArm {
+                    parent_arm: Some(formats::ParentArm {
                         ignore_translate: false,
-                        basis: benilla_formats::ParentBasis::RootDirection,
+                        basis: formats::ParentBasis::RootDirection,
                     }),
                 }],
                 spine_bone: None,

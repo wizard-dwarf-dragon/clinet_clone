@@ -1,5 +1,5 @@
 //! [`WorldPlugins`]: the world engine as one plugin group, instruments left to the program. The
-//! order is the client's own, so the client and `benilla-worldview` stay diffable.
+//! order is the client's own, so the client and `world-viewer` stay diffable.
 
 use avian3d::prelude::*;
 use bevy::app::PluginGroupBuilder;

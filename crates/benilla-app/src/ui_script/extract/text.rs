@@ -560,7 +560,7 @@ mod caret_tests {
 
     #[test]
     fn an_empty_focused_multi_line_box_draws_its_whole_caret() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let app = app_with_focused_box("");
         assert_whole(&caret(&app));
     }
@@ -568,7 +568,7 @@ mod caret_tests {
     /// After a trailing break the caret stands on the line the break opened, below the text.
     #[test]
     fn a_caret_after_a_trailing_newline_is_drawn_whole_below_the_text() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let one = caret(&app_with_focused_box("abc"));
         let after = caret(&app_with_focused_box("abc\n"));
         assert_whole(&after);
@@ -585,7 +585,7 @@ mod caret_tests {
     /// cuts them.
     #[test]
     fn a_focused_multi_line_boxs_last_line_keeps_its_descenders() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let app = app_with_focused_box("gjpqy");
         let quads = &app.world().resource::<UiQuads>().quads;
         let glyphs: Vec<&UiQuad> = quads.iter().filter(|q| q.texture.is_some()).collect();
@@ -707,7 +707,7 @@ mod icon_tests {
     /// `GetStringWidth` counts all three.
     #[test]
     fn a_coin_string_draws_three_coins_and_measures_them() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
         let s = script(
             &atlas,
@@ -754,7 +754,7 @@ mod icon_tests {
     /// the text; an unknown name takes no room and draws nothing.
     #[test]
     fn a_registered_atlas_draws_and_an_unknown_one_does_not() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
         let s = script(
             &atlas,
@@ -795,7 +795,7 @@ mod icon_tests {
     /// text, so the registration itself drops the stale width.
     #[test]
     fn an_atlas_registered_after_the_measure_widens_the_text() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
         let s = script(
             &atlas,
@@ -826,7 +826,7 @@ mod icon_tests {
     /// An icon whose art the archives lack draws nothing; the glyphs after it keep their place.
     #[test]
     fn an_icon_with_no_art_keeps_its_room() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
         let s = script(
             &atlas,

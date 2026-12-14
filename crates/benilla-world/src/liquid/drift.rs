@@ -14,7 +14,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::Submersion;
+use formats::Submersion;
 
 use crate::particles::buffer::{
     begin_effect_frame, EffectBlend, EffectDrawSpec, EffectFog, EffectLighting, EffectQuads,

@@ -22,7 +22,7 @@ fn setup() -> UiScript {
 
 #[test]
 fn the_challenge_popup_shows_the_name_and_accept_queues_the_accept() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event(
         "DUEL_REQUESTED",
@@ -49,7 +49,7 @@ fn the_challenge_popup_shows_the_name_and_accept_queues_the_accept() {
 /// Escape runs a `hideOnEscape` popup's OnCancel (`StaticPopup.lua:1884`), so it declines too.
 #[test]
 fn decline_and_escape_both_cancel() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("DUEL_REQUESTED", vec![ScriptValue::Str("Twomage".into())]);
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
@@ -64,7 +64,7 @@ fn decline_and_escape_both_cancel() {
 /// `DUEL_OUTOFBOUNDS` has no buttons and a 10 s timeout; `StaticPopup_OnUpdate` renders the count.
 #[test]
 fn out_of_bounds_counts_down_and_inbounds_dismisses_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("DUEL_OUTOFBOUNDS", vec![]);
     assert!(s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
@@ -94,7 +94,7 @@ fn out_of_bounds_counts_down_and_inbounds_dismisses_it() {
 /// `DUEL_FINISHED` hides both popups (`UIParent.lua:390`); a hide runs no OnCancel, so no decline.
 #[test]
 fn finishing_sweeps_both_dialogs_silently() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("DUEL_REQUESTED", vec![ScriptValue::Str("Twomage".into())]);
     assert!(s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
@@ -117,7 +117,7 @@ fn finishing_sweeps_both_dialogs_silently() {
 /// The four 1.12 duel verbs; `StartDuel` and `StartDuelUnit` pass their argument to the app.
 #[test]
 fn the_era_globals_queue_their_intents() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("AcceptDuel(); CancelDuel(); StartDuel('Onerogue'); StartDuelUnit('target')")
         .unwrap();

@@ -54,7 +54,7 @@ fn close(a: f32, b: f32) -> bool {
 
 #[test]
 fn injected_lines_render_in_the_pinned_colors() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     // The app's color table as 0..1 floats: SAY FFFFFF, SYSTEM FFFF00, LOOT 00AA00.
     s.add_chat_message("ChatFrame1", "[Tri] says: hi", 1.0, 1.0, 1.0);
@@ -91,7 +91,7 @@ fn injected_lines_render_in_the_pinned_colors() {
 
 #[test]
 fn newest_line_sits_at_the_bottom() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.add_chat_message("ChatFrame1", "older", 1.0, 1.0, 1.0);
     s.add_chat_message("ChatFrame1", "newer", 1.0, 1.0, 1.0);
@@ -114,7 +114,7 @@ fn newest_line_sits_at_the_bottom() {
 /// bottom: every scroll entry reaches the re-arm at `0x788b80` or the relayout's `0x788af0`.
 #[test]
 fn wheel_scroll_re_arms_the_fade_then_freezes_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.run("ChatFrame1:SetTimeVisible(0); ChatFrame1:SetFadeDuration(4)")
         .unwrap();
@@ -145,7 +145,7 @@ fn wheel_scroll_re_arms_the_fade_then_freezes_it() {
 
 #[test]
 fn input_editbox_enter_drains_the_typed_line() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     assert!(s.focus_editbox("ChatFrameEditBox"), "the edit box focuses");
     assert!(s.has_keyboard_focus(), "focus gates the world's keys");
@@ -168,7 +168,7 @@ fn input_editbox_enter_drains_the_typed_line() {
 
 #[test]
 fn input_escape_closes_without_submitting() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     assert!(s.focus_editbox("ChatFrameEditBox"));
     s.char_input("hello");
@@ -180,7 +180,7 @@ fn input_escape_closes_without_submitting() {
 /// The stock chat box edits, and Up/Down walk its history and back to the draft.
 #[test]
 fn chat_box_arrows_edit_and_history_recalls() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{EditAction, EditUnit};
     let mut s = chat_frame();
     assert!(s.focus_editbox("ChatFrameEditBox"));
@@ -241,7 +241,7 @@ fn chat_box_arrows_edit_and_history_recalls() {
 /// only over empty sky, which leaves no left-click way to drop one over ground.
 #[test]
 fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{
         ContainerSlot, ContainerState, SpellBookState, SpellSlotView, SpellTabView,
     };
@@ -361,7 +361,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
 /// (`.rdata 0x804710`): every kind agrees to the byte, and `id` is its registry slot.
 #[test]
 fn chat_type_info_matches_the_host_color_table() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::ui_chat::{default_color, ChatEventKind as K};
 
     /// Each modeled kind, its `ChatTypeInfo` key and its registry id.
@@ -424,7 +424,7 @@ fn chat_type_info_matches_the_host_color_table() {
 
 #[test]
 fn chat_type_info_has_the_references_shape() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
 
     let count: i64 = s
@@ -496,7 +496,7 @@ fn chat_type_info_has_the_references_shape() {
 /// (`ChatFrame.lua:1370`), so every `CHAT_MSG_*` we fire must name one of its keys.
 #[test]
 fn fired_event_names_are_all_chat_type_info_keys() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::ui_chat::{event_name, ChatEventKind as K};
 
     let s = chat_frame();
@@ -517,7 +517,7 @@ fn fired_event_names_are_all_chat_type_info_keys() {
 /// `NUM_CHAT_WINDOWS` is 7 (`ChatFrame.lua:5`), and addons index all seven windows unguarded.
 #[test]
 fn every_window_num_chat_windows_promises_is_a_real_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
     assert_eq!(s.eval::<i64>("return NUM_CHAT_WINDOWS").unwrap(), 7);
     for i in 1..=7 {
@@ -534,7 +534,7 @@ fn every_window_num_chat_windows_promises_is_a_real_frame() {
 /// The `_LazyPig` window walk, verbatim from `LazyPig.lua:1992`.
 #[test]
 fn the_lazypig_window_walk_survives_all_seven_indices() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
     let visible: i64 = s
         .eval(
@@ -553,7 +553,7 @@ fn the_lazypig_window_walk_survives_all_seven_indices() {
 /// `SHOWN 0`); ChatFrame1 and 2 carry `isDocked`, which the stock dock code reads.
 #[test]
 fn the_undocked_windows_are_hidden_and_carry_no_is_docked() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
     for i in 1..=2 {
         let docked: bool = s
@@ -590,7 +590,7 @@ fn the_undocked_windows_are_hidden_and_carry_no_is_docked() {
 
 #[test]
 fn get_chat_window_info_shown_matches_the_shipped_frames() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
     for i in 1..=7 {
         let agrees: bool = s
@@ -609,7 +609,7 @@ fn get_chat_window_info_shown_matches_the_shipped_frames() {
 
 #[test]
 fn a_line_added_to_chat_frame3_lands_in_chat_frame3_only() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.add_chat_message("ChatFrame1", "a real line", 1.0, 1.0, 1.0);
     s.run("ChatFrame3:AddMessage('Radar: debug', 1, 1, 0)")
@@ -633,7 +633,7 @@ fn a_line_added_to_chat_frame3_lands_in_chat_frame3_only() {
 /// `FCF_DockUpdate` hides every docked window, leaving the undocked one as it was.
 #[test]
 fn fcf_select_dock_frame_selects_by_frame_and_leaves_an_undocked_one_alone() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = chat_frame();
     s.run("FCF_SelectDockFrame(ChatFrame2)").unwrap();
     let (one, two): (bool, bool) = (
@@ -674,7 +674,7 @@ fn fcf_select_dock_frame_selects_by_frame_and_leaves_an_undocked_one_alone() {
 /// With the cursor away, `FCF_OnUpdate` writes no tab alpha: a sentinel alpha survives ten ticks.
 #[test]
 fn an_idle_dock_stops_rewriting_the_tab_alpha_every_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.mouse_move(1500.0, 850.0); // far from the dock, so no hover
     for _ in 0..8 {
@@ -699,7 +699,7 @@ fn an_idle_dock_stops_rewriting_the_tab_alpha_every_frame() {
 /// The control: a stationary hover past `CHAT_TAB_SHOW_DELAY` still fades the selected tab in.
 #[test]
 fn hovering_the_dock_still_reveals_the_tabs() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.mouse_move(1500.0, 850.0);
     for _ in 0..4 {
@@ -733,7 +733,7 @@ fn hovering_the_dock_still_reveals_the_tabs() {
 /// (`ChatFrame.lua:1508-1513`), so a sentinel `flashTimer` survives; scrolled up, it blinks.
 #[test]
 fn a_chat_view_at_the_bottom_stops_rewriting_the_flash() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     for t in ["L0", "L1", "L2"] {
         s.add_chat_message("ChatFrame1", t, 1.0, 1.0, 1.0);
@@ -788,7 +788,7 @@ fn a_chat_view_at_the_bottom_stops_rewriting_the_flash() {
 /// clock is driven: calling `FCF_OnUpdate()` by hand would skip that visibility gate.
 #[test]
 fn selecting_the_combat_log_keeps_the_dock_driver_running() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     let (x, y): (f32, f32) = s
         .eval(
@@ -833,7 +833,7 @@ fn selecting_the_combat_log_keeps_the_dock_driver_running() {
 
 #[test]
 fn the_dock_still_fades_out_with_the_combat_log_selected() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     let (x, y): (f32, f32) = s
         .eval(
@@ -873,7 +873,7 @@ fn the_dock_still_fades_out_with_the_combat_log_selected() {
 
 #[test]
 fn the_combat_log_window_runs_its_own_bottom_button_blink() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.run("FCF_SelectDockFrame(ChatFrame2)").unwrap();
     for i in 0..40 {
@@ -900,7 +900,7 @@ fn the_combat_log_window_runs_its_own_bottom_button_blink() {
 
 #[test]
 fn the_chat_menu_builds_its_rows_on_the_references_kit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in [
@@ -969,7 +969,7 @@ fn the_chat_menu_builds_its_rows_on_the_references_kit() {
 /// fades it to `DEFAULT_CHATFRAME_ALPHA` and back on every hover (`FloatingChatFrame.lua:873-916`).
 #[test]
 fn a_glass_windows_plate_fades_in_on_every_hover() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = chat_frame();
     s.mouse_move(1500.0, 850.0);
     for _ in 0..4 {
@@ -1014,7 +1014,7 @@ fn a_glass_windows_plate_fades_in_on_every_hover() {
 
 #[test]
 fn a_glass_windows_plate_fades_in_on_every_hover_under_the_full_manifest() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
@@ -1102,7 +1102,7 @@ fn a_glass_windows_plate_fades_in_on_every_hover_under_the_full_manifest() {
 /// shipped manifest, with `install_chat_plate_guard`, must not.
 #[test]
 fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     fn drive(s: &mut UiScript) -> (f64, f64, f64) {
         let (x, y): (f32, f32) = s
             .eval(
@@ -1192,7 +1192,7 @@ fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
 /// `0x15`: the server toggles the flag. Either half alone passes with the seam between them broken.
 #[test]
 fn the_stock_afk_and_dnd_commands_reach_the_wire() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use crate::net::ChatKind;
     use crate::ui_chat::edit::SendType;
 

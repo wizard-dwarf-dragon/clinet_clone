@@ -2,7 +2,7 @@
 //! `Spells\Enchantments` models hung on the item's own model, not the wearer's body.
 //!
 //! The chain is `ItemDisplayInfo` column 22, then `ItemVisuals`, then five `ItemVisualEffects`
-//! models ([`benilla_formats::ItemVisualCatalog`]). The held-item attach passes the display's own
+//! models ([`formats::ItemVisualCatalog`]). The held-item attach passes the display's own
 //! id (`0x47a200` into `0x4798c0`, attaching at `0x479700` when it is above 0); the helm, shoulder
 //! and quiver sites pass a literal 0, so on a body only hand items glow, and the ammo lane
 //! (`0x479f40`) passes its own. `0x479700` hangs effect i on the item model's attachment id i
@@ -11,8 +11,8 @@
 
 use std::collections::HashMap;
 
-use benilla_formats::{EnchantCatalog, ItemVisualCatalog, ITEM_VISUAL_SLOTS};
 use bevy::prelude::*;
+use formats::{EnchantCatalog, ItemVisualCatalog, ITEM_VISUAL_SLOTS};
 
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;

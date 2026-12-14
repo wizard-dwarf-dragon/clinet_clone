@@ -52,7 +52,7 @@ fn drawn_textures(s: &mut UiScript) -> Vec<String> {
 /// `getglobal(this:GetName().."Text")`.
 #[test]
 fn a_check_button_from_the_template_names_its_label_after_the_caller() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run(r#"MyCheck = CreateFrame("CheckButton", "MyCheck", UIParent, "UICheckButtonTemplate")"#)
         .unwrap();
@@ -87,7 +87,7 @@ fn a_check_button_from_the_template_names_its_label_after_the_caller() {
 
 #[test]
 fn the_templated_check_button_draws_the_reference_checkbox_art() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(
         r#"MyCheck = CreateFrame("CheckButton", "MyCheck", UIParent, "UICheckButtonTemplate")
@@ -127,7 +127,7 @@ fn the_templated_check_button_draws_the_reference_checkbox_art() {
 
 #[test]
 fn a_templated_check_button_toggles_before_its_on_click_runs() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run(
         r#"MyCheck = CreateFrame("CheckButton", "MyCheck", UIParent, "UICheckButtonTemplate")
@@ -164,7 +164,7 @@ fn a_templated_check_button_toggles_before_its_on_click_runs() {
 /// which the loader expands, and its `<ButtonText>` still publishes as `$parentText`.
 #[test]
 fn a_panel_button_from_the_template_labels_and_paints() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(
         r#"MyBtn = CreateFrame("Button", "MyBtn", UIParent, "UIPanelButtonTemplate")
@@ -196,7 +196,7 @@ fn a_panel_button_from_the_template_labels_and_paints() {
 /// Its OnClick is `HideUIPanel(this:GetParent())` (`UIPanelTemplates.xml:96-98`).
 #[test]
 fn the_templated_close_button_hides_the_frame_it_sits_on() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run(
         r#"MyPanel = CreateFrame("Frame", "MyPanel", UIParent)
@@ -226,7 +226,7 @@ fn the_templated_close_button_hides_the_frame_it_sits_on() {
 /// text, not a layer (`UIPanelTemplates.xml:226-278`).
 #[test]
 fn an_input_box_from_the_template_carries_its_border_and_takes_text() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(
         r#"MyBox = CreateFrame("EditBox", "MyBox", UIParent, "InputBoxTemplate")
@@ -260,7 +260,7 @@ fn an_input_box_from_the_template_carries_its_border_and_takes_text() {
 /// `<ThumbTexture>` must publish as a global.
 #[test]
 fn a_scroll_frame_from_the_template_wires_its_bar_two_parents_deep() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(
         r#"MyScroll = CreateFrame("ScrollFrame", "MyScroll", UIParent, "UIPanelScrollFrameTemplate")
@@ -336,7 +336,7 @@ fn a_scroll_frame_from_the_template_wires_its_bar_two_parents_deep() {
 /// `UICheckButtonTemplate`.
 #[test]
 fn the_options_check_button_resolves_its_whole_inheritance_chain() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run(
         r#"MyOpt = CreateFrame("CheckButton", "MyOpt", UIParent, "UIOptionsCheckButtonTemplate")"#,
@@ -377,7 +377,7 @@ fn the_options_check_button_resolves_its_whole_inheritance_chain() {
 /// tabs call it without one from `OnLoad` or `OnShow`; a real `OnLoad` is what sets `this`.
 #[test]
 fn tab_resize_falls_back_to_this_when_no_tab_is_passed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
     let doc = benilla_ui::framexml::parse(
@@ -405,7 +405,7 @@ fn tab_resize_falls_back_to_this_when_no_tab_is_passed() {
 /// which leaves both `SetWidth` calls on it inert, and nothing caps a tab at its window's edge.
 #[test]
 fn the_stock_tab_fits_its_text_on_the_first_show() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     /// `2 * $parentLeft:GetWidth()`: the template's two 20-unit end slices.
     const SIDES: f64 = 40.0;
     let mut s = harness();

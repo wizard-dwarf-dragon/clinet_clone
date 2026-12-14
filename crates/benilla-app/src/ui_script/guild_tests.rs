@@ -211,7 +211,7 @@ fn colour(s: &UiScript, region: &str) -> (f64, f64, f64) {
 
 #[test]
 fn the_guild_tab_opens_the_roster_and_asks_for_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     assert_eq!(
         s.eval::<i64>("return FriendsFrameTab3.isDisabled or 0")
@@ -268,7 +268,7 @@ fn the_guild_tab_opens_the_roster_and_asks_for_it() {
 
 #[test]
 fn an_offline_member_keeps_its_columns_and_only_greys() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     assert_eq!(text(&s, "GuildFrameButton3Name"), "Kaplan");
@@ -313,7 +313,7 @@ fn an_offline_member_keeps_its_columns_and_only_greys() {
 
 #[test]
 fn the_page_button_flips_to_the_guild_status_view() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     assert_eq!(
@@ -354,7 +354,7 @@ fn the_page_button_flips_to_the_guild_status_view() {
 
 #[test]
 fn the_last_online_formatter_takes_the_coarsest_unit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     let last = |years, months, days, hours| {
@@ -380,7 +380,7 @@ fn the_last_online_formatter_takes_the_coarsest_unit() {
 
 #[test]
 fn a_row_click_toggles_the_detail_card() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     assert!(!visible(&s, "GuildMemberDetailFrame"));
@@ -424,7 +424,7 @@ fn a_row_click_toggles_the_detail_card() {
 /// The rank comparisons of `FriendsFrame.lua:393-415`; with both arrows dead, they leave the card.
 #[test]
 fn the_detail_buttons_follow_the_rank_comparisons() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
 
@@ -486,7 +486,7 @@ fn the_detail_buttons_follow_the_rank_comparisons() {
 /// (`GUILD_DETAIL_OFFICER_HEIGHT`, `GUILD_DETAIL_NORM_HEIGHT`; `FriendsFrame.lua:370-390`).
 #[test]
 fn the_officer_note_pane_resizes_the_card() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton2:Click()").unwrap();
@@ -516,7 +516,7 @@ fn the_officer_note_pane_resizes_the_card() {
 
 #[test]
 fn an_editable_empty_note_invites_the_click() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton1:Click()").unwrap(); // Tigole's public note is ""
@@ -539,7 +539,7 @@ fn an_editable_empty_note_invites_the_click() {
 /// The guild message dialogs are 420 wide with the wide edit box (`StaticPopup.lua:1581-1587`).
 #[test]
 fn the_note_pane_opens_the_wide_dialog_and_sends_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton2:Click()").unwrap();
@@ -577,7 +577,7 @@ fn the_note_pane_opens_the_wide_dialog_and_sends_it() {
 
 #[test]
 fn the_motd_is_cached_click_to_edit_and_right_gated() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open(&s);
     assert_eq!(text(&s, "GuildFrameNotesText"), "Raid Tuesday at eight.");
@@ -620,7 +620,7 @@ fn the_motd_is_cached_click_to_edit_and_right_gated() {
 
 #[test]
 fn the_pane_buttons_follow_the_rights() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     assert!(enabled(&s, "GuildFrameControlButton"));
@@ -653,7 +653,7 @@ fn the_pane_buttons_follow_the_rights() {
 /// A checkbox's ID is the option index the engine maps to a bit.
 #[test]
 fn the_rank_editor_loads_its_flags_and_arms_accept_on_an_edit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameControlButton:Click()").unwrap();
@@ -710,7 +710,7 @@ fn the_rank_editor_loads_its_flags_and_arms_accept_on_an_edit() {
 
 #[test]
 fn switching_rank_reloads_the_buffer_and_disarms_accept() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameControlButton:Click()").unwrap();
@@ -747,7 +747,7 @@ fn switching_rank_reloads_the_buffer_and_disarms_accept() {
 /// `playersInBotRank` is zero (`:907-918`).
 #[test]
 fn the_rank_buttons_follow_the_count_and_the_bottom_rank() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameControlButton:Click()").unwrap();
@@ -802,7 +802,7 @@ fn the_rank_buttons_follow_the_count_and_the_bottom_rank() {
 
 #[test]
 fn the_column_headers_sort_by_their_own_keys() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     for (header, key) in [
@@ -835,7 +835,7 @@ fn the_column_headers_sort_by_their_own_keys() {
 /// selection before re-filtering (`FriendsFrame.xml:1852`).
 #[test]
 fn the_show_offline_checkbox_is_real_and_drops_the_selection() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     assert!(
@@ -865,7 +865,7 @@ fn the_show_offline_checkbox_is_real_and_drops_the_selection() {
 
 #[test]
 fn the_guild_information_board_is_right_gated() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameGuildInformationButton:Click()").unwrap();
@@ -907,7 +907,7 @@ fn the_guild_information_board_is_right_gated() {
 /// `FriendsFrame_OnHide` closes all three satellites (`FriendsFrame.lua:133-135`).
 #[test]
 fn the_three_satellites_are_exclusive_and_close_with_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton2:Click()").unwrap();
@@ -936,7 +936,7 @@ fn the_three_satellites_are_exclusive_and_close_with_the_window() {
 /// (`FriendsFrame.lua:646-653`); a header sort fires the event without it.
 #[test]
 fn the_roster_event_only_re_requests_when_told_the_roster_is_stale() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open(&s);
 
@@ -963,7 +963,7 @@ fn the_roster_event_only_re_requests_when_told_the_roster_is_stale() {
 /// `InGuildCheck` moves a guildless window off the guild tab (`FriendsFrame.lua:920-931`).
 #[test]
 fn losing_the_guild_falls_back_off_the_guild_tab() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open(&s);
     assert!(visible(&s, "GuildFrame"));
@@ -1005,7 +1005,7 @@ fn losing_the_guild_falls_back_off_the_guild_tab() {
 /// (`UnitPopup.lua:323-330`), which keeps them off a friends-list or `/who` row.
 #[test]
 fn right_clicking_a_roster_row_offers_the_guild_rows() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton2:Click(\"RightButton\")").unwrap();
@@ -1063,7 +1063,7 @@ fn right_clicking_a_roster_row_offers_the_guild_rows() {
 
 #[test]
 fn the_guild_rows_stay_off_a_who_row_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     s.run("ShowWhoPanel()").unwrap();
     // Not our own name: on yourself the menu has no row to show and never opens, so the check
@@ -1088,7 +1088,7 @@ fn the_guild_rows_stay_off_a_who_row_menu() {
 /// `UIParent_OnEvent` raises the invite dialog (`UIParent.lua:296-303`), social window shut or not.
 #[test]
 fn a_guild_invite_raises_its_dialog_without_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     assert!(!visible(&s, "FriendsFrame"), "the window is shut");
 
@@ -1142,7 +1142,7 @@ fn a_guild_invite_raises_its_dialog_without_the_window() {
 /// (`StaticPopup.lua:903`, `:911`).
 #[test]
 fn removing_a_member_names_them_in_the_confirm() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     s.run("GuildFrameButton3:Click()").unwrap();
@@ -1166,7 +1166,7 @@ fn removing_a_member_names_them_in_the_confirm() {
 /// the fixture.
 #[test]
 fn the_rank_flags_binding_answers_thirteen_values_even_when_all_are_nil() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     assert_eq!(
         s.arity("GuildControlGetRankFlags()").unwrap(),
@@ -1193,7 +1193,7 @@ fn the_rank_flags_binding_answers_thirteen_values_even_when_all_are_nil() {
 /// 0x10 and 0x20, out of order, so a `1 << (i - 1)` table reads the wrong bit for each.
 #[test]
 fn each_permission_predicate_reads_the_bit_its_checkbox_owns() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // Checkbox 7, Invite Member, is bit 0x10, which a shift-based table gives checkbox 5, Promote.
     let mut s = UiScript::new().unwrap();
     s.set_guild(GuildState {
@@ -1253,7 +1253,7 @@ fn each_permission_predicate_reads_the_bit_its_checkbox_owns() {
 /// `script::guild` with an empty roster, where only the count is evidence.
 #[test]
 fn the_roster_binding_answers_ten_values_and_the_tenth_is_status() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     assert_eq!(
         s.arity("GetGuildRosterInfo(1)").unwrap(),
@@ -1271,7 +1271,7 @@ fn the_roster_binding_answers_ten_values_and_the_tenth_is_status() {
 
 #[test]
 fn driving_the_guild_windows_raises_no_script_errors() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     open(&s);
     s.run("GuildFrameButton1:Click()").unwrap();
@@ -1292,7 +1292,7 @@ fn driving_the_guild_windows_raises_no_script_errors() {
 
 #[test]
 fn every_list_in_the_window_takes_the_mouse_wheel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     open(&s);
     // The wheel handler is each list's scroll frame's, from `UIPanelScrollFrameTemplate`

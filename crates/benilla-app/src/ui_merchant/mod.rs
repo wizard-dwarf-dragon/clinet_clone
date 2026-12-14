@@ -30,7 +30,7 @@ const BUYBACK_SLOT_FIRST: u32 = 69;
 /// `DurabilityCosts.dbc` and `DurabilityQuality.dbc`, the client's repair prices; absent, every
 /// cost shows 0.
 #[derive(Resource)]
-pub(crate) struct RepairTables(pub(crate) benilla_formats::DurabilityTables);
+pub(crate) struct RepairTables(pub(crate) formats::DurabilityTables);
 
 /// The open vendor and its `SMSG_LIST_INVENTORY` rows, until a close or a disconnect.
 #[derive(Resource, Default)]
@@ -286,7 +286,7 @@ fn resolve_buyback(
 }
 
 /// One item's repair cost, by the reference's `0x4faf30` arithmetic
-/// ([`benilla_formats::DurabilityTables`]), after the price `discount` (`0x4faf8a`).
+/// ([`formats::DurabilityTables`]), after the price `discount` (`0x4faf8a`).
 ///
 /// The one implementation of that arithmetic in the tree. The merchant window reads it for its
 /// repair rows and the purse test; [`crate::ui_char::slot_view`] reads it per equipped slot so
@@ -799,10 +799,10 @@ pub(crate) mod purse_fixture {
 
     /// One level-20 row at 1 copper a point for a sword (weapon subclass 7), and quality 1's
     /// multiplier (row `2·1 + 1`) at 1.
-    fn tables() -> benilla_formats::DurabilityTables {
+    fn tables() -> formats::DurabilityTables {
         let mut row = vec![0u32; 29];
         row[7] = 1;
-        benilla_formats::DurabilityTables::from_rows([(20, row)], [(3, 1.0)])
+        formats::DurabilityTables::from_rows([(20, row)], [(3, 1.0)])
     }
 
     /// The sword's repair in full, and after the two honor steps (`0x612bcf`, `0x612bd7`) an honor
@@ -930,9 +930,9 @@ mod tests {
         const SWORD: u64 = 0x4000_0000_0000_0007;
         const SWORD_ENTRY: u32 = 2488;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let tables = benilla_formats::load_durability_tables(&mut chain).expect("durability");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let tables = formats::load_durability_tables(&mut chain).expect("durability");
         let (factions, template, reps) = crate::target::stormwind_fixture(&mut chain, 9000);
         // A level 20 green sword (class 2, subclass 7) 40 points down.
         let disc = f64::from(0.1f32) + f64::from(0.05f32) + f64::from(0.05f32);

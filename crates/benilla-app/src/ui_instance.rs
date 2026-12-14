@@ -773,9 +773,9 @@ mod tests {
     /// the map we end up on, and the packet never raises the witness. Skips without client data.
     #[test]
     fn both_latch_writers_through_the_real_system() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let maps = formats::load_map_catalog(&mut chain).expect("Map.dbc");
         assert!(maps.is_party_dungeon(36), "Deadmines is InstanceType 1");
         assert!(
             !maps.is_party_dungeon(409),
@@ -870,8 +870,8 @@ mod tests {
     /// composer expects, and matches the copies quoted above. Skips without client data.
     #[test]
     fn every_lockout_token_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

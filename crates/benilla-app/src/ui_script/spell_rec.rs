@@ -4,15 +4,15 @@
 //! **The names are the DLL's own**, read off its string pool in `Spell.dbc` column order
 //! (`0x91d68`–`0x92460`, bracketed on one side by the item-row names and on the other by format
 //! strings — `docs/ADDON_COMPAT.md` has the technique). [`FIELDS`] answers every one of them off
-//! `benilla_formats::SpellDisplay`, and `nameSubtext` beside them.
+//! `formats::SpellDisplay`, and `nameSubtext` beside them.
 //!
 //! **Why this lives here and not in `benilla-ui`.** It is a mapping from upstream's spelling to
 //! `SpellDisplay`'s fields, so it belongs beside that struct's reader; a copy on the VM side would
 //! be free to drift from it. Both verbs go through one [`field`] call, so they cannot answer
 //! differently for one name — `GetSpellRec` is [`FIELDS`] walked through [`field`], nothing more.
 
-use benilla_formats::SpellDisplay;
 use benilla_ui::script::RecValue;
+use formats::SpellDisplay;
 
 /// A three-element array as the 1-based Lua table every consumer walks:
 /// `for i = 1, 3 do local em = effectMechanics[i]` (`SuperCleveRoidMacros/Utility.lua:7778`).

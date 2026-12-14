@@ -129,7 +129,7 @@ install_toolchain
 link_game_files
 
 say "Building the game (several minutes the first time)"
-cargo build --release -p benilla
+cargo build --release -p launcher
 
 say "Done. Start the game with:"
-echo "    ./target/release/benilla"
+echo "    ./target/release/modernclient"

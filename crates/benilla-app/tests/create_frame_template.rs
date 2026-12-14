@@ -36,7 +36,7 @@ fn load_ui(script: &UiScript) {
 /// instance publishes its parts under its own name and nothing under the template's.
 #[test]
 fn a_real_template_reaches_an_addon_through_create_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_ui(&s);
@@ -124,7 +124,7 @@ fn a_real_template_reaches_an_addon_through_create_frame() {
 /// `<name>ScrollBarScrollDownButton` first: two levels of `$parent` through a runtime template.
 #[test]
 fn the_corpus_favourite_template_composes_parent_two_levels_deep() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_ui(&s);

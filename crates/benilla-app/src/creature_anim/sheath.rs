@@ -2,8 +2,8 @@
 //! `AnimationData.dbc` weapon flags; `drive_animations` executes every transition.
 
 use benilla_assets::ModelAnimations;
-use benilla_formats::AnimDataCatalog;
 use bevy::prelude::*;
+use formats::AnimDataCatalog;
 
 use benilla_assets::{LockRecover, WorldAssets};
 
@@ -200,14 +200,14 @@ pub(crate) struct SheathSwapMessage {
 /// `AnimationData.dbc`'s rows, whose WeaponFlags drive the per-animation sheath reconcile; absent,
 /// only the engaged draw and the remote server-byte pull apply.
 #[derive(Resource)]
-pub(crate) struct AnimData(pub(crate) benilla_formats::AnimDataCatalog);
+pub(crate) struct AnimData(pub(crate) formats::AnimDataCatalog);
 
 /// Load `AnimationData.dbc` off the patch chain at startup.
 pub(super) fn load_anim_data(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_anim_data_catalog(&mut chain)
+        formats::load_anim_data_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

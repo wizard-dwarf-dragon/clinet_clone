@@ -1,5 +1,5 @@
 //! The language gate, `0x49a870`'s share of garbling: the exemptions, and how well the character
-//! knows the language, the second argument of the substitution [`benilla_formats::garble`]
+//! knows the language, the second argument of the substitution [`formats::garble`]
 //! (`0x49b560`). Fluency is `0x5ec720`'s client-side chain; the server sends no language list:
 //! language → the known spell whose effect 39 declares it → its `SkillLineAbility` row → the
 //! `PLAYER_SKILL_INFO` value. At 300 a line passes whole; below, each word passes when
@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use benilla_formats::LanguageWords;
 use bevy::prelude::*;
+use formats::LanguageWords;
 
 use crate::net::{ObjectStore, SelfPlayer};
 use crate::ui_action::{PlayerActions, Spells};
@@ -64,7 +64,7 @@ impl ChatLanguages {
         let Some(words) = self.words.as_ref() else {
             return text.to_string();
         };
-        benilla_formats::garble_chat(words, language, self.skill(language), text)
+        formats::garble_chat(words, language, self.skill(language), text)
     }
 }
 
@@ -80,7 +80,7 @@ pub(super) fn load_language_words(
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_language_words(&mut chain)
+        formats::load_language_words(&mut chain)
     };
     match loaded {
         Ok(words) => {

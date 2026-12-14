@@ -108,7 +108,7 @@ pub(super) fn update_model_particles(
                     // sorts a shard under its quad cloud. Opaque batches take no sort bias.
                     if let Some(m) = materials.get_mut(&material) {
                         if m.base.alpha_mode == AlphaMode::Blend {
-                            m.base.depth_bias = benilla_formats::owner_last_rung_bucket(rung);
+                            m.base.depth_bias = formats::owner_last_rung_bucket(rung);
                         }
                     }
                     let entity = commands

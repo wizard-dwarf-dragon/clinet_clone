@@ -628,7 +628,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     // GetSpellReagents(spellID) -> an array of { itemID, count } tables, the modern shape. Backed
-    // by `Spell.dbc`'s `Reagent[8]`/`ReagentCount[8]` columns, which `benilla-formats` already
+    // by `Spell.dbc`'s `Reagent[8]`/`ReagentCount[8]` columns, which `formats` already
     // parses (`spells/display.rs`); `SpellLookup::reagents` drops the empty rows, so `[1]` is the
     // first real reagent rather than whichever column happened to be filled.
     //
@@ -1706,7 +1706,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_spell_probe(Box::new(|id| match id {
             // Slow Fall, whose real `Spell.dbc` row is (17056, 1) — the pair
-            // `benilla-formats`'s own `catalog_tests.rs` pins.
+            // `formats`'s own `catalog_tests.rs` pins.
             130 => Some(crate::script::SpellLookup {
                 on_next_swing: false,
                 auto_repeat: false,

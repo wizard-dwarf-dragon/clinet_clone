@@ -17,7 +17,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{AdtTile, WmoModel};
-use benilla_formats::FootstepCatalog;
+use formats::FootstepCatalog;
 
 use crate::terrain_stream::{
     area_id_under, ground_effect_under, terrain_height_under, TerrainStreamer,

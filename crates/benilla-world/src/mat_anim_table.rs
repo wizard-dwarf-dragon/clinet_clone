@@ -106,7 +106,7 @@ impl MatAnimTable {
 /// A texture transform's rotation and scale as deltas from identity, `[cos − 1, sin, sx − 1,
 /// sy − 1]`, with `cos` and `sin` the quaternion's `1 − 2z²` and `2zw`; identity is the zero row.
 pub fn affine_row(q: [f32; 4], scale: [f32; 2]) -> [f32; 4] {
-    let (c, s) = benilla_formats::rotation_2x2(q);
+    let (c, s) = formats::rotation_2x2(q);
     [c - 1.0, s, scale[0] - 1.0, scale[1] - 1.0]
 }
 

@@ -125,7 +125,7 @@ fn shown(s: &mut UiScript, name: &str) -> bool {
 /// tabs open Reputation at 3 and Skills at 4 (CharacterFrame.lua:40-43).
 #[test]
 fn the_reputation_page_opens_on_the_windows_third_tab() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_reputation_page();
     assert!(
         s.eval::<bool>("return ReputationFrame:IsVisible()")
@@ -177,7 +177,7 @@ fn the_reputation_page_opens_on_the_windows_third_tab() {
 /// does, and that event is the pane's repaint.
 #[test]
 fn a_header_row_paints_its_fold_icon_and_folds_on_click() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_reputation_page();
 
     assert_eq!(text_of(&mut s, "ReputationHeader1"), "Alliance");
@@ -229,7 +229,7 @@ fn a_header_row_paints_its_fold_icon_and_folds_on_click() {
 /// (ReputationFrame.lua:79-82), which is why the binding reports all three absolute.
 #[test]
 fn a_bar_row_paints_name_standing_and_the_faction_bar_colour() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_reputation_page();
 
     assert_eq!(text_of(&mut s, "ReputationBar2FactionName"), "Ironforge");
@@ -293,7 +293,7 @@ fn a_bar_row_paints_name_standing_and_the_faction_bar_colour() {
 /// The faux scroll kit re-binds the 15 fixed slots to a moving offset; nothing scrolls or clips.
 #[test]
 fn the_scroll_offset_rebinds_the_fixed_row_slots() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_page(&s);
@@ -351,7 +351,7 @@ fn the_scroll_offset_rebinds_the_fixed_row_slots() {
 /// clicking the selected bar again closes the popup (ReputationFrame.lua:152-153).
 #[test]
 fn clicking_a_bar_opens_the_detail_popup_on_that_faction() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_page(&s);
@@ -454,7 +454,7 @@ fn clicking_a_bar_opens_the_detail_popup_on_that_faction() {
 /// texture only when the new state has one, so the box stays drawn, under a grey tick at war.
 #[test]
 fn the_at_war_box_keeps_its_art_while_it_is_disabled() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_page(&s);
@@ -529,7 +529,7 @@ fn the_at_war_box_keeps_its_art_while_it_is_disabled() {
 /// 13 px in the dwarf art, and the rested tick hides (ReputationFrame.lua:184-230).
 #[test]
 fn the_watch_bar_shows_the_watched_factions_progress_and_swaps_at_max_level() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_page(&s);
@@ -640,7 +640,7 @@ fn the_watch_bar_shows_the_watched_factions_progress_and_swaps_at_max_level() {
 /// (`0x4d6b60`), so the bar comes up only when the descriptor update lands.
 #[test]
 fn the_show_as_experience_bar_box_sends_the_watch_and_the_server_brings_the_bar_up() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_reputation_page();
     // The checkmark anchors past `GetStringWidth()`, which reads 0 with no measurer installed: a
     // stand-in font, 6 units a character.

@@ -383,7 +383,7 @@ pub(crate) fn attack_actor_blocked(
 /// check, as the reference's active-player gate does.
 pub(crate) fn reagent_totem_refusal(
     spell_id: u32,
-    def: Option<&benilla_formats::SpellDisplay>,
+    def: Option<&formats::SpellDisplay>,
     self_store: Option<&ObjectStore>,
     objects: &crate::net::Objects,
     errors: &mut CastErrors,
@@ -406,7 +406,7 @@ pub(crate) fn reagent_totem_refusal(
 
 /// The first totem item absent from our bags: `0x6e4000`'s failing slot.
 pub(super) fn first_missing_totem(
-    d: &benilla_formats::SpellDisplay,
+    d: &formats::SpellDisplay,
     store: &ObjectStore,
     objects: &crate::net::Objects,
 ) -> Option<u32> {
@@ -419,7 +419,7 @@ pub(super) fn first_missing_totem(
 
 /// The first reagent we hold too few of: `0x6e4000`'s failing slot.
 pub(super) fn first_short_reagent(
-    d: &benilla_formats::SpellDisplay,
+    d: &formats::SpellDisplay,
     store: &ObjectStore,
     objects: &crate::net::Objects,
 ) -> Option<u32> {
@@ -536,8 +536,8 @@ mod mount_error_tests {
 
     #[test]
     fn every_mount_key_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -601,8 +601,8 @@ mod ui_error_tests {
     /// The lock-refusal keys (the use sender `0x5f33e0`) against the shipped file.
     #[test]
     fn every_lock_refusal_key_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -744,8 +744,8 @@ mod attack_actor_tests {
 
     #[test]
     fn every_attack_error_key_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -774,8 +774,8 @@ mod attack_actor_tests {
 #[cfg(test)]
 mod totem_reagent_tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
     use benilla_protocol::ObjectFields;
+    use formats::SpellDisplay;
 
     fn store() -> ObjectStore {
         // Empty bags: every count reads 0.

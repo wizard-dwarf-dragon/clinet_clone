@@ -3,8 +3,8 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::AdtTile;
-use benilla_formats::world_to_tile;
 use bevy::prelude::*;
+use formats::world_to_tile;
 
 use super::TerrainStreamer;
 
@@ -38,7 +38,7 @@ fn capture_camera_area(
         .tiles
         .get(&(tx as i32, ty as i32))
         .and_then(|ts| adt_tiles.get(&ts.handle))
-        .and_then(|adt| benilla_formats::area_id_at(&adt.chunks, wow))
+        .and_then(|adt| formats::area_id_at(&adt.chunks, wow))
         .filter(|&id| id != 0);
     if found.is_some() && out.0 != found {
         out.0 = found;
@@ -70,7 +70,7 @@ pub fn area_id_under(
     let (tx, ty) = world_to_tile(wow[0], wow[1]);
     let ts = streamer.tiles.get(&(tx as i32, ty as i32))?;
     let adt = adt_tiles.get(&ts.handle)?;
-    benilla_formats::area_id_at(&adt.chunks, wow).filter(|&id| id != 0)
+    formats::area_id_at(&adt.chunks, wow).filter(|&id| id != 0)
 }
 
 /// The `GroundEffectTexture` id under a Bevy-space position, the footstep terrain type.
@@ -83,7 +83,7 @@ pub fn ground_effect_under(
     let (tx, ty) = world_to_tile(wow[0], wow[1]);
     let ts = streamer.tiles.get(&(tx as i32, ty as i32))?;
     let adt = adt_tiles.get(&ts.handle)?;
-    benilla_formats::ground_effect_at(&adt.chunks, wow)
+    formats::ground_effect_at(&adt.chunks, wow)
 }
 
 /// The terrain height (WoW `z`) under a Bevy-space position: the terrain leg of the reference's
@@ -117,7 +117,7 @@ pub fn terrain_height_under_cached<'a>(
             adt
         }
     };
-    benilla_formats::terrain_height_at(&adt.chunks, wow)
+    formats::terrain_height_at(&adt.chunks, wow)
 }
 
 /// Tracks the `AreaTable` id under the player's feet as the reference's `GetAreaID` (`0x670250`)
@@ -169,7 +169,7 @@ pub(super) fn update_current_area(
             .tiles
             .get(&(tx as i32, ty as i32))
             .and_then(|ts| adt_tiles.get(&ts.handle))
-            .and_then(|adt| benilla_formats::area_id_at(&adt.chunks, wow))
+            .and_then(|adt| formats::area_id_at(&adt.chunks, wow))
     });
     // 0 = unassigned in the data; treat like a miss so schedulers keep the last real zone.
     let found = found.filter(|&id| id != 0);

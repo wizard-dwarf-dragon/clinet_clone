@@ -38,7 +38,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{DeathThudCatalog, FootstepCatalog};
+use formats::{DeathThudCatalog, FootstepCatalog};
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::Creatures;
@@ -78,7 +78,7 @@ fn load_death_thuds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_death_thud_catalog(&mut chain)
+        formats::load_death_thud_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -174,15 +174,15 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// The three gates on the shipped tables (`benilla-extract thudcensus`): `TerrainType` 5 is
+    /// The three gates on the shipped tables (`extract thudcensus`): `TerrainType` 5 is
     /// Grass (`SoundID` 6), 4 Wood, 1 Metallic (`SoundID` 2, water column 0), 10 `"None"`
     /// (`SoundID` 0).
     #[test]
     fn the_three_gates_on_real_tables() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
-        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let thuds = formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
+        let steps = formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
         let pick = |size, terrain, depth| pick_kit(&thuds, &steps, size, terrain, depth);
 
         // Dry land: a Colossal body on grass → `DeathThudColossalGrass`; a Small one → the Small
@@ -220,10 +220,10 @@ mod tests {
     /// material still thuds. This matches the reference.
     #[test]
     fn an_unmaterialed_floor_footsteps_but_never_thuds() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
-        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let thuds = formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
+        let steps = formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
 
         // The unmaterialed floor takes a footstep.
         assert_eq!(

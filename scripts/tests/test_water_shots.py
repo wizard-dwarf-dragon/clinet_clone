@@ -47,7 +47,7 @@ class Shots(unittest.TestCase):
         shutil.copy(SCRIPT, self.repo / "scripts" / "water-shots.sh")
         (self.tmp / "bin" / "cargo").write_text("#!/bin/sh\nexit 0\n")
         (self.repo / "target" / "release" / "benilla").write_text(CLIENT)
-        for p in ("scripts/water-shots.sh", "target/release/benilla"):
+        for p in ("scripts/water-shots.sh", "target/release/modernclient"):
             (self.repo / p).chmod(0o755)
         (self.tmp / "bin" / "cargo").chmod(0o755)
 

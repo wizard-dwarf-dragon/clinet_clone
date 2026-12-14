@@ -360,8 +360,8 @@ mod tests {
             ]
         );
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -415,7 +415,7 @@ mod tests {
         // a `VocalUIEnum` line id, not the `0x44` cue sentinel.
         let voiced = |key: &str| {
             usize::from(benilla_ui::messages::by_key(key).expect(key).type_tag)
-                < benilla_formats::VOCAL_UI_LINES
+                < formats::VOCAL_UI_LINES
         };
         for key in [
             "ERR_LOOT_DIDNT_KILL",
@@ -433,8 +433,8 @@ mod tests {
 
     #[test]
     fn refusal_keys_resolve_to_the_real_1_12_sentences() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

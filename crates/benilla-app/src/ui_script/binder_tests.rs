@@ -26,7 +26,7 @@ fn setup() -> UiScript {
 /// Accept's one `ConfirmBinder()` becomes `CMSG_BINDER_ACTIVATE`.
 #[test]
 fn the_confirm_shows_the_area_and_accept_queues_the_bind() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event(
         "CONFIRM_BINDER",
@@ -54,7 +54,7 @@ fn the_confirm_shows_the_area_and_accept_queues_the_bind() {
 /// There is no decline opcode: Cancel and Escape send nothing.
 #[test]
 fn declining_sends_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_BINDER", vec![ScriptValue::Str("Goldshire".into())]);
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
@@ -72,7 +72,7 @@ fn declining_sends_nothing() {
 /// The popup's OnUpdate hides it once `CheckBinderDist()` fails (`StaticPopup.lua:1329`).
 #[test]
 fn leaving_the_innkeepers_range_hides_the_confirm() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("CONFIRM_BINDER", vec![ScriptValue::Str("Kharanos".into())]);
     s.run("StaticPopup_OnUpdate(StaticPopup1, 0.1)").unwrap();

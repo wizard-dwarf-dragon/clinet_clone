@@ -385,8 +385,8 @@ mod macos {
     use crate::player::CameraControl;
     use benilla_assets::LockRecover;
     use benilla_assets::WorldAssets;
-    use benilla_formats::read_texture_rgba;
     use bevy::prelude::*;
+    use formats::read_texture_rgba;
     use objc2::rc::Retained;
     use objc2::ClassType; // brings `alloc()` into scope
     use objc2_app_kit::{NSApplication, NSCursor, NSImage};

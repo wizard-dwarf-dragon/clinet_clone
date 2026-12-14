@@ -6,9 +6,9 @@
 //! ## The table (`0x4580f0` → `[0xb06240]`)
 //!
 //! `2 × 0x44` slots indexed `sex * 0x44 + line`, filled for the player's race from
-//! `VocalUISounds.dbc` ([`benilla_formats::VocalUiSound`]): the ordinary kit, the annoyed kit and
+//! `VocalUISounds.dbc` ([`formats::VocalUiSound`]): the ordinary kit, the annoyed kit and
 //! the annoyed kit's variation count (`0x45cda0(kit) + 0x94`, the kit's
-//! [`benilla_formats::SoundKit::files`]`.len()`). Both kits resolve at build time here; the
+//! [`formats::SoundKit::files`]`.len()`). Both kits resolve at build time here; the
 //! reference resolves the ordinary one at play time and treats a miss as not played (`0x45cda0`),
 //! so the 281 empty ids of 1 066 stay silent without a warning per refusal.
 //!
@@ -25,7 +25,7 @@
 //!    (`0x458359 cmp eax,4`).
 //!
 //! In this build the escalation is inaudible: none of the 1 066 annoyed ids is in
-//! `SoundEntries.dbc`, so step 2 always disarms and step 3 always plays (`benilla_formats`'
+//! `SoundEntries.dbc`, so step 2 always disarms and step 3 always plays (`formats`'
 //! `the_annoyed_column_resolves_to_nothing_in_this_build`).
 //!
 //! ## Gates
@@ -36,7 +36,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::{SoundKitCatalog, VocalUiSoundCatalog, VOCAL_UI_LINES};
+use formats::{SoundKitCatalog, VocalUiSoundCatalog, VOCAL_UI_LINES};
 
 use crate::net::{ObjectStore, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -181,7 +181,7 @@ fn load_vocal_ui_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_vocal_ui_sounds(&mut chain)
+        formats::load_vocal_ui_sounds(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -408,10 +408,10 @@ mod tests {
     /// and a rebuild for another race replaces the table.
     #[test]
     fn the_real_table_builds_per_race_and_replaces_on_change() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_vocal_ui_sounds(&mut chain).expect("VocalUISounds");
-        let kits = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_vocal_ui_sounds(&mut chain).expect("VocalUISounds");
+        let kits = formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
 
         let mut s = VocalSpeech::default();
         s.build(1, &catalog, &kits);

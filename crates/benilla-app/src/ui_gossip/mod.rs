@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn stock_gossip_frame_stays_visible_through_a_first_visit_submenu() {
         use benilla_ui::script::SoundRequest;
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let (mut app, _rx) = feed_app(|s| {
             s.set_screen_size(1024.0, 768.0);
             s.set_text_measurer(Box::new(crate::ui_script::FixedWidthFont(6.0)));
@@ -804,8 +804,8 @@ mod tests {
     /// but `auctioneer`, which 1.12 never shipped.
     #[test]
     fn gossip_icon_types_name_the_shipped_art() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let chain = formats::open_chain(&data).expect("open chain");
         let blp = |ty: &str| format!("Interface\\GossipFrame\\{ty}GossipIcon.blp");
         for ty in GOSSIP_ICON_TYPES {
             if ty == GOSSIP_ICON_TYPE_UNSHIPPED {

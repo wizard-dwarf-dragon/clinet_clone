@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
-use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::ItemUseSpell;
+use formats::SpellDisplay;
 
 /// One timer; a zero duration is untracked.
 #[derive(Clone, Copy, Debug)]

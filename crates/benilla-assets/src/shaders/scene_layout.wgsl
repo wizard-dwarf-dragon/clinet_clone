@@ -12,7 +12,7 @@
 // four, the far terrain and the particle pass the blob alone.
 //
 // The blob is packed by `lighting::global_light` (header + point rows, `pack_header_rows` /
-// `pack_point_rows`, from `benilla_render::{FrameLight, LightTable}`), the `MonkeyFrame` block
+// `pack_point_rows`, from `render_records::{FrameLight, LightTable}`), the `MonkeyFrame` block
 // (`lighting/monkey_frame.rs`), the rain shelter grid (`weather/shelter.rs`) and the per-model
 // regions (`rig_palette.rs` and its chain). Its byte layout is unchanged since M1: the Rust
 // offsets (`LightStd430`, the region chain) read the same bytes.

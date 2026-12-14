@@ -12,11 +12,11 @@ use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 
-use benilla_formats::{Talent, TalentCatalog};
 use benilla_ui::script::{
     ScriptValue, TalentPrereqView, TalentTabView, TalentUiState, TalentView, UiScript,
 };
 use benilla_ui::strings::{fill, Arg};
+use formats::{Talent, TalentCatalog};
 
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_action::{PlayerActions, Spells};
@@ -51,7 +51,7 @@ fn load_talents(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_talent_catalog(&mut chain)
+        formats::load_talent_catalog(&mut chain)
     };
     match loaded {
         Ok(catalog) => {
@@ -189,7 +189,7 @@ pub(crate) fn build_pages(
     known: &BTreeSet<u32>,
     // `Spell.dbc` alone, for names and icons, so the addon-corpus survey can build the snapshot
     // without the other spell catalogs.
-    spells: &benilla_formats::SpellCatalog,
+    spells: &formats::SpellCatalog,
     race: u8,
     class: u8,
     points: (u32, u32),
@@ -342,7 +342,7 @@ fn drain_talent_learns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::MAX_TALENT_RANK;
+    use formats::MAX_TALENT_RANK;
 
     fn talent(id: u32, tab: u32, row: u32, col: u32, ranks: &[u32]) -> Talent {
         let mut r = [0u32; MAX_TALENT_RANK];

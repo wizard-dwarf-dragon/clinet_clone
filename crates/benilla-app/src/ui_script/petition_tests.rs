@@ -121,7 +121,7 @@ fn show_registrar(s: &mut UiScript) {
 /// Rows 1-2 carry the signers and 3-9 read `<not yet signed>`: `GetPetitionNameInfo` is 1-based.
 #[test]
 fn a_signers_charter_shows_the_sign_face_and_nine_rows() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_petition(&mut s);
 
@@ -178,7 +178,7 @@ fn a_signers_charter_shows_the_sign_face_and_nine_rows() {
 /// Request and Rename replace Sign; the buttons share one anchor, so both halves are asserted.
 #[test]
 fn the_owners_charter_swaps_sign_for_request_and_rename() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("BenillaPetitionFixture.isOriginator = 1").unwrap();
     show_petition(&mut s);
@@ -197,7 +197,7 @@ fn the_owners_charter_swaps_sign_for_request_and_rename() {
 /// (`PetitionFrame.lua:38`).
 #[test]
 fn request_signature_disables_at_the_wires_requirement_not_at_nine() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run(
         r#"
@@ -231,7 +231,7 @@ fn request_signature_disables_at_the_wires_requirement_not_at_nine() {
 /// A signer's view can still be unsignable: already signed, already guilded, or full.
 #[test]
 fn the_sign_button_follows_can_sign_petition() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_petition(&mut s);
     assert!(s
@@ -255,7 +255,7 @@ fn the_sign_button_follows_can_sign_petition() {
 /// (`PetitionFrame.xml:391-394`).
 #[test]
 fn the_charter_buttons_reach_their_verbs_and_the_close_clears_the_session() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_petition(&mut s);
     let _ = calls(&s);
@@ -277,7 +277,7 @@ fn the_charter_buttons_reach_their_verbs_and_the_close_clears_the_session() {
 /// Stock `RENAME_GUILD` caps the name at 24 (`StaticPopup.lua:138`), the server's limit too.
 #[test]
 fn rename_guild_sends_the_box_text_and_caps_at_twenty_four() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("BenillaPetitionFixture.isOriginator = 1").unwrap();
     show_petition(&mut s);
@@ -308,7 +308,7 @@ fn rename_guild_sends_the_box_text_and_caps_at_twenty_four() {
 /// Purchase only swaps panels; the buy waits for a typed name.
 #[test]
 fn the_registrar_opens_on_services_and_purchase_is_a_local_panel_swap() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_registrar(&mut s);
 
@@ -348,7 +348,7 @@ fn the_registrar_opens_on_services_and_purchase_is_a_local_panel_swap() {
 /// The stock purchase button closes the window after the buy (`GuildRegistrarFrame.xml:269-270`).
 #[test]
 fn purchase_sends_the_typed_name_and_register_turns_the_charter_in() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_registrar(&mut s);
     s.run("GuildRegistrarButton1:Click()").unwrap();
@@ -382,7 +382,7 @@ fn purchase_sends_the_typed_name_and_register_turns_the_charter_in() {
 /// (`GuildRegistrarFrame.lua:8-11`).
 #[test]
 fn the_charter_price_is_read_when_the_purchase_panel_opens() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_registrar(&mut s);
     s.run("GuildRegistrarButton1:Click()").unwrap();
@@ -395,7 +395,7 @@ fn the_charter_price_is_read_when_the_purchase_panel_opens() {
 /// (`GuildRegistrarFrame.lua:1-3`).
 #[test]
 fn reopening_the_registrar_returns_to_the_services_list() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     show_registrar(&mut s);
     s.run("GuildRegistrarButton1:Click()").unwrap();
@@ -412,7 +412,7 @@ fn reopening_the_registrar_returns_to_the_services_list() {
 /// (`UIParent.lua:33-34`).
 #[test]
 fn both_charter_windows_are_registered_left_slot_panels() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     for frame in ["GuildRegistrarFrame", "PetitionFrame"] {
         assert_eq!(

@@ -660,7 +660,7 @@ mod tests {
             ref_count: 0,
             area_table_id: 0,
             fog_indices: [0; 4],
-            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            group_liquid: formats::NO_GROUP_LIQUID,
         };
         let model = benilla_assets::WmoModel {
             wmo_id: 1,

@@ -24,7 +24,7 @@ pub type TextureSizeProbe = Box<dyn Fn(&str) -> Option<(u32, u32)>>;
 pub type FontProbe = Box<dyn Fn(&str) -> bool>;
 
 /// A spell's `Spell.dbc` display row, reduced to the three strings ClassicAPI's `C_Spell` getters
-/// quote. Plain data: `benilla-ui` must not name `benilla_formats::SpellDisplay`, so the host maps
+/// quote. Plain data: `benilla-ui` must not name `formats::SpellDisplay`, so the host maps
 /// its DBC row onto this on the way out.
 /// One half of a frame's mouse input: the clicks (`OnMouseDown`, `OnMouseUp`, a button's click) or
 /// the motion (`OnEnter`, `OnLeave`).
@@ -68,7 +68,7 @@ pub struct SpellLookup {
     /// cast (`SpellDisplay::on_next_swing`). Backs `C_Spell.IsNextMeleeSpell`.
     ///
     /// **A named answer, not the raw attribute word.** Every bit behind these three is a fact
-    /// `benilla-formats` already names against its own reference citation; handing Lua the dword
+    /// `formats` already names against its own reference citation; handing Lua the dword
     /// would move that knowledge to the one place it cannot be checked.
     pub on_next_swing: bool,
     /// `AttributesEx2 & 0x20`, the auto-repeat flag: Auto Shot and wand Shoot. Backs
@@ -431,7 +431,7 @@ pub struct BlipOverrideRequest {
 /// Which blip a [`BlipOverrideRequest`] retargets: a unit by GUID (`SetUnitBlip`, resolved from
 /// its token at call time, same as every other GUID-keyed thing in `compat/`) or a landmark by its
 /// `AreaPOI` icon id (`SetObjectTypeBlip`'s "type" — the only existing per-landmark key this
-/// client already carries, `benilla-formats::AreaPoi::icon`).
+/// client already carries, `formats::AreaPoi::icon`).
 pub enum BlipOverrideKey {
     Unit(u64),
     ObjectType(u32),

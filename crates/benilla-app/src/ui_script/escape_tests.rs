@@ -47,7 +47,7 @@ fn one_item_backpack() -> ContainerState {
 /// releases the loot; with no edit box focused the key is left to the binding.
 #[test]
 fn escape_closes_bag_and_panel_releases_loot_and_keeps_the_held_item() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -130,7 +130,7 @@ fn escape_closes_bag_and_panel_releases_loot_and_keeps_the_held_item() {
 /// clears its focus.
 #[test]
 fn escape_is_consumed_by_a_focused_editbox_and_leaves_windows_open() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -171,7 +171,7 @@ fn escape_is_consumed_by_a_focused_editbox_and_leaves_windows_open() {
 /// The options rung (`UIParent.lua:1483-1484`) eats the press, so the menu opens only on the next.
 #[test]
 fn escape_closes_the_options_window_before_opening_the_menu() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -223,7 +223,7 @@ fn escape_closes_the_options_window_before_opening_the_menu() {
 /// (`ContainerFrame.xml:35-39`).
 #[test]
 fn escape_closes_an_open_stack_split_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -306,7 +306,7 @@ fn escape_closes_an_open_stack_split_frame() {
 fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
     use benilla_ui::script::UnitState;
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -402,7 +402,7 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
 /// windows; idle, both answer nil.
 #[test]
 fn escape_ladder_targeting_rung_after_cast_before_windows() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -462,7 +462,7 @@ fn escape_ladder_targeting_rung_after_cast_before_windows() {
 /// `CloseWindows` gives each a plain `Hide`, as they hold no panel slot (`UIParent.lua:947-954`).
 #[test]
 fn an_addon_frame_registered_in_uispecialframes_closes_on_escape() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");

@@ -43,7 +43,7 @@ fn alpha(s: &UiScript) -> f64 {
 /// The line appears only on the engine's answer, frames after the capture.
 #[test]
 fn the_capture_is_asked_for_silently_and_only_the_answer_speaks() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     assert!(!shown(&s), "the status line starts hidden");
 
@@ -68,7 +68,7 @@ fn the_capture_is_asked_for_silently_and_only_the_answer_speaks() {
 /// `TakeScreenshot` hides a line still fading before it calls `Screenshot()` (`WorldFrame.lua:47`).
 #[test]
 fn a_second_press_inside_the_fade_clears_the_line_before_capturing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("SCREENSHOT_SUCCEEDED", Vec::new());
     s.tick(0.5);
@@ -90,7 +90,7 @@ fn a_second_press_inside_the_fade_clears_the_line_before_capturing() {
 /// `SCREENSHOT_STATUS_FADETIME` is 1.5 s (`WorldFrame.lua:44`).
 #[test]
 fn the_line_fades_out_over_the_reference_s_second_and_a_half() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("SCREENSHOT_SUCCEEDED", Vec::new());
 
@@ -107,7 +107,7 @@ fn the_line_fades_out_over_the_reference_s_second_and_a_half() {
 
 #[test]
 fn a_failed_capture_shows_the_failure_string() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("SCREENSHOT_FAILED", Vec::new());
     assert!(shown(&s));

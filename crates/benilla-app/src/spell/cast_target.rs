@@ -17,9 +17,9 @@
 //! `0x80` instead raises the local no-target/invalid-target refusal; STRING bit 13 remains
 //! unmodeled and refuses locally with "Invalid target".
 
-use benilla_formats::SpellDisplay;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use formats::SpellDisplay;
 
 use crate::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::target::{can_assist, can_attack, Factions, Selection};
@@ -150,7 +150,7 @@ impl RangeInputs {
     pub(crate) fn refusal(
         &self,
         def: &SpellDisplay,
-        row: Option<&benilla_formats::SpellRange>,
+        row: Option<&formats::SpellRange>,
     ) -> Option<u8> {
         let dist_sq = self
             .self_pos
@@ -573,10 +573,10 @@ mod tests {
     fn assist_word_requires_the_npc_pvp_flag_not_only_a_friendly_reaction() {
         use benilla_protocol::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let factions = Factions::from_catalog(
-            benilla_formats::load_faction_catalog(&mut chain).expect("FactionTemplate.dbc"),
+            formats::load_faction_catalog(&mut chain).expect("FactionTemplate.dbc"),
         );
         // Faction templates 35 and 1 are a real friendly pair. Field 46 is UNIT_FIELD_FLAGS.
         let me = ObjectStore(ObjectFields::from_pairs(&[(35, 1), (46, 0x8)]));
@@ -712,7 +712,7 @@ mod tests {
         let rockbiter = SpellDisplay {
             targets: 0x10,
             attributes: 0x0005_0200,
-            effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+            effects: [formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
             ..Default::default()
         };
         assert!(rockbiter.targets_main_hand_item());
@@ -756,7 +756,7 @@ mod tests {
         let stone = SpellDisplay {
             targets: 0x10,
             attributes: 0x0004_0000,
-            effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+            effects: [formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
             ..Default::default()
         };
         assert!(!stone.targets_main_hand_item());

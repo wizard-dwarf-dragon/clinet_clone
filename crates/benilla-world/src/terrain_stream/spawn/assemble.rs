@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use benilla_assets::{M2Model, ModelSubmesh};
-use benilla_formats::ModelBlend;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
+use formats::ModelBlend;
 
 use crate::billboard::BillboardCard;
 use crate::doodad_anim::DoodadAnimHost;
@@ -220,8 +220,8 @@ pub fn spawn_model_entities(
             && !steady_interior_prop
             && crate::static_gx::foliage_wind_batch(&object.label, sub.blend, is_wmo))
         .then(|| {
-            let leaf = benilla_render::MaterialData {
-                wind: benilla_render::Wind::Tree,
+            let leaf = render_records::MaterialData {
+                wind: render_records::Wind::Tree,
                 ..material
             };
             let mut wind_mat = |fade: bool| {
@@ -363,7 +363,7 @@ pub fn spawn_model_entities(
                                 }),
                                 None,
                                 // A prop is indoors when only interior groups name it.
-                                benilla_render::MaterialData {
+                                render_records::MaterialData {
                                     indoors: *interior,
                                     ..material
                                 },
@@ -665,7 +665,7 @@ fn shared_geometry(sections: &[Option<u16>]) -> Vec<bool> {
 mod tests {
     use super::*;
 
-    /// `World\critter\birds\Bird01.m2` (`benilla-extract animboundscan`): a 1.2 × 1.8 × 0.23 yd
+    /// `World\critter\birds\Bird01.m2` (`extract animboundscan`): a 1.2 × 1.8 × 0.23 yd
     /// bind-pose box and a 67 × 18 × 7 yd authored all-animation box.
     #[test]
     fn an_animated_placements_bound_covers_the_whole_flight_path() {

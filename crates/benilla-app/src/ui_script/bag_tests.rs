@@ -20,7 +20,7 @@ fn window(s: &UiScript, id: i64) -> String {
 /// The stock bag buttons are `MainMenuBarArtFrame`'s children, a level above the bar's art.
 #[test]
 fn bag_bar_icons_draw_above_the_action_bar_art() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     // At this size the bag bar sits over the right end of the XP bar's notched art.
     s.set_screen_size(1600.0, 900.0);
@@ -53,7 +53,7 @@ fn bag_bar_icons_draw_above_the_action_bar_art() {
 /// Stock `ContainerFrame_OnShow` and `OnHide` play the sounds (`ContainerFrame.lua:140`, `:120`).
 #[test]
 fn backpack_toggle_plays_open_and_close_kits() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -98,7 +98,7 @@ fn backpack_toggle_plays_open_and_close_kits() {
 /// beside another open bag; with bag 0 open it hides every container window.
 #[test]
 fn b_opens_the_backpack_alone_and_closes_every_bag() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -168,7 +168,7 @@ fn b_opens_the_backpack_alone_and_closes_every_bag() {
 /// anything less opens it, `forceOpen` always opens; the keyring is swept but never counted.
 #[test]
 fn shift_b_toggles_every_bag_at_once() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -246,7 +246,7 @@ fn shift_b_toggles_every_bag_at_once() {
 /// write the ring (`ContainerFrame.lua:124-131`, `:84-95`), so it tracks every path.
 #[test]
 fn bag_bar_buttons_light_while_their_bag_is_open() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -352,7 +352,7 @@ fn bag_bar_buttons_light_while_their_bag_is_open() {
 /// (`ContainerFrameItemButton_OnEnter`, `ContainerFrame.lua:602-612`).
 #[test]
 fn bag_tooltip_hangs_left_when_the_slot_sits_in_the_right_half() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The stock tooltip sizes from its lines, so reading its rect needs a text measurer.
@@ -432,7 +432,7 @@ fn bag_tooltip_hangs_left_when_the_slot_sits_in_the_right_half() {
 /// (`ContainerFrame.lua:645-660`); hiding the tooltip drops ownership.
 #[test]
 fn hovered_bag_tooltip_fills_itself_when_the_stats_land() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -556,7 +556,7 @@ fn hovered_bag_tooltip_fills_itself_when_the_stats_land() {
 /// leaving resets it.
 #[test]
 fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{MerchantState, ScriptValue, UiCursorMode};
 
     let mut s = UiScript::new().unwrap();
@@ -700,7 +700,7 @@ fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
 /// (`ContainerFrame.lua:638`, `this.readable`); a plain item does not.
 #[test]
 fn readable_letter_hover_shows_the_inspect_magnifier() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::UiCursorMode;
 
     let mut s = UiScript::new().unwrap();
@@ -769,7 +769,7 @@ fn readable_letter_hover_shows_the_inspect_magnifier() {
 /// Real input, so the template's `RegisterForDrag`/`OnDragStart`/`OnReceiveDrag` wiring runs.
 #[test]
 fn drag_across_two_slots_queues_the_same_move_a_click_pickup_would() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -856,7 +856,7 @@ fn drag_across_two_slots_queues_the_same_move_a_click_pickup_would() {
 
 #[test]
 fn a_second_bag_window_feeds_and_paints_via_the_bag_bar() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -932,7 +932,7 @@ fn a_second_bag_window_feeds_and_paints_via_the_bag_bar() {
 /// full row and 94 otherwise, and a one-row bag drops the middle term.
 #[test]
 fn equipped_bag_window_snug_fits_its_row_count() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -1047,7 +1047,7 @@ fn open_backpack_with_a_five_stack(s: &mut UiScript) -> (f32, f32) {
 /// The shift fork (`ContainerFrame.lua:567-578`) opens the split frame without a pickup.
 #[test]
 fn shift_click_on_a_stack_opens_the_split_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1075,7 +1075,7 @@ fn shift_click_on_a_stack_opens_the_split_frame() {
 /// unread; the TexCoords crop 172×96 out of the 256×128 art.
 #[test]
 fn the_split_frame_plate_fills_the_dialog() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1125,7 +1125,7 @@ fn the_split_frame_plate_fills_the_dialog() {
 /// (`frameStrata="HIGH"`, the dialog's own): stock `toplevel="true"` makes its `Show` raise it.
 #[test]
 fn the_split_frame_raises_over_a_same_stratum_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1187,7 +1187,7 @@ fn the_split_frame_raises_over_a_same_stratum_window() {
 /// ones append unless they would exceed the stack, and ENTER commits as Okay does.
 #[test]
 fn typing_a_number_into_the_split_spinner_sets_the_count() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1243,7 +1243,7 @@ fn typing_a_number_into_the_split_spinner_sets_the_count() {
 /// move with the split count.
 #[test]
 fn split_okay_then_a_placement_queues_the_split_move() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1287,7 +1287,7 @@ fn split_okay_then_a_placement_queues_the_split_move() {
 /// A plain click hides an open split frame (`ContainerFrame.lua:581`), even on an unrelated slot.
 #[test]
 fn a_plain_click_hides_an_open_split_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let (x, y) = open_backpack_with_a_five_stack(&mut s);
@@ -1310,7 +1310,7 @@ fn a_plain_click_hides_an_open_split_frame() {
 /// `CooldownFrame_SetTimer`; a `BAG_UPDATE_COOLDOWN` with the cooldown gone hides the sweep.
 #[test]
 fn bag_slot_cooldown_sweeps_through_the_xml() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -1364,7 +1364,7 @@ fn bag_slot_cooldown_sweeps_through_the_xml() {
 /// backpack is `TOGGLEBAG4` (F11 by default).
 #[test]
 fn the_bar_bag_buttons_name_themselves_on_hover() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     // `GetBindingKey` reads the registered command set, seeded as the app seeds it.
     s.register_bindings(&crate::bindings::registry_commands());
@@ -1506,7 +1506,7 @@ fn the_keyring_reports_no_container_slots_but_still_answers_per_slot() {
     use benilla_ui::script::{ContainerSlot, ContainerState};
     use std::collections::HashMap;
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     // `GetKeyRingSize` is FrameXML, not an engine global, so it has to be loaded to be scanned —
     // but only its own file: the full `BAG_UI` set drags in `FloatingChatFrame`, whose
@@ -1585,7 +1585,7 @@ fn keyring_surface(s: &UiScript) {
 /// `MainMenuBar.lua:174-183`).
 #[test]
 fn the_first_key_puts_the_keyring_on_the_bar() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     keyring_surface(&s);
@@ -1666,7 +1666,7 @@ fn the_first_key_puts_the_keyring_on_the_bar() {
 /// the level-gated slot count and its own sounds (`ContainerFrame.lua:116-138`).
 #[test]
 fn the_keyring_button_opens_a_keyring_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     keyring_surface(&s);
@@ -1728,7 +1728,7 @@ fn the_keyring_button_opens_a_keyring_window() {
 /// `PutKeyInKeyRing`); a full keyring refuses the drop.
 #[test]
 fn a_key_dropped_on_the_button_files_itself() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     keyring_surface(&s);
@@ -1832,7 +1832,7 @@ fn a_key_dropped_on_the_button_files_itself() {
 fn an_item_push_drops_its_icon_into_the_bag_that_took_it() {
     use benilla_ui::widget::{ModelFileFacts, SequenceFacts};
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     for file in BAG_UI {
@@ -1841,7 +1841,7 @@ fn an_item_push_drops_its_icon_into_the_bag_that_took_it() {
     load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
     load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
     load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
-    // `ForcedBackpackItem.m2` (`benilla-extract m2seq`, `m2batch`): one sequence (id 0, 1000 ms,
+    // `ForcedBackpackItem.m2` (`extract m2seq`, `m2batch`): one sequence (id 0, 1000 ms,
     // clamp) and a 0.02707 × 0.07962 box, which is 42.41 × 124.72 at 16:9, where a layout unit is
     // 768·√(a²+1) = 1566.4 FrameXML units.
     const CARD: &str = r"Interface\ItemAnimations\ForcedBackpackItem.mdx";
@@ -1989,7 +1989,7 @@ fn an_item_push_drops_its_icon_into_the_bag_that_took_it() {
 /// the backpack button's click and suppresses the stock toggle.
 #[test]
 fn an_addon_that_hooks_toggle_backpack_receives_the_click() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -2034,7 +2034,7 @@ fn an_addon_that_hooks_toggle_backpack_receives_the_click() {
 /// `CharacterBag0Slot`'s `OnClick`, and `Bartender2/Alias.lua:352` takes the icon's name.
 #[test]
 fn the_bag_slots_carry_the_references_names_and_icon_names() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {
@@ -2084,7 +2084,7 @@ fn the_bag_slots_carry_the_references_names_and_icon_names() {
 /// it after the CheckButton's own flip.
 #[test]
 fn the_backpack_buttons_ring_follows_its_own_window_through_real_clicks() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in BAG_UI {

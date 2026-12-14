@@ -686,9 +686,9 @@ mod tests {
 mod self_res_tests {
     use std::collections::HashMap;
 
-    use benilla_formats::{SpellCatalog, SpellDisplay};
     use benilla_protocol::messages::{ItemInfo, ItemSpellEntry};
     use benilla_protocol::ObjectFields;
+    use formats::{SpellCatalog, SpellDisplay};
 
     use super::{resolve_self_res, SelfRes, SPELL_EFFECT_SELF_RESURRECT};
     use crate::items::Items;

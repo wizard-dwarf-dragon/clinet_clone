@@ -3,15 +3,15 @@
 
 use std::path::Path;
 
-use benilla_formats::addon_corpus_or_skip as corpus_or_skip;
 use benilla_ui::script::{AddOnInfo, ContainerSlot, ContainerState, QuadContent, UiScript};
 use benilla_ui::toc::Toc;
+use formats::addon_corpus_or_skip as corpus_or_skip;
 
 /// The corpus and a client install, for tests of a stock global sourced off the player's chain
 /// ([`super::reference_ui`]), which is nil without an install.
 macro_rules! corpus_and_install_or_skip {
     () => {{
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         corpus_or_skip!()
     }};
 }
@@ -286,7 +286,7 @@ fn click(s: &mut UiScript, name: &str, button: &str) {
 /// with no slots raises nothing.
 #[test]
 fn bagnon_draws_a_slot_for_every_bag_slot() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = seat(&root, Seat::BeforeAddons);
 
@@ -329,7 +329,7 @@ fn bagnon_draws_a_slot_for_every_bag_slot() {
 /// raises nothing. If this starts drawing slots, the test above has lost its subject.
 #[test]
 fn without_a_player_at_addon_load_bagnon_draws_an_empty_window() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = seat(&root, Seat::AfterAddons);
     s.run("ToggleBackpack()").expect("ToggleBackpack");
@@ -361,7 +361,7 @@ fn without_a_player_at_addon_load_bagnon_draws_an_empty_window() {
 /// update: a raise there aborts `BagnonFrame_AddBag`'s slot loop and the window never shows.
 #[test]
 fn the_item_button_helpers_paint_a_slots_icon_and_count() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().expect("VM");
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads at world entry, so a player exists before the manifest loads.
@@ -602,7 +602,7 @@ fn dragging_a_bagnon_slot_picks_the_item_up() {
 /// (`Bagnon.lua:87`): an XML script body reads its frame off `this`, never an argument.
 #[test]
 fn the_backpack_button_still_hovers_with_bagnon_holding_its_script() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
 
@@ -634,7 +634,7 @@ fn the_backpack_button_still_hovers_with_bagnon_holding_its_script() {
 /// (`0x782290`); Button has no `GetStringWidth`.
 #[test]
 fn a_button_reports_its_own_label_width() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
 
@@ -690,7 +690,7 @@ fn a_button_reports_its_own_label_width() {
 /// `Bagnon_Core/core/Item.xml:35` gives every item button a stock `CooldownFrameTemplate` child.
 #[test]
 fn the_reference_cooldown_template_resolves() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let s = open_bagnon(&root);
     let occupied = bagnon_button_for_slot(&s, 0, 1);
@@ -711,7 +711,7 @@ fn the_reference_cooldown_template_resolves() {
 /// finds only what it knows to look for, this finds whatever is missing.
 #[test]
 fn the_whole_bagnon_window_survives_being_used() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
 
@@ -869,7 +869,7 @@ fn text_quad(s: &mut UiScript, owner: &str) -> QuadContent {
 /// `NumberFontNormal`'s outline; it has no `<Shadow>` (`Fonts.xml:150`).
 #[test]
 fn a_stack_count_wears_the_font_object_its_font_attr_names() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon_stacked(&root);
 
@@ -917,7 +917,7 @@ fn a_stack_count_wears_the_font_object_its_font_attr_names() {
 /// `<Color>` the texture (`+0xcc`, by `0x770360`).
 #[test]
 fn a_texture_gradient_tints_the_art_it_sits_on() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon_stacked(&root);
     s.run("BagnonDBUI_ShowCharacterList(Bagnon)")
@@ -955,7 +955,7 @@ fn a_texture_gradient_tints_the_art_it_sits_on() {
 /// digits are not cramped.
 #[test]
 fn a_money_frame_is_the_right_width_on_the_first_open() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = seat(&root, Seat::BeforeAddons);
 
@@ -1010,7 +1010,7 @@ fn resolved_font(s: &UiScript, lua_expr: &str) -> (String, String) {
 /// `0x783d22` calls `0x770c60`). 1.12.1 has no `style=` attribute.
 #[test]
 fn a_button_state_font_takes_the_font_attribute_not_just_inherits() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon_stacked(&root);
     s.run("BagnonDBUI_ShowCharacterList(Bagnon)")
@@ -1036,7 +1036,7 @@ fn a_button_state_font_takes_the_font_attribute_not_just_inherits() {
 /// `GameFontNormal` (12px) beside a dead `<FontHeight val="20">`.
 #[test]
 fn a_fontheight_with_no_font_attr_beside_it_is_never_read() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let s = open_bagnon_stacked(&root);
     assert_eq!(
@@ -1064,7 +1064,7 @@ impl benilla_ui::script::TextMeasure for BlockFont {
 /// in the same tick; a measure that answers a tick late leaves the list 40px wide.
 #[test]
 fn the_character_dropdown_is_as_wide_as_the_names_in_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
     s.set_text_measurer(Box::new(BlockFont));
@@ -1109,7 +1109,7 @@ fn the_character_dropdown_is_as_wide_as_the_names_in_it() {
 /// frame, with no self store, must not erase the records before the saved-variables write.
 #[test]
 fn bagnon_forevers_records_survive_the_logout_boundary() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = seat(&root, Seat::BeforeAddons);
 
@@ -1271,7 +1271,7 @@ fn a_bag_slot_click_toggles_bagnon_not_the_native_window() {
 /// `BackpackButton_OnClick` (`MainMenuBarBagButtons.lua:55-68`) rescans the native frames last.
 #[test]
 fn the_backpack_button_lit_state_with_bagnon_holding_the_bags() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
 

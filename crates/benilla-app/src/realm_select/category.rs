@@ -11,8 +11,8 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::RealmCategory;
 use benilla_protocol::RealmInfo;
+use formats::RealmCategory;
 
 use super::Realms;
 
@@ -168,8 +168,8 @@ pub(super) fn load_categories(
         return;
     };
     let mut chain = assets.chain.lock_recover();
-    let region = benilla_formats::client_region(&chain);
-    match benilla_formats::load_realm_categories(&mut chain, region) {
+    let region = formats::client_region(&chain);
+    match formats::load_realm_categories(&mut chain, region) {
         Ok(categories) => {
             info!(
                 "realm list: Region {region}, categories {:?}",
@@ -238,9 +238,9 @@ pub(super) mod tests {
     /// The US client reads its two categories from the install's own `Cfg_Categories.dbc`.
     #[test]
     fn the_us_categories_come_from_the_install() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let loaded = benilla_formats::load_realm_categories(&mut chain, 1).expect("DBC");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let loaded = formats::load_realm_categories(&mut chain, 1).expect("DBC");
         assert_eq!(loaded, us());
     }
 

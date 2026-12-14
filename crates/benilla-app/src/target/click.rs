@@ -677,7 +677,7 @@ pub(crate) fn resolve_go_action(
         super::lock::LockOutcome::Unmet => {
             // The toast routing keys off Lock.dbc slot 0, whichever slot the resolver walked.
             let slot0 = slots[0];
-            let key = if slot0.key_type == benilla_formats::LOCK_KEY_ITEM {
+            let key = if slot0.key_type == formats::LOCK_KEY_ITEM {
                 match inputs.items.template(slot0.index, 0, net) {
                     Some(info) => KeyFact::Named(info.name.clone()),
                     None => KeyFact::Unknown,
@@ -739,7 +739,7 @@ pub(crate) fn resolve_go_action(
 /// reference's missing-LockType fallback (`0x838044`). The chest-in-use check (`0xd9`,
 /// `0x5f81d0`) is not built; `GO_FLAG_IN_USE` already fails the highlightable gate.
 fn route_lock_refusal(
-    slot0: &benilla_formats::LockSlot,
+    slot0: &formats::LockSlot,
     opener_known: bool,
     flag_locked: bool,
     go_type: i32,
@@ -756,11 +756,11 @@ fn route_lock_refusal(
         }));
     }
     match slot0.key_type {
-        benilla_formats::LOCK_KEY_ITEM => match key {
+        formats::LOCK_KEY_ITEM => match key {
             KeyFact::Unknown => None,
             KeyFact::Named(name) => Some(UiError::s("ERR_USE_LOCKED_WITH_ITEM_S", name)),
         },
-        benilla_formats::LOCK_KEY_SKILL => {
+        formats::LOCK_KEY_SKILL => {
             let name = lock_type_name.unwrap_or("UNKNOWN").to_string();
             if opener_known {
                 let required = super::lock::required_skill(slot0, go_level).max(0) as u32;
@@ -1185,7 +1185,7 @@ mod tests {
     /// Skill 0), a rank-155 vein (lock 42: LockType 3), a keyed door, a padlocked chest.
     #[test]
     fn lock_refusals_route_like_the_reference() {
-        use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL};
+        use formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL};
         let skill_slot = |index, skill| LockSlot {
             key_type: LOCK_KEY_SKILL,
             index,

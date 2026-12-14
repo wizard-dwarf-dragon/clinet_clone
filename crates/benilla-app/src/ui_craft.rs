@@ -5,14 +5,14 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::{
-    SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM, SPELL_EFFECT_ENCHANT_ITEM,
-    SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL,
-};
 use benilla_protocol::messages::PLAYER_SKILL_SLOTS;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{
     CraftDifficulty, CraftReagent, CraftRecipe, CraftState, CraftTooltip, UiScript,
+};
+use formats::{
+    SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM, SPELL_EFFECT_ENCHANT_ITEM,
+    SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL,
 };
 
 use crate::entities::ItemDisplays;
@@ -73,7 +73,7 @@ fn skill_rank(store: &ObjectStore, skill_id: u32) -> (u32, u32, i32) {
 /// Law D, the row icon: always the recipe's own `SpellIconID`, never the product. `GetCraftIcon`
 /// (`0x4f7160`-`0x4f7204`) never reads `EffectItemType[0]` (`+0x19c`), so a rod recipe fronts the
 /// spell's icon here and the rod's in the TradeSkill window.
-fn craft_icon(d: &benilla_formats::SpellDisplay) -> Option<String> {
+fn craft_icon(d: &formats::SpellDisplay) -> Option<String> {
     d.icon.clone()
 }
 
@@ -81,7 +81,7 @@ fn craft_icon(d: &benilla_formats::SpellDisplay) -> Option<String> {
 /// is `LEARN_SPELL` names its trigger spell, unchecked, or `CREATE_ITEM` its item; otherwise the
 /// recipe itself, as for every enchant. Unlike the trainer's law it never tests
 /// `LEARN_PET_SPELL` and never falls through on an unresolvable trigger.
-fn craft_tooltip(spell_id: u32, d: &benilla_formats::SpellDisplay) -> CraftTooltip {
+fn craft_tooltip(spell_id: u32, d: &formats::SpellDisplay) -> CraftTooltip {
     for i in 0..3 {
         if d.effects[i] == SPELL_EFFECT_LEARN_SPELL {
             return CraftTooltip::Spell(d.effect_trigger_spell[i]);
@@ -106,8 +106,8 @@ struct CraftPet<'a> {
     race: u8,
     class: u8,
     book: Vec<u32>,
-    skill_lines: &'a benilla_formats::SkillLineCatalog,
-    spells: &'a benilla_formats::SpellCatalog,
+    skill_lines: &'a formats::SkillLineCatalog,
+    spells: &'a formats::SpellCatalog,
 }
 
 impl<'a> CraftPet<'a> {
@@ -117,8 +117,8 @@ impl<'a> CraftPet<'a> {
         objects: &Objects,
         names: &crate::names::NameCache,
         families: Option<&crate::ui_pet_stats::PetFamilyTables>,
-        skill_lines: &'a benilla_formats::SkillLineCatalog,
-        spells: &'a benilla_formats::SpellCatalog,
+        skill_lines: &'a formats::SkillLineCatalog,
+        spells: &'a formats::SpellCatalog,
     ) -> Option<Self> {
         let guid = bar.spells.pet_guid;
         let fields = objects.object(guid).filter(|_| guid != 0)?;
@@ -143,7 +143,7 @@ impl<'a> CraftPet<'a> {
 
     /// `FindSkillLineAbility` (`0x60c7c0`) for a creature: the first row on its family's lines,
     /// in their order.
-    fn ability(&self, spell: u32) -> Option<(u32, benilla_formats::LineAbility)> {
+    fn ability(&self, spell: u32) -> Option<(u32, formats::LineAbility)> {
         self.lines.into_iter().find_map(|line| {
             self.skill_lines
                 .line_ability(line, spell)
@@ -191,7 +191,7 @@ impl<'a> CraftPet<'a> {
     /// effect slot that is `LEARN_SPELL` aimed at the pet or `LEARN_PET_SPELL` names a learned
     /// spell; its ability row's `reqtrainpoints`, written only when found, and its required
     /// level, written only when known. The last such slot wins.
-    fn cost_and_level(&self, d: &benilla_formats::SpellDisplay) -> (u32, i32) {
+    fn cost_and_level(&self, d: &formats::SpellDisplay) -> (u32, i32) {
         let (mut cost, mut level) = (0, 0);
         for i in 0..3 {
             let effect = d.effects[i];
@@ -220,8 +220,8 @@ impl<'a> CraftPet<'a> {
 /// `UNIT_FIELD_SUMMON` names knows or has a higher rank of (`0x4f6369`-`0x4f63cc`); only the pet
 /// bar's unit knows anything (`0x60c77a`).
 fn craft_bucket(
-    d: &benilla_formats::SpellDisplay,
-    sla: Option<&benilla_formats::SlaInfo>,
+    d: &formats::SpellDisplay,
+    sla: Option<&formats::SlaInfo>,
     effective: u32,
     known: &std::collections::BTreeSet<u32>,
     summon: Option<u64>,
@@ -288,7 +288,7 @@ fn feed_craft(
             .map(|l| l.name.clone())
             .unwrap_or_else(|| format!("Skill {line}"));
         let text = crate::ui_script::token_text(&script);
-        let ctx = benilla_formats::TokenContext {
+        let ctx = formats::TokenContext {
             durations: &spells.durations,
             radii: &spells.radii,
             lookup: &|id| spells.catalog.get(id),
@@ -385,7 +385,7 @@ fn feed_craft(
                     description: d
                         .description
                         .as_deref()
-                        .map(|t| benilla_formats::substitute(t, d, &ctx)),
+                        .map(|t| formats::substitute(t, d, &ctx)),
                     needs_item_target,
                     reagents,
                     tools,
@@ -485,7 +485,7 @@ fn drain_craft(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
+    use formats::SpellDisplay;
 
     #[test]
     fn law_d_is_always_the_spells_own_icon_even_for_a_rod_recipe() {

@@ -22,7 +22,7 @@
 //! `Material.dbc` names a kit only for chain, plate and leather: cloth is silent.
 //!
 //! The footstep class is `CreatureSoundData.FootstepID` through the display→sound chain with the
-//! model fallback (`benilla_formats::creature_sound`). Class 0 or no row is silent: the handler
+//! model fallback (`formats::creature_sound`). Class 0 or no row is silent: the handler
 //! bails on a zero class before any lookup (`0x6233ec`).
 //!
 //! Before the class, `0x623390` gates on the root unit (the rider of a mount): hover (`0x6233aa`,
@@ -36,7 +36,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::FootstepCatalog;
+use formats::FootstepCatalog;
 
 use crate::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
 use crate::entities::{CollisionHeight, Creatures};
@@ -63,7 +63,7 @@ fn load_footsteps(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_footstep_catalog(&mut chain)
+        formats::load_footstep_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

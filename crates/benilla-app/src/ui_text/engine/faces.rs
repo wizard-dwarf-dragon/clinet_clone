@@ -120,8 +120,8 @@ mod tests {
     /// MORPHEUS off the patch chain, standing in for an addon's own TTF: the fixture only has to
     /// be one real file registered twice.
     fn a_client_ttf() -> Option<Vec<u8>> {
-        let data = benilla_formats::wow_data()?;
-        let chain = benilla_formats::open_chain(&data).ok()?;
+        let data = formats::wow_data()?;
+        let chain = formats::open_chain(&data).ok()?;
         chain.read(CLIENT_FONTS[2]).ok()
     }
 

@@ -203,9 +203,9 @@ fn the_use_column_can_fail() {
 /// frame); whether they raise is not asserted here.
 #[test]
 fn bagnon_is_reachable_and_omnicc_is_not_broken() {
-    benilla_formats::wow_data_or_skip!();
-    // A skip the gate can refuse (`benilla_formats::install`).
-    let corpus = benilla_formats::addon_corpus_or_skip!();
+    formats::wow_data_or_skip!();
+    // A skip the gate can refuse (`formats::install`).
+    let corpus = formats::addon_corpus_or_skip!();
     let fx = Fixtures::new("oracle");
     for name in ["!OmniCC", "Bagnon", "Bagnon_Core", "Bagnon_Forever"] {
         // MONKEY (volumetric fog): share the portable fixture used by the render oracle.

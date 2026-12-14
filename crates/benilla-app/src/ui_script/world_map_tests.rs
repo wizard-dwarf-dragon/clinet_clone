@@ -73,7 +73,7 @@ fn landmark(name: &str, icon: u32, uv: (f32, f32)) -> WorldMapLandmarkView {
 /// `ICON_POI_REDFLAG`, the flag vmangos's `points_of_interest` rows carry: the guard's directions.
 #[test]
 fn a_landmark_draws_its_poi_icon_at_its_map_position() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_world_map_landmarks(vec![landmark("Stormwind Warrior Trainer", 6, (0.25, 0.5))]);
     s.run("WorldMapFrame_Update()").unwrap();
@@ -113,7 +113,7 @@ fn a_landmark_draws_its_poi_icon_at_its_map_position() {
 
 #[test]
 fn the_poi_pool_grows_and_parks_its_tail() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_world_map_landmarks(vec![
         landmark("The Bank", 6, (0.1, 0.1)),
@@ -156,7 +156,7 @@ fn the_poi_pool_grows_and_parks_its_tail() {
 /// (WorldMapFrame.lua:156-165), which reads back as nil.
 #[test]
 fn hovering_a_poi_names_it_and_adds_a_status_line_only_when_there_is_one() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_world_map_landmarks(vec![landmark("Lion's Pride Inn", 6, (0.5, 0.5))]);
     s.run("WorldMapFrame_Update()").unwrap();
@@ -193,7 +193,7 @@ fn hovering_a_poi_names_it_and_adds_a_status_line_only_when_there_is_one() {
 /// `GetMapLandmarkInfo` answers the reference's five values, nil for no description (`0x4a8740`).
 #[test]
 fn the_landmark_getter_returns_the_references_five_values() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     let mut with_status = landmark("Stables", 9, (0.25, 0.75));
     with_status.description = "In Conflict".into();
@@ -224,7 +224,7 @@ fn the_landmark_getter_returns_the_references_five_values() {
 
 #[test]
 fn no_landmarks_draws_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run("WorldMapFrame_Update()").unwrap();
     assert_eq!(s.eval::<i64>("return GetNumMapLandmarks()").unwrap(), 0);
@@ -236,7 +236,7 @@ fn no_landmarks_draws_nothing() {
 /// against the detail frame's `TOPLEFT`, y by minus its height, because UV v runs down the sheet.
 #[test]
 fn party_blips_sit_at_their_map_positions_and_hide_when_absent() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     // `IsShown`, not `IsVisible`: the map itself is closed in this harness.
     let shown = |s: &UiScript, i: u32| -> bool {
@@ -303,7 +303,7 @@ fn party_blips_sit_at_their_map_positions_and_hide_when_absent() {
 /// update seats it with `WorldMapPlayer`, turns it to the facing and hides it off the map.
 #[test]
 fn the_player_arrow_is_the_stock_model_pane_seated_and_turned_by_the_update() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The whole manifest: the arrow's quad needs the map visible, through `ShowUIPanel`.
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
@@ -392,7 +392,7 @@ fn the_player_arrow_is_the_stock_model_pane_seated_and_turned_by_the_update() {
 /// canvas -- so it is right by construction, and the two must agree or one of them is wrong.
 #[test]
 fn the_player_arrow_tracks_the_hit_area_at_every_canvas_zoom() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     s.set_unit(
@@ -490,7 +490,7 @@ fn the_player_arrow_tracks_the_hit_area_at_every_canvas_zoom() {
 /// tooltip; the flag carrier takes `WorldMapFlag1` in the token's texture; (0, 0) hides.
 #[test]
 fn battleground_teammates_and_the_flag_draw_from_the_position_family() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_world_map_feed(None, Some((0.5, 0.5)), 0.0, None, Vec::new(), Vec::new());
     s.set_battlefield_positions(
@@ -562,7 +562,7 @@ fn battleground_teammates_and_the_flag_draw_from_the_position_family() {
 /// to it (WorldMapFrame.xml:636), and the dropdown lists are `toplevel` with no parent.
 #[test]
 fn the_maps_own_furniture_survives_the_hide_that_showing_it_performs() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     // A player exists before the manifest loads: the UI loads on world entry, and the macro
@@ -627,7 +627,7 @@ fn the_maps_own_furniture_survives_the_hide_that_showing_it_performs() {
 /// (WorldMapFrame.lua:473), which must divide the cursor by the scale as the reference does.
 #[test]
 fn hovering_the_player_blip_on_a_scaled_map_names_the_player() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(821.0, 768.0);
     s.set_unit(
@@ -686,7 +686,7 @@ fn hovering_the_player_blip_on_a_scaled_map_names_the_player() {
 /// draws last in its bucket's ARTWORK batch (`0x76fb00`), so the arrow paints over them.
 #[test]
 fn the_player_arrow_draws_over_the_zones_explored_overlays() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     s.set_unit(
@@ -743,7 +743,7 @@ fn the_player_arrow_draws_over_the_zones_explored_overlays() {
 /// so a click over one still answers the map's UV.
 #[test]
 fn a_click_over_a_blip_still_answers_the_maps_uv() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     s.set_unit(
@@ -800,13 +800,12 @@ fn a_click_over_a_blip_still_answers_the_maps_uv() {
 /// `AreaTable` 2577 "Dire Maul" behind explore bit 953, so UV (58.8 %, 42.6 %) lies inside it.
 #[test]
 fn the_real_feralas_catalog_names_dire_maul_under_the_cursor() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let mut s = harness();
 
-    let mut chain = benilla_formats::open_chain(&data).expect("chain");
-    let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-    let maps =
-        benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).expect("Map"));
+    let mut chain = formats::open_chain(&data).expect("chain");
+    let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+    let maps = benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
     let (views, _) =
         crate::ui_world_map::build_catalog(&mut chain, &areas, &maps).expect("the real catalog");
     // Feralas' place in the pushed catalog, found the way Lua would.
@@ -861,17 +860,16 @@ fn the_real_feralas_catalog_names_dire_maul_under_the_cursor() {
 /// zone's worth of decoding rather than the install's 707 rows.
 #[test]
 fn pfuis_reveal_body_tiles_the_real_alterac_overlays_rects_exactly() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let mut s = harness();
 
-    let mut chain = benilla_formats::open_chain(&data).expect("chain");
-    let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
-    let maps =
-        benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).expect("Map"));
+    let mut chain = formats::open_chain(&data).expect("chain");
+    let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+    let maps = benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
     let (views, _) =
         crate::ui_world_map::build_catalog(&mut chain, &areas, &maps).expect("the real catalog");
     // The texel probe exactly as `ui_script::lifecycle::install_addon_asset_resolvers` wires it.
-    let probe_chain = std::sync::Mutex::new(benilla_formats::open_chain(&data).expect("chain"));
+    let probe_chain = std::sync::Mutex::new(formats::open_chain(&data).expect("chain"));
     s.set_texture_size_probe(Box::new(move |path| {
         benilla_assets::sprite_dimensions(&probe_chain, None, path)
     }));
@@ -964,7 +962,7 @@ fn pfuis_reveal_body_tiles_the_real_alterac_overlays_rects_exactly() {
 /// neither flag: without the addon the row is inert and falls out of the file at logout.
 #[test]
 fn a_stale_layout_row_cannot_seat_a_stock_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     s.set_unit(
@@ -1064,7 +1062,7 @@ fn a_stale_layout_row_cannot_seat_a_stock_frame() {
 /// a resize here keeps the loaded UI and the quads would stop short of the new screen.
 #[test]
 fn the_fullscreen_quads_follow_a_resize() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
     // A player exists by the time the manifest loads.

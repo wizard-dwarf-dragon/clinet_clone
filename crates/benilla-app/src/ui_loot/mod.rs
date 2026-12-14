@@ -1811,7 +1811,7 @@ mod tests {
     /// `0x5d8b00` joins the suffix by `ITEM_SUFFIX_TEMPLATE`, for the row (`0x4c2550`) and tooltip.
     #[test]
     fn a_rolled_drop_reads_its_suffix_in_the_row_the_link_and_the_lines() {
-        use benilla_formats::{RandomProperty, RandomPropertyCatalog};
+        use formats::{RandomProperty, RandomPropertyCatalog};
         // "of the Monkey" (row 584 of the shipped table): Agility +7, Stamina +7.
         let props = crate::items::RandomProperties(RandomPropertyCatalog::from_rows(
             [(
@@ -1824,7 +1824,7 @@ mod tests {
             .into_iter()
             .collect(),
         ));
-        let enchants = crate::items::Enchants(benilla_formats::EnchantCatalog::from_rows(
+        let enchants = crate::items::Enchants(formats::EnchantCatalog::from_rows(
             std::collections::HashMap::new(),
             [
                 (74, "Agility +7".to_string()),

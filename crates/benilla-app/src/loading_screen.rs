@@ -16,7 +16,7 @@
 use bevy::prelude::*;
 use std::collections::HashMap;
 
-use benilla_formats::{load_loading_screens, LoadingScreenCatalog};
+use formats::{load_loading_screens, LoadingScreenCatalog};
 
 use benilla_assets::LockRecover;
 use benilla_assets::MapCatalogRes;

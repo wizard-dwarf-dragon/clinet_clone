@@ -118,7 +118,7 @@ fn take_pet(s: &mut UiScript) {
 /// The frame count fingerprints the stock `PetPaperDollFrame.xml`; it moves only with that file.
 #[test]
 fn shipped_pet_page_loads_clean() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     let mut pet_frames = 0;
     for f in super::test_ui::CHARACTER_UI {
@@ -138,7 +138,7 @@ fn shipped_pet_page_loads_clean() {
 /// its spot; the exact position proves the re-anchor ran, where a bare hide would leave a gap.
 #[test]
 fn the_pet_tab_rises_and_falls_with_the_pet_and_the_next_tab_closes_the_gap() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     // Open, so the tabs have rects.
     s.run(r#"ToggleCharacter("PaperDollFrame")"#).unwrap();
@@ -180,7 +180,7 @@ fn the_pet_tab_rises_and_falls_with_the_pet_and_the_next_tab_closes_the_gap() {
 /// Stock `ToggleCharacter`'s guard (`CharacterFrame.lua:4-6`): no open, no close, no page switch.
 #[test]
 fn asking_for_the_pet_page_without_a_pet_does_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = load_pet_page();
     s.run(r#"ToggleCharacter("PetPaperDollFrame")"#).unwrap();
     assert!(
@@ -200,7 +200,7 @@ fn asking_for_the_pet_page_without_a_pet_does_nothing() {
 /// No player combat stats are pushed, so a number read through `"player"` would be zero.
 #[test]
 fn the_page_reads_the_pets_own_snapshot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     give_pet(&mut s);
     s.run(r#"ToggleCharacter("PetPaperDollFrame")"#).unwrap();
@@ -227,7 +227,7 @@ fn the_page_reads_the_pets_own_snapshot() {
 /// (`PetPaperDollFrame.lua:50-60`).
 #[test]
 fn the_page_borrows_the_windows_name_line_and_gives_it_back() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     give_pet(&mut s);
 
@@ -251,7 +251,7 @@ fn the_page_borrows_the_windows_name_line_and_gives_it_back() {
 /// (`PetPaperDollFrame.lua:32-37`).
 #[test]
 fn the_pet_leaving_closes_the_page_under_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     give_pet(&mut s);
     s.run(r#"ToggleCharacter("PetPaperDollFrame")"#).unwrap();
@@ -269,7 +269,7 @@ fn the_pet_leaving_closes_the_page_under_it() {
 /// stay down (`PetPaperDollFrame.lua:83-93`).
 #[test]
 fn a_minion_gets_the_page_without_the_hunter_furniture() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     s.set_unit("pet", Some(pet_unit()));
     s.set_pet_stats(true, PetStats::default()); // has_ui, but hunter_pet == false
@@ -303,7 +303,7 @@ fn a_minion_gets_the_page_without_the_hunter_furniture() {
 /// the `SetText` without clearing the line, so each half loads its own page.
 #[test]
 fn the_level_line_names_the_family_and_is_untouched_without_one() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let with_family = |family: Option<String>| {
         let mut s = load_pet_page();
         s.set_unit("pet", Some(pet_unit()));
@@ -347,7 +347,7 @@ fn the_level_line_names_the_family_and_is_untouched_without_one() {
 /// (`PetPaperDollFrame.xml:267-270`), driven through the pointer so the hit test is covered too.
 #[test]
 fn hovering_the_diet_icon_lists_what_the_pet_eats() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_pet_page();
     give_pet(&mut s);
     s.run(r#"ToggleCharacter("PetPaperDollFrame")"#).unwrap();
@@ -425,7 +425,7 @@ fn hovering_the_diet_icon_lists_what_the_pet_eats() {
 /// Stock `BuildListString` (`UIParent.lua:1051-1057`) joins with ", " and answers nil for nothing.
 #[test]
 fn build_list_string_is_a_plain_comma_join_that_nils_on_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = load_pet_page();
     assert_eq!(
         s.eval::<String>("return BuildListString('Meat', 'Fish', 'Cheese')")

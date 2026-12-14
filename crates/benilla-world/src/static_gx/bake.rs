@@ -421,7 +421,7 @@ mod tests {
     use super::super::testkit::{batch, batch_of, object, tri};
     use super::super::GxWmoBatch;
     use super::*;
-    use benilla_formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
+    use formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
     use std::sync::Arc;
 
     #[test]

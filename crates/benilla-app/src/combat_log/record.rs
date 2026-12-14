@@ -20,7 +20,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
 
-use benilla_formats::Reaction;
 use benilla_protocol::messages::{
     AttackerState, DamageShield, EnvironmentalDamageLog, PartyKillLog, PeriodicAuraLog,
     PeriodicTick, SpellDamageLog, SpellEnergizeLog, SpellHealLog, SpellInstaKillLog, SpellLogMiss,
@@ -29,6 +28,7 @@ use benilla_protocol::messages::{
 use benilla_ui::script::{
     CombatLogDamage, CombatLogEntry, CombatLogPrefix, CombatLogSuffix, CombatLogUnit,
 };
+use formats::Reaction;
 
 use super::chat::{self, ChatCtx};
 use crate::net::ObjectStore;

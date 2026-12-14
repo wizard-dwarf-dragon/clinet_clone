@@ -4,7 +4,7 @@
 //! called by [`super::cast_send`]'s ladder in its order. Only `TryCast` reaches `0x6094f0`, never
 //! the greying walk `0x6e3d60`.
 
-use benilla_formats::{SpellDisplay, SpellRange};
+use formats::{SpellDisplay, SpellRange};
 
 /// The range refusals `CanTargetUnit 0x6e4440` emits: "Out of range." and "Target too close".
 pub(super) const ERR_OUT_OF_RANGE: u8 = 0x59;
@@ -12,7 +12,7 @@ pub(super) const ERR_TOO_CLOSE: u8 = 0x76;
 
 /// The range refusal, before `ArmCast`/`SendCast`, so an out-of-range press never runs the commit
 /// tail (the ranged sheath snap `0x6e5930` included): squared 3D distance against
-/// [`benilla_formats::min_max_range`], beyond max² out of range, inside a nonzero min² too close.
+/// [`formats::min_max_range`], beyond max² out of range, inside a nonzero min² too close.
 /// No range row or no distance passes; the server judges.
 pub(super) fn cast_range_refusal(
     spell: &SpellDisplay,
@@ -21,7 +21,7 @@ pub(super) fn cast_range_refusal(
     target_reach: Option<f32>,
     dist_sq: Option<f32>,
 ) -> Option<u8> {
-    let (min, max) = benilla_formats::min_max_range(spell, row, self_reach, target_reach)?;
+    let (min, max) = formats::min_max_range(spell, row, self_reach, target_reach)?;
     let d2 = dist_sq?;
     if d2 > max * max {
         return Some(ERR_OUT_OF_RANGE);
@@ -55,14 +55,14 @@ const PREVENTION_PACIFY: u32 = 2;
 ///
 /// Each arm first scans the caster's `UNIT_FIELD_AURA[0..47]` for auras of its own types (charm
 /// `{6, 177, 2}`, stun `{12}`, silence `{27, 12, 60}`, pacify `{25, 12, 60}`, fear `{7}`, confuse
-/// `{5}`) and asks [`benilla_formats::grants_immunity`] of each: a hit lifts the refusal; a named
+/// `{5}`) and asks [`formats::grants_immunity`] of each: a hit lifts the refusal; a named
 /// blocking mechanic turns the reason into `0x8d`.
 pub(crate) fn cast_cc_refusal(
     unit_flags: u32,
     health: Option<u32>,
     charmed_by_other: bool,
     spell: Option<&SpellDisplay>,
-    exempt: &mut impl FnMut(&[u32]) -> benilla_formats::CcExemption,
+    exempt: &mut impl FnMut(&[u32]) -> formats::CcExemption,
 ) -> Option<(u8, Option<u32>)> {
     use crate::player::UNIT_FLAG_STUNNED;
     /// `UNIT_FIELD_FLAGS` bits 13, 17, 22 and 23 (vmangos `UnitDefines.h`).
@@ -369,9 +369,9 @@ mod tests {
     /// water-forbidden bit is broad (mounts, Travel Form, food and drink).
     #[test]
     fn the_water_bits_split_the_5875_data_the_way_the_gate_assumes() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
 
         // Every spell refused out of water.
         let mut needs_water: Vec<u32> = catalog
@@ -513,8 +513,8 @@ mod cc_refusal_tests {
     }
 
     /// A scan that finds no aura: every arm answers its own reason.
-    fn no_auras() -> impl FnMut(&[u32]) -> benilla_formats::CcExemption {
-        |_: &[u32]| benilla_formats::CcExemption::default()
+    fn no_auras() -> impl FnMut(&[u32]) -> formats::CcExemption {
+        |_: &[u32]| formats::CcExemption::default()
     }
 
     /// The reason alone, dropping the mechanic.
@@ -617,7 +617,7 @@ mod cc_refusal_tests {
     fn the_exemption_skips_an_arm_or_renames_its_refusal() {
         let cast = spell(1);
         let scan = |exempt: bool, mechanic: u32| {
-            move |_: &[u32]| benilla_formats::CcExemption { exempt, mechanic }
+            move |_: &[u32]| formats::CcExemption { exempt, mechanic }
         };
 
         // No aura of the arm's type: its own reason.
@@ -662,7 +662,7 @@ mod cc_refusal_tests {
                 Some(&cast),
                 &mut |types: &[u32]| {
                     // Exempt from the stun arm `{12}` only.
-                    benilla_formats::CcExemption {
+                    formats::CcExemption {
                         exempt: types == [12],
                         mechanic: 0,
                     }
@@ -677,7 +677,7 @@ mod cc_refusal_tests {
     fn the_renamed_refusal_carries_the_mechanic_and_the_others_carry_nothing() {
         let cast = spell(1);
         let scan = |exempt: bool, mechanic: u32| {
-            move |_: &[u32]| benilla_formats::CcExemption { exempt, mechanic }
+            move |_: &[u32]| formats::CcExemption { exempt, mechanic }
         };
 
         assert_eq!(

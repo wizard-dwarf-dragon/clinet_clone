@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::AreaPoiCatalog;
+use formats::AreaPoiCatalog;
 
 /// The `AreaPOI.dbc` rows, in file order.
 #[derive(Resource)]
@@ -15,7 +15,7 @@ fn load_area_poi(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_area_poi_catalog(&mut chain)
+        formats::load_area_poi_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

@@ -40,7 +40,7 @@ fn trigger(s: &mut UiScript, published: i64) {
 /// The click's `FlagTutorial` takes the published id; the app drains it 0-based.
 #[test]
 fn a_trigger_queues_an_alert_whose_click_opens_the_window_and_flags_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     assert!(!visible(&s, "TutorialFrameAlertButton1"));
     assert!(!visible(&s, "TutorialFrame"));
@@ -92,7 +92,7 @@ fn a_trigger_queues_an_alert_whose_click_opens_the_window_and_flags_it() {
 /// Hiding with "Display Tips" unticked clears every tutorial (`TutorialFrame.lua:7`).
 #[test]
 fn an_unticked_checkbox_clears_the_tutorials_on_hide() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     trigger(&mut s, 41);
     trigger(&mut s, 42);
@@ -111,7 +111,7 @@ fn an_unticked_checkbox_clears_the_tutorials_on_hide() {
 /// (`TutorialFrame.lua:104`).
 #[test]
 fn cinematic_stop_opens_the_welcome_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = session();
     trigger(&mut s, 42);
     trigger(&mut s, 1);

@@ -2,8 +2,8 @@
 //! off the map (the terrain and WDL streamers, the loading screen, time-of-day lighting).
 
 use benilla_assets::MapCatalogRes;
-use benilla_formats::load_map_catalog;
 use bevy::prelude::*;
+use formats::load_map_catalog;
 
 use benilla_assets::LockRecover;
 use benilla_assets::{AssetSet, WorldAssets};

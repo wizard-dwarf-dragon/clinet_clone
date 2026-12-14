@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::LockRecover;
-use benilla_formats::ChatChannelsCatalog;
+use formats::ChatChannelsCatalog;
 
 use crate::area::AreaTableRes;
 use crate::net::{ClientCommand, NetCommands};
@@ -26,7 +26,7 @@ const AREA_FLAG_TRADE_CHANNEL: u32 = 0x08;
 const AREA_FLAG_CITY_NAME_ROW: u32 = 0x200;
 
 /// The city word, as the client's load-time scan finds it; `None` skips the city-named rows.
-pub(crate) fn city_word(areas: &benilla_formats::AreaTableCatalog) -> Option<&str> {
+pub(crate) fn city_word(areas: &formats::AreaTableCatalog) -> Option<&str> {
     areas
         .rows()
         .find(|r| r.flags & AREA_FLAG_CITY_NAME_ROW != 0)
@@ -132,7 +132,7 @@ pub(super) fn load_chat_channels(
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_chat_channels_catalog(&mut chain)
+        formats::load_chat_channels_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -151,7 +151,7 @@ pub(super) fn load_chat_channels(
 /// the row pointer, not the string, `0x49a2d0`-`0x49a2f6`); we decline, because a wrong channel
 /// name is joined silently and for good.
 fn compose(
-    row: &benilla_formats::ChatChannelRow,
+    row: &formats::ChatChannelRow,
     zone_name: &str,
     city_word: Option<&str>,
 ) -> Option<String> {
@@ -235,7 +235,7 @@ pub(crate) fn plan_walk(
 ) -> Vec<WalkStep> {
     use WalkStep as W;
     let catalog = &channels.channels;
-    let eligible = |row: &benilla_formats::ChatChannelRow| in_city || !row.is_city_only();
+    let eligible = |row: &formats::ChatChannelRow| in_city || !row.is_city_only();
     let mut steps = Vec::new();
     let mut tracked_rows: Vec<u32> = Vec::new();
 
@@ -486,7 +486,7 @@ pub(crate) fn zone_channel_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::ChatChannelRow;
+    use formats::ChatChannelRow;
     use WalkStep as W;
 
     /// The shipped table, hand-built so the tests run without an install.

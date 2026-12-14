@@ -1,6 +1,6 @@
 //! Distant low-detail terrain (WDL): the map's coarse horizon heightmap streamed around the view
 //! beyond the ADT ring, drawn unlit under a fog pair of its own that saturates it to the flat
-//! scene-fog colour. The parse and mesh are `benilla_formats::wdl`; the reference's backdrop law
+//! scene-fog colour. The parse and mesh are `formats::wdl`; the reference's backdrop law
 //! that partitions it from the detailed world is `wdl.wgsl`'s header.
 
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use benilla_assets::materials::{WdlExt, WdlMaterial};
 use benilla_assets::LockRecover;
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, RenderConfig, WorldAssets};
-use benilla_formats::WdlFile;
+use formats::WdlFile;
 
 /// Chebyshev tile radius of the WDL ring. The shader keeps it a backdrop (near plane at
 /// `farclip − 33`, depth behind the detailed world), so it only fills what that leaves empty.

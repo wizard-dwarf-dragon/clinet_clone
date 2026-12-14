@@ -75,7 +75,7 @@ impl Plugin for TexFilterLivePlugin {
                 invalidate_materials::<WdlMaterial>,
             ),
         );
-        // A headless app (`benilla-worldview`'s tests, the booth) has no render app; the main-world
+        // A headless app (`world-viewer`'s tests, the booth) has no render app; the main-world
         // half is harmless there and the render half simply never exists.
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, refresh_policy_samplers);

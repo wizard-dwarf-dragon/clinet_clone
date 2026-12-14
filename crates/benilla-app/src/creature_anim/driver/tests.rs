@@ -5,7 +5,7 @@ use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
 use benilla_assets::{AnimClip, ModelAnimations};
-use benilla_formats::{AnimDataCatalog, AnimEntry};
+use formats::{AnimDataCatalog, AnimEntry};
 
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, MovementState, SheathRequest,
@@ -386,7 +386,7 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
     let mut app = app();
     // A gnoll's shape: Stand and a Ready idle, no 51, and a baked lookup sending 51 to Stand.
     let mut lookup = vec![
-        benilla_formats::PlayableAnim {
+        formats::PlayableAnim {
             resolved_id: 0,
             dir_flags: 0,
         };
@@ -2303,7 +2303,7 @@ fn mount_model() -> ModelAnimations {
     let mut run = clip(5, 2, true);
     run.move_speed = 9.028; // Horse.m2 sequence 16's ModelAnimation::move_speed
     let mut table = vec![
-        benilla_formats::PlayableAnim {
+        formats::PlayableAnim {
             resolved_id: 0,
             dir_flags: 0,
         };

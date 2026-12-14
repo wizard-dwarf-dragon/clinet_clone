@@ -2,4 +2,4 @@
 # `[profile.play]` in the workspace Cargo.toml for why it is a separate profile and not a flip of
 # `release`). Env vars still prefix it: `WOW_USER=<account> WOW_PASS=<password> cargo play`.
 [alias]
-play = "run --profile play -p benilla"
+play = "run --profile play -p launcher"

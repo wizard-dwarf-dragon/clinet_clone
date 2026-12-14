@@ -1,17 +1,17 @@
 //! `benilla-assets`: the WoW 1.12.1 MPQ patch chain as an `mpq://` Bevy asset source backed by
-//! [`benilla_formats::Chain`], and the per-format loaders (BLP, M2, WMO, ADT, WDT) on top of it.
+//! [`formats::Chain`], and the per-format loaders (BLP, M2, WMO, ADT, WDT) on top of it.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use benilla_formats::Chain;
 use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, ErasedAssetReader, PathStream, Reader,
     VecReader,
 };
 use bevy::asset::AssetApp;
 use bevy::prelude::*;
+use formats::Chain;
 
 pub mod column_grid;
 pub mod coords;
@@ -77,7 +77,7 @@ pub use m2::{
     SpellLightInfo,
 };
 mod wmo;
-pub use benilla_formats::{WmoPortalInfo, WmoPortalRef};
+pub use formats::{WmoPortalInfo, WmoPortalRef};
 pub use wmo::{
     collision_tri_bounds, collision_tri_grids, footprint_tri_bounds, footprint_tri_grids,
     WmoGroupNav, WmoModel, WmoModelLoader,
@@ -172,7 +172,7 @@ pub fn texture_url(internal: &str, wrap: (bool, bool)) -> String {
 /// The `Map.dbc` [`MapCatalog`] (`mapId` to directory and `LoadingScreenID`) as a Bevy resource; a
 /// newtype because the orphan rule forbids `Resource` on a foreign type.
 #[derive(Resource)]
-pub struct MapCatalogRes(pub benilla_formats::MapCatalog);
+pub struct MapCatalogRes(pub formats::MapCatalog);
 
 /// A model reference path (`.mdx`/`.mdl`, any case, backslashes) as its lowercase `mpq://…m2` URL:
 /// the archive file is `.m2`, and one spelling per model keeps the handle dedup working.
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn mpq_reader_loads_real_client_bytes_through_the_assetreader() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let reader = MpqAssetReader::open(&data).expect("open mpq reader");
 
         let bytes = block_on(async {
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn loads_a_blp_image_through_the_full_mpq_pipeline() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         register_mpq_source(&mut app, &data).expect("register mpq source");
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn minimap_tile_settings_reach_the_async_loader() {
         use bevy::render::render_resource::TextureFormat;
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         register_mpq_source(&mut app, &data).expect("register mpq source");
@@ -434,7 +434,7 @@ mod tests {
     /// Ironforge's interior minimap tile counts per group, against `md5translate.trs`.
     #[test]
     fn ironforge_group_grid_matches_trs() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         register_mpq_source(&mut app, &data).expect("mpq");
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn loads_an_m2_model_through_the_pipeline() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         register_mpq_source(&mut app, &data).expect("register mpq source");
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn loads_a_wmo_model_through_the_pipeline() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         register_mpq_source(&mut app, &data).expect("register mpq source");
@@ -576,8 +576,8 @@ mod tests {
 
     #[test]
     fn loads_an_adt_terrain_tile_through_the_pipeline() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let reader = benilla_formats::Chain::open(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let reader = formats::Chain::open(&data).expect("open chain");
         let mut url = None;
         'find: for tx in 28..36u32 {
             for ty in 46..52u32 {

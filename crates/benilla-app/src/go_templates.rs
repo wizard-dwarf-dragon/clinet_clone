@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use benilla_assets::LockRecover;
-use benilla_formats::{LockCatalog, LockTypeCatalog};
 use benilla_protocol::guid;
 use bevy::prelude::*;
+use formats::{LockCatalog, LockTypeCatalog};
 
 use crate::net::{ClientCommand, NetCommands};
 use crate::query_cache::QueryCache;

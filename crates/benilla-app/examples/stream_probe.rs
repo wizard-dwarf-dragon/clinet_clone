@@ -12,7 +12,7 @@
 //! (`sound/zone.rs`'s music transport). That is a silent music slot that only a zone change clears.
 //!
 //! Reads every copy through the chain, so it answers for the bytes the client actually plays
-//! ([`benilla_formats::Chain`]), not a copy on disk. With no argument it probes the tracks named
+//! ([`formats::Chain`]), not a copy on disk. With no argument it probes the tracks named
 //! on stdin, one chain path per line.
 //!
 //! Prints, per track: the declared frame count, the frames actually decoded, and the number of
@@ -44,11 +44,11 @@ fn frames_in(buf: &symphonia::core::audio::AudioBufferRef) -> usize {
 }
 
 fn main() {
-    let Some(data) = benilla_formats::wow_data() else {
+    let Some(data) = formats::wow_data() else {
         eprintln!("no install");
         std::process::exit(1);
     };
-    let chain = benilla_formats::Chain::open(&data).expect("chain opens");
+    let chain = formats::Chain::open(&data).expect("chain opens");
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let names: Vec<String> = if args.is_empty() {

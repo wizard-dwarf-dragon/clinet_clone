@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use benilla_formats::{Chain, LiquidMesh, WaterClasses};
+use formats::{Chain, LiquidMesh, WaterClasses};
 
 /// The two classifiers a water plugin registers.
 #[derive(Clone, Copy)]

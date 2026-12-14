@@ -104,15 +104,14 @@ fn main() {
             PathBuf::from("benilla-config/AddOns/OpenMapClassic/Media/Textures/MapZoneLand")
         });
 
-    let Some(data) = benilla_formats::wow_data() else {
+    let Some(data) = formats::wow_data() else {
         eprintln!("no install");
         std::process::exit(1);
     };
     println!("data: {}", data.display());
-    let mut chain = benilla_formats::open_chain(&data).expect("chain opens");
-    let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
-    let maps =
-        benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).expect("Map"));
+    let mut chain = formats::open_chain(&data).expect("chain opens");
+    let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
+    let maps = benilla_assets::MapCatalogRes(formats::load_map_catalog(&mut chain).expect("Map"));
     // The same catalog the map window itself is fed, so the masks are keyed to the maps this
     // client has rather than to a list transcribed from somewhere else.
     let (continents, ui_data) =
@@ -226,7 +225,7 @@ fn main() {
                 .iter()
                 .flat_map(|&a| [0, 0, 0, (a * 255.0).round().clamp(0.0, 255.0) as u8])
                 .collect();
-            let bytes = benilla_formats::rgba_to_tga(MASK as u32, MASK as u32, &rgba)
+            let bytes = formats::rgba_to_tga(MASK as u32, MASK as u32, &rgba)
                 .expect("a 256x256 mask encodes");
             std::fs::write(out_dir.join(format!("{}.tga", b.ui_map_id)), bytes).expect("write");
         }
@@ -432,7 +431,7 @@ fn zone_view<'a>(
 /// the art overlaps to hide, and a realm that authors its own overlays with real overlap would
 /// get a striped mask out of this tool with no sign that anything was wrong.
 fn rasterize_overlays(
-    chain: &mut benilla_formats::Chain,
+    chain: &mut formats::Chain,
     view: &WorldMapZoneView,
     missing: &mut BTreeSet<String>,
 ) -> (Vec<f32>, usize, usize) {
@@ -450,7 +449,7 @@ fn rasterize_overlays(
             // The art is BLP on this install; the engine's own lookup tries `.tga` first
             // (`0x835248`) and no shipped overlay is one.
             let path = format!("{}{n}.blp", o.texture);
-            let Ok((tw, th, rgba)) = benilla_formats::read_texture_rgba(chain, &path) else {
+            let Ok((tw, th, rgba)) = formats::read_texture_rgba(chain, &path) else {
                 missed += 1;
                 missing.insert(path);
                 continue;

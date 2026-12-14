@@ -4,7 +4,7 @@
 use std::net::TcpStream;
 
 use anyhow::Result;
-use benilla_srp::vanilla_header::EncrypterHalf;
+use srp::vanilla_header::EncrypterHalf;
 
 use super::send_packet;
 

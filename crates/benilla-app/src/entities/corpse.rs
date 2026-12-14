@@ -85,7 +85,7 @@ fn bones_model_path(race_file: &str, sex: u8) -> String {
 /// caches an empty display, so the miss is asked once.
 pub(in crate::entities) fn ensure_bones_display(
     bones: &mut BonesModels,
-    races: &benilla_formats::CharCreateCatalog,
+    races: &formats::CharCreateCatalog,
     key: (u8, u8),
     asset_server: &AssetServer,
 ) {

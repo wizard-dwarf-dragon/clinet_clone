@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::SpellRange;
+use formats::SpellRange;
 
 use crate::net::SelfPlayer;
 use crate::target::{CursorKind, PickOcclusion, WorldCursor};
@@ -218,21 +218,21 @@ mod tests {
     /// Fixture rows mirror the real table: row 14 is 8.0 (Blizzard), row 8 is 5.0 (Flamestrike).
     #[test]
     fn ground_cast_radius_mirrors_get_current_cast_radius() {
-        use benilla_formats::{SpellDisplay, SpellRadius};
+        use formats::{SpellDisplay, SpellRadius};
         use std::collections::HashMap;
         let mut spells = crate::ui_action::Spells::empty_for_tests();
         let display = |idx: [u32; 3]| SpellDisplay {
             effect_radius_index: idx,
             ..SpellDisplay::default()
         };
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+        spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([
             (10, display([14, 0, 0])),
             (2120, display([8, 8, 0])),
             (777, display([0, 0, 13])), // slot 2 only, never read
             (778, display([90, 8, 0])), // per-level row in slot 0
             (779, display([10, 0, 0])), // row 10 = 30.0, over the 20.0 clamp
         ]));
-        spells.radii = benilla_formats::SpellRadiusCatalog::from_rows(HashMap::from([
+        spells.radii = formats::SpellRadiusCatalog::from_rows(HashMap::from([
             (
                 14,
                 SpellRadius {
@@ -376,17 +376,17 @@ mod tests {
             world.init_resource::<crate::net::GuidIndex>();
             world.insert_resource(crate::net::Reputations(Vec::new()));
             world.init_resource::<PickOcclusion>();
-            let display = |range_index| benilla_formats::SpellDisplay {
+            let display = |range_index| formats::SpellDisplay {
                 range_index,
                 ..Default::default()
             };
             let row = |min, max| SpellRange { min, max, flags: 0 };
             let mut spells = Spells::empty_for_tests();
-            spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            spells.catalog = formats::SpellCatalog::from_displays(HashMap::from([
                 (HEAL, display(5)),
                 (SHOT, display(114)),
             ]));
-            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([
+            spells.ranges = formats::SpellRangeCatalog::from_rows(HashMap::from([
                 (5, row(0.0, 30.0)),
                 (114, row(8.0, 35.0)),
             ]));

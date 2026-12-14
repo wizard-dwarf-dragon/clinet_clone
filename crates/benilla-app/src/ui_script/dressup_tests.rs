@@ -150,7 +150,7 @@ fn backpack_with_jerky(s: &mut UiScript) -> String {
 /// must precede `TryOn`, or the room shows the player's own gear instead of the item.
 #[test]
 fn ctrl_click_on_a_bag_item_opens_the_room_wearing_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_room_with_bags(&s);
@@ -182,7 +182,7 @@ fn ctrl_click_on_a_bag_item_opens_the_room_wearing_it() {
 /// splitter, which calls back through the `this.SplitStack` closure.
 #[test]
 fn shift_click_posts_the_link_with_chat_open_and_splits_with_it_closed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_room_with_bags(&s);
@@ -222,7 +222,7 @@ fn shift_click_posts_the_link_with_chat_open_and_splits_with_it_closed() {
 /// (`ItemRef.lua:49-50`).
 #[test]
 fn ctrl_clicking_a_chat_link_previews_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_room(&s);
@@ -250,7 +250,7 @@ fn ctrl_clicking_a_chat_link_previews_it() {
 /// `GetInventoryItemLink("player", slot)` for both the preview and the link.
 #[test]
 fn the_paper_doll_slots_preview_and_post_what_you_wear() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_paper_doll();
     let mut slots = InventorySlots::default();
     slots[1] = Some(InvSlotView {
@@ -302,7 +302,7 @@ fn the_paper_doll_slots_preview_and_post_what_you_wear() {
 /// (`0x7984b0`).
 #[test]
 fn shift_clicking_an_unresolved_slot_posts_nothing_and_never_raises() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = shown_paper_doll();
     // Occupied but unresolved: an item id with no name or quality, so no link.
     let mut slots = InventorySlots::default();
@@ -343,7 +343,7 @@ fn shift_clicking_an_unresolved_slot_posts_nothing_and_never_raises() {
 /// (`DressUpFrame.xml:220`), so one tap turns 0.06.
 #[test]
 fn reset_re_dresses_close_empties_and_the_arrows_spin_the_pane() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_room(&s);

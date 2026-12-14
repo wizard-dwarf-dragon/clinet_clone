@@ -1,13 +1,13 @@
 //! The menagerie, `pipe_warm`'s warm set: one tiny rig per reachable pipeline variant, and the
 //! lane-coverage tests that keep a new lane from shipping unwarmed.
 
-use benilla_formats::{FogPolicy, ModelBlend, RenderSubmesh};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::MeshAabb;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
+use formats::{FogPolicy, ModelBlend, RenderSubmesh};
 
 use benilla_assets::materials::{LiquidKey, LiquidMaterial, TorchBinds, WowModelMaterial};
 use benilla_world::clouds::CloudMaterial;
@@ -235,10 +235,10 @@ pub(super) fn spawn_menagerie(
 
     // The shard-rung rows: a model particle's `depth_bias` carries its owner-last rung, a key
     // axis, so the runtime stamps only the closed bucket set and this compiles it. Every 1.12.1
-    // shard batch is Blend, either sidedness, either additive, no depth write (`benilla-extract
+    // shard batch is Blend, either sidedness, either additive, no depth write (`extract
     // shardcensus`); built as bias-stamped copies as the runtime does.
     let mut shard_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
-    for &bucket in benilla_formats::OWNER_RUNG_BUCKETS.iter() {
+    for &bucket in formats::OWNER_RUNG_BUCKETS.iter() {
         for two_sided in [false, true] {
             for additive in [false, true] {
                 for no_depth_write in [false, true] {

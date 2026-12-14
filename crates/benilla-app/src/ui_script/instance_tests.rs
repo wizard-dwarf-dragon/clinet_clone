@@ -8,7 +8,7 @@ use super::test_ui::load_ui as load_xml;
 /// `IsInInstance` returns a pair; it and `CanShowResetInstances` answer 1 or nil, not booleans.
 #[test]
 fn the_three_bindings_have_the_reference_shapes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
 
     assert_eq!(
@@ -62,7 +62,7 @@ fn the_three_bindings_have_the_reference_shapes() {
 /// `RESET_INSTANCES` is an always-shown SELF row, solo included. The verb stays for addons.
 #[test]
 fn the_self_menu_reset_row_always_shows_and_confirms_before_sending() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // Verbatim 1.12 values from `GlobalStrings.lua`.

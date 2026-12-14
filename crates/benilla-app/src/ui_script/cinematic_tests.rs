@@ -36,7 +36,7 @@ fn start_cinematic(s: &mut UiScript) {
 /// ([`super::UiKeyboardCapture`]).
 #[test]
 fn a_playing_cinematic_swallows_the_movement_keys() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_with_the_cinematic_frame();
 
     for key in ["W", "A", "S", "D", "SPACE", "1"] {
@@ -63,7 +63,7 @@ fn a_playing_cinematic_swallows_the_movement_keys() {
 
 #[test]
 fn escape_is_consumed_and_acted_on_rather_than_falling_through() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_with_the_cinematic_frame();
     start_cinematic(&mut s);
 
@@ -104,7 +104,7 @@ fn the_host_has_a_reference_name_for_the_keys_it_now_delivers() {
 
 #[test]
 fn the_screenshot_key_is_handed_back_to_its_binding() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_with_the_cinematic_frame();
     // `GetBindingKey("SCREENSHOT")` must answer, or the handler's screenshot arm is skipped.
     s.register_bindings(&crate::bindings::registry_commands());
@@ -141,7 +141,7 @@ fn the_screenshot_key_is_handed_back_to_its_binding() {
 /// hides `UIParent` and so every frame parented to it; `CinematicFrame` declares no parent.
 #[test]
 fn a_cinematic_hides_the_hud_through_uiparent_and_spares_the_cinematic_frame() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_with_the_cinematic_frame();
     let visible = |s: &UiScript, f: &str| {
         s.eval::<i64>(&format!("return {f}:IsVisible() and 1 or 0"))
@@ -185,7 +185,7 @@ fn a_cinematic_hides_the_hud_through_uiparent_and_spares_the_cinematic_frame() {
 /// (`WorldFrame.xml`).
 #[test]
 fn the_screenshot_confirmation_shows_during_a_cinematic() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The UI loads on world entry, so a player always exists by then.

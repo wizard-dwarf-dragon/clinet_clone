@@ -236,7 +236,7 @@ use bevy::prelude::*;
 // re-exported so the shim needs no bevy dependency of its own.
 pub use benilla_world::build_id::BuildId;
 /// The world viewer's entry point, the engine with no game attached, called by the
-/// `benilla-worldview` shim.
+/// `world-viewer` shim.
 pub use benilla_world::worldview::run as run_worldview;
 pub use bevy::app::AppExit;
 
@@ -338,7 +338,7 @@ pub fn run(build: BuildId) -> AppExit {
     }
 
     // The `mpq://` source must be registered before `AssetPlugin` (in `DefaultPlugins`) builds. The
-    // install is found by `benilla_formats::wow_data`, as everywhere, and is required above; one
+    // install is found by `formats::wow_data`, as everywhere, and is required above; one
     // whose archives will not open ends the boot the same way (`no_install`).
     if let Err(e) = benilla_assets::register_mpq_source(&mut app, &data_dir) {
         return no_install::fail(

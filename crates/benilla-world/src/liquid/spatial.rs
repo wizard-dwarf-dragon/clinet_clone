@@ -79,7 +79,7 @@ mod tests {
     use super::super::query::{LiquidClaim, LiquidSource};
     use super::*;
     use crate::liquid::surfaces_at;
-    use benilla_formats::LiquidKind;
+    use formats::LiquidKind;
 
     /// A flat all-wet `cols × rows` grid at `z`, vertex `(0, 0)` at `(x0, y0)`, 10 yd pitch.
     fn chunk(x0: f32, y0: f32, z: f32, cols: usize, rows: usize) -> WaterChunkInfo {

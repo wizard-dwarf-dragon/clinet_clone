@@ -39,7 +39,7 @@ use benilla_ui::markup::{self, TokenKind};
 use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 
-use benilla_formats::GameTipsCatalog;
+use formats::GameTipsCatalog;
 
 /// `s` at `a = 1`, the 4:3 box this draws into: the text's scale and also its wrap width
 /// (`0x406e18` passes `s` for both). Not a FrameXML length: `0x41ae40` divides `G44` back out, so
@@ -350,7 +350,7 @@ fn load_game_tips(mut tips: ResMut<GameTips>, assets: Option<Res<benilla_assets:
     let Some(assets) = assets else { return };
     use benilla_assets::LockRecover;
     let mut chain = assets.chain.lock_recover();
-    match benilla_formats::load_game_tips(&mut chain) {
+    match formats::load_game_tips(&mut chain) {
         Ok(cat) => {
             info!("loading screen: {} game tips", cat.len());
             tips.catalog = cat;

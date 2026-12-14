@@ -102,7 +102,7 @@ fn left_click(s: &mut UiScript, frame: &str) {
 
 #[test]
 fn right_clicking_a_chat_tab_opens_its_options_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     assert!(
         s.eval::<bool>("return not DropDownList1:IsVisible()")
@@ -136,7 +136,7 @@ fn right_clicking_a_chat_tab_opens_its_options_menu() {
 
 #[test]
 fn a_left_click_still_selects_the_tab_and_opens_no_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     reveal_then(&mut s);
     left_click(&mut s, "ChatFrame2Tab");
@@ -165,7 +165,7 @@ fn a_left_click_still_selects_the_tab_and_opens_no_menu() {
 /// `1 - value`; the store is a byte, so 0.8 reads back as 204/255.
 #[test]
 fn the_background_row_opens_the_picker_and_its_opacity_slider_drives_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     reveal_then(&mut s);
     right_click(&mut s, "ChatFrame1Tab");
@@ -228,7 +228,7 @@ fn the_background_row_opens_the_picker_and_its_opacity_slider_drives_the_window(
 
 #[test]
 fn the_shipped_window_still_fades_zero_to_a_quarter() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     s.mouse_move(1500.0, 850.0);
     for _ in 0..4 {
@@ -252,7 +252,7 @@ fn the_shipped_window_still_fades_zero_to_a_quarter() {
 
 #[test]
 fn the_font_size_submenu_resizes_the_window_and_stores_the_pick() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     reveal_then(&mut s);
     right_click(&mut s, "ChatFrame1Tab");
@@ -303,7 +303,7 @@ fn the_font_size_submenu_resizes_the_window_and_stores_the_pick() {
 /// `FCF_GetCurrentChatFrameID` reads the id of the open dropdown's parent, the clicked tab.
 #[test]
 fn each_tabs_menu_writes_its_own_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     reveal_then(&mut s);
     right_click(&mut s, "ChatFrame2Tab");
@@ -334,7 +334,7 @@ fn each_tabs_menu_writes_its_own_window() {
 
 #[test]
 fn cancelling_the_picker_puts_the_window_back() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     s.run("FCF_SetWindowAlpha(ChatFrame1, 0.4) FCF_SetWindowColor(ChatFrame1, 0.2, 0.4, 0.6)")
         .unwrap();
@@ -365,7 +365,7 @@ fn cancelling_the_picker_puts_the_window_back() {
 /// The host restores saved windows into the engine table, then fires `UPDATE_CHAT_WINDOWS`.
 #[test]
 fn the_restore_event_repaints_the_window_from_the_store() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_with_menu();
     s.set_chat_window_looks([(
         0,

@@ -266,11 +266,10 @@ mod tests {
     /// Area 186 is Dolanaar, a leaf area with an innkeeper.
     #[test]
     fn the_dialogs_name_falls_back_sub_area_then_zone_then_home_inn() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas = AreaTableRes(
-            benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc"),
-        );
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas =
+            AreaTableRes(formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc"));
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -297,8 +296,8 @@ mod tests {
     /// Resolved against the install's table: a mistyped key would silence the line, not garble it.
     #[test]
     fn the_bind_queues_the_deathbind_success_line_named_by_the_area() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

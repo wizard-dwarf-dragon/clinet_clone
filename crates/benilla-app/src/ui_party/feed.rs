@@ -647,7 +647,7 @@ fn member_unit_state(
     own_group: Option<String>,
     // `ChrClasses.dbc`, for the relic slot alone: only the live leg has a class byte to key it
     // by, so an unstreamed paladin reads no relic slot.
-    classes: Option<&benilla_formats::ChrClasses>,
+    classes: Option<&formats::ChrClasses>,
 ) -> UnitState {
     let mut s = match store {
         // `position` unwired here: party/raid-member position isn't fed yet (`docs/ADDON_COMPAT.md`).

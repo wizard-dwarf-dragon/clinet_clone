@@ -309,7 +309,7 @@ fn idle_aabb(dm: &super::super::DisplayModel) -> Option<bevy::camera::primitives
 mod tests {
     use std::collections::HashMap;
 
-    use benilla_formats::{CharacterGeosets, ItemDisplay, ItemDisplayCatalog, NpcAppearance};
+    use formats::{CharacterGeosets, ItemDisplay, ItemDisplayCatalog, NpcAppearance};
 
     use super::super::super::display::{empty_display, EntityPart};
     use super::super::super::{BoneAttach, Creatures};
@@ -322,7 +322,7 @@ mod tests {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         EntityPart {
             mesh: Handle::default(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
+            geometry: std::sync::Arc::new(formats::RenderSubmesh::default()),
             aabb: None,
             skinned_mesh: None,
             welded_billboard: false,
@@ -332,7 +332,7 @@ mod tests {
             classified: true,
             fade_blend: None,
             zfill: None,
-            blend: benilla_formats::ModelBlend::Opaque,
+            blend: formats::ModelBlend::Opaque,
             additive: false,
             two_sided: false,
             geoset_id: geoset,
@@ -530,8 +530,8 @@ mod tests {
     /// despawning and spawning just those two, the reference's two visibility-array flips.
     #[test]
     fn worn_gloves_replace_the_glove_geoset_in_place() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let cg = CharacterGeosets::load(&mut chain).expect("customization tables");
 
         let mut s = stand(&[0, 401, 402], &[0, 1], Some(cg));

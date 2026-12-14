@@ -65,7 +65,7 @@ const SUBCLASS_OFFERS_INV_TYPES: u32 = 0x200;
 
 /// The `AuctionHouse.dbc` catalog; without it the sell pane shows no deposit.
 #[derive(Resource)]
-pub(crate) struct AuctionHouses(pub(crate) benilla_formats::AuctionHouseCatalog);
+pub(crate) struct AuctionHouses(pub(crate) formats::AuctionHouseCatalog);
 
 /// A wire row resolved for display. Its 1-based position after the sort is the index the Lua API
 /// uses, so the drain maps a click back to [`Self::auction_id`] through the same sort.
@@ -762,13 +762,11 @@ mod tests {
     /// Shield lacks though it is Armor.
     #[test]
     fn the_tree_carries_the_reference_gates() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).unwrap();
-        let classes =
-            crate::ui_items::ItemClasses(benilla_formats::load_item_classes(&mut chain).unwrap());
-        let subclasses = crate::ui_items::ItemSubClasses(
-            benilla_formats::load_item_sub_classes(&mut chain).unwrap(),
-        );
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).unwrap();
+        let classes = crate::ui_items::ItemClasses(formats::load_item_classes(&mut chain).unwrap());
+        let subclasses =
+            crate::ui_items::ItemSubClasses(formats::load_item_sub_classes(&mut chain).unwrap());
         let tree = categories(Some(&classes), Some(&subclasses));
         let ids: Vec<(u32, bool)> = tree
             .iter()

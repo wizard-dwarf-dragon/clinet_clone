@@ -8,8 +8,8 @@
 use std::time::Instant;
 
 use benilla_assets::{AnimClip, ModelAnimations};
-use benilla_formats::AnimDataCatalog;
 use bevy::prelude::*;
+use formats::AnimDataCatalog;
 
 use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;

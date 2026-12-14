@@ -70,7 +70,7 @@ const LADDER: [&str; 7] = [
 /// gaps) over seven 144x21 rungs: 200x267, gaps after Options, after Macros and before Return.
 #[test]
 fn the_menu_has_the_era_frame_and_button_ladder() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ShowUIPanel(GameMenuFrame)").unwrap();
     s.resolve();
@@ -118,7 +118,7 @@ fn the_menu_has_the_era_frame_and_button_ladder() {
 /// right edge. Live, that is the whole of what "the esc menu looks unprofessional" was.
 #[test]
 fn narrowing_the_frame_keeps_the_button_column_centred() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("ShowUIPanel(GameMenuFrame)").unwrap();
     s.resolve();
@@ -154,7 +154,7 @@ fn narrowing_the_frame_keeps_the_button_column_centred() {
 /// (`MainMenuBarMicroButtons.xml:217`).
 #[test]
 fn support_closes_the_menu_and_toggles_the_help_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run("HELP_TOGGLES = 0; function ToggleHelpFrame() HELP_TOGGLES = HELP_TOGGLES + 1 end")
         .unwrap();
@@ -169,7 +169,7 @@ fn support_closes_the_menu_and_toggles_the_help_window() {
 
 #[test]
 fn the_unbacked_entry_is_disabled_and_the_rest_are_live() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness();
     s.run("ShowUIPanel(GameMenuFrame)").unwrap();
 
@@ -215,7 +215,7 @@ fn the_unbacked_entry_is_disabled_and_the_rest_are_live() {
 /// `ToggleGameMenu`'s ESC arm (`UIParent.lua:1482-1496`).
 #[test]
 fn escape_opens_the_menu_only_when_nothing_else_wants_the_press_and_then_closes_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = bag_harness_with(
         &[],
         &[
@@ -255,7 +255,7 @@ fn escape_opens_the_menu_only_when_nothing_else_wants_the_press_and_then_closes_
 /// `ToggleGameMenu(1)`, the micro button's form (`UIParent.lua:1466-1480`), is a plain toggle.
 #[test]
 fn the_clicked_form_closes_everything_and_opens_the_menu_in_one_go() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = bag_harness_with(
         &[],
         &[
@@ -285,7 +285,7 @@ fn the_clicked_form_closes_everything_and_opens_the_menu_in_one_go() {
 /// (`UIParent.lua:698-704`), and while it holds the center `CanOpenPanels` refuses the rest.
 #[test]
 fn the_open_menu_takes_the_screen_and_refuses_every_other_panel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = bag_harness_with(
         &[],
         &[
@@ -360,7 +360,7 @@ fn the_open_menu_takes_the_screen_and_refuses_every_other_panel() {
 /// Logout and Exit Game queue alike here: whether a finished logout ends the process is app-side.
 #[test]
 fn the_live_buttons_queue_their_intents_and_play_their_kits() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
 
     s.run("ToggleGameMenu()").unwrap();
@@ -395,7 +395,7 @@ fn the_live_buttons_queue_their_intents_and_play_their_kits() {
 /// text the popup engine's countdown branch writes, not the entry (`StaticPopup.lua:1727-1758`).
 #[test]
 fn player_camping_opens_a_counting_dialog_whose_early_close_cancels() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_CAMPING", vec![]);
     assert_eq!(
@@ -442,7 +442,7 @@ fn player_camping_opens_a_counting_dialog_whose_early_close_cancels() {
 /// cancels only while `timeleft > 0`.
 #[test]
 fn a_countdown_that_expires_does_not_cancel_the_logout() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_CAMPING", vec![]);
     s.run("StaticPopup_OnUpdate(StaticPopup1, 25)").unwrap();
@@ -463,7 +463,7 @@ fn a_countdown_that_expires_does_not_cancel_the_logout() {
 /// QUIT alike (`UIParent.lua:312-316`).
 #[test]
 fn player_quiting_offers_exit_now_and_logout_cancel_closes_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_QUITING", vec![]);
     s.run("StaticPopup_OnUpdate(StaticPopup1, 0.5)").unwrap();
@@ -503,7 +503,7 @@ fn player_quiting_offers_exit_now_and_logout_cancel_closes_it() {
 /// Opened with the micro button, because ESC during a countdown dismisses the dialog instead.
 #[test]
 fn logout_and_exit_read_disabled_while_a_countdown_runs() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_CAMPING", vec![]);
     s.run("ToggleGameMenu(1)").unwrap();
@@ -529,7 +529,7 @@ fn logout_and_exit_read_disabled_while_a_countdown_runs() {
 /// so ESC dismisses the dialog, whose OnHide cancels the logout.
 #[test]
 fn escape_during_a_countdown_cancels_it_and_does_not_open_the_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_CAMPING", vec![]);
     s.run("ToggleGameMenu()").unwrap();
@@ -554,7 +554,7 @@ fn escape_during_a_countdown_cancels_it_and_does_not_open_the_menu() {
 /// close it must vacate the full-screen slot, or the stale slot refuses every later panel.
 #[test]
 fn the_world_map_cannot_open_behind_the_menu_and_gives_its_slot_back() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness_with(&[
         "Interface\\FrameXML\\GameTooltip.xml",
         "Interface\\FrameXML\\UIDropDownMenu.xml", // the map's zone pickers initialize at OnLoad
@@ -618,7 +618,7 @@ fn the_world_map_cannot_open_behind_the_menu_and_gives_its_slot_back() {
 /// closes the map without also opening the menu.
 #[test]
 fn nothing_opens_behind_the_world_map_and_escape_closes_it_first() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = harness_with(&[
         "Interface\\FrameXML\\GameTooltip.xml",
         "Interface\\FrameXML\\UIDropDownMenu.xml",
@@ -674,7 +674,7 @@ fn nothing_opens_behind_the_world_map_and_escape_closes_it_first() {
 /// a layer texture that `Disable_BagButtons` desaturates (`MainMenuBarBagButtons.lua:102-113`).
 #[test]
 fn the_bag_row_greys_under_the_menu_without_any_of_it_disappearing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The action bar, whose `MainMenuBarArtFrame` parents the bag bar, ahead of the bag stack.
     let mut s = bag_harness_with(
         &[
@@ -816,7 +816,7 @@ fn backpack() -> ContainerState {
 /// at one density; loaded with OptionsFrame.xml, which defines it.
 #[test]
 fn the_menu_rides_the_shared_era_window_scale() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness_with(&[
         "Interface\\FrameXML\\GameTooltip.xml",
         "Interface\\FrameXML\\UIDropDownMenu.xml",
@@ -840,7 +840,7 @@ fn the_menu_rides_the_shared_era_window_scale() {
 /// panel, and the game menu gains the button that opens the window under its Options button.
 #[test]
 fn an_addon_options_panel_opens_in_the_interface_options_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness_with(&[]);
     s.run(
         r#"

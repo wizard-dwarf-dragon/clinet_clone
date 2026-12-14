@@ -862,10 +862,10 @@ mod tests {
         const IMMOLATE: u32 = 348;
 
         let spells = crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
+            catalog: formats::SpellCatalog::from_displays(
                 [(
                     IMMOLATE,
-                    benilla_formats::SpellDisplay {
+                    formats::SpellDisplay {
                         name: "Immolate".into(),
                         speed: 24.0, // travels, and still prints here
                         ..Default::default()

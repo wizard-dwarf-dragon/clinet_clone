@@ -3,12 +3,12 @@
 //! taught spell, so about 806 shipped services show one spell's icon over another's tooltip. Do
 //! not unify them.
 
-use benilla_formats::{
+use benilla_protocol::messages::trainer_spell_state;
+use benilla_ui::script::{TrainerServiceCategory, TrainerTooltip, TRAINER_GROUP_KNOWN};
+use formats::{
     SkillLineCatalog, SpellCatalog, SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM,
     SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL, SPELL_EFFECT_SKILL_STEP,
 };
-use benilla_protocol::messages::trainer_spell_state;
-use benilla_ui::script::{TrainerServiceCategory, TrainerTooltip, TRAINER_GROUP_KNOWN};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;

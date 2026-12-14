@@ -88,7 +88,7 @@ mod tests {
     /// break into the line it ends, so the break alone adds no line.
     #[test]
     fn a_multi_line_boxs_trailing_newline_adds_no_line() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         let engine = super::super::engine::test_engine(1.0).expect("the client faces open");
         let mut s = UiScript::new().unwrap();
         s.set_screen_size(1024.0, 768.0);

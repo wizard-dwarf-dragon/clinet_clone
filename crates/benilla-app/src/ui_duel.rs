@@ -523,9 +523,9 @@ mod tests {
     /// only `SPELL_EFFECT_DUEL` spell in the shipped `Spell.dbc`, so `[0xb71130]` is unambiguous.
     #[test]
     fn the_duel_spell_resolves_to_7266_on_real_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         let mut hits: Vec<u32> = catalog
             .iter()
             .filter(|(_, s)| s.effects[0] == SPELL_EFFECT_DUEL)
@@ -539,8 +539,8 @@ mod tests {
     /// Against the shipped `GlobalStrings.lua`: the retreat template names the loser first.
     #[test]
     fn the_outcome_line_places_both_names_positionally() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

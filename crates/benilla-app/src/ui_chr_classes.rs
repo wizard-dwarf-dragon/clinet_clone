@@ -83,7 +83,7 @@ pub(crate) fn seed_class_info(script: &mut UiScript, table: &ChrClassTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::ChrClasses;
+    use formats::ChrClasses;
 
     fn fed(rows: Vec<(u32, &str, &str)>) -> UiScript {
         let mut app = App::new();

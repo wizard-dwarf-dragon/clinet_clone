@@ -1,5 +1,5 @@
 //! GFX (relief): the finished relief maps from the `DepthMaps` folder, one `foo_d.png` per normal
-//! map, made ahead of time by `benilla-depthgen`. Each is 8-bit grey + alpha:
+//! map, made ahead of time by `depthgen`. Each is 8-bit grey + alpha:
 //!
 //! - **grey = parallax depth**, 0 at the surface's top, 255 at its deepest;
 //! - **alpha = height-blend height**, centred on mid-grey with a common spread, ready to compare
@@ -146,7 +146,7 @@ fn channel_chain(img: &image::GrayAlphaImage, channel: usize, w: u32, h: u32) ->
 mod tests {
     use super::*;
 
-    /// A grey + alpha PNG, as `benilla-depthgen` writes them.
+    /// A grey + alpha PNG, as `depthgen` writes them.
     fn relief_png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 2]) -> Vec<u8> {
         let img = image::GrayAlphaImage::from_fn(w, h, |x, y| image::LumaA(f(x, y)));
         let mut out = std::io::Cursor::new(Vec::new());

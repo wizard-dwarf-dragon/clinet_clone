@@ -1,7 +1,7 @@
 //! Deterministic capture mode: with `$WOW_CAPTURE=<scenario>` the app boots server-less, pins the
 //! game clock and the camera to a named viewpoint, waits for the rendered image to stop changing,
 //! writes one PNG of the primary window to `$WOW_CAPTURE_OUT` and exits. `scripts/visual.sh`
-//! drives it and `benilla-visual` diffs the shots against baselines.
+//! drives it and `image-compare` diffs the shots against baselines.
 //!
 //! Captures are rendered game art: they live under the gitignored `target/visual/`.
 //!
@@ -40,13 +40,13 @@
 //! over that surface ([`shot_pose`]).
 //!
 //! ## Running one capture by hand
-//! Run through Cargo, never a bare `target/debug/benilla`, which may be stale:
+//! Run through Cargo, never a bare `target/debug/modernclient`, which may be stale:
 //! ```text
 //! WOW_CAPTURE=ui-unitframes \
-//!     WOW_CAPTURE_OUT=/tmp/shot.png cargo run -q -p benilla
+//!     WOW_CAPTURE_OUT=/tmp/shot.png cargo run -q -p launcher
 //! ```
 //! `WOW_DATA` is needed only for an install the client does not find on its own
-//! (`benilla_formats::wow_data`). A `ui-*` scenario opts the player UI in by declaring a `ui:`
+//! (`formats::wow_data`). A `ui-*` scenario opts the player UI in by declaring a `ui:`
 //! fixture ([`scenarios::ui_opted_in`]); `WOW_CAPTURE_UI=1` paints the UI over a world scenario,
 //! whose baselines are UI-free by default. `WOW_CAPTURE=list` prints the scenario names.
 
@@ -181,7 +181,7 @@ fn glue_screen() -> Option<GlueScreen> {
 ///
 /// ```text
 /// WOW_CAPTURE=fxview WOW_FX_MODEL='Spells\DemonArmor_Impact_Head.mdx' \
-///   WOW_FX_AGE=1.2 WOW_FX_AZ=60 WOW_FX_EL=15 WOW_CAPTURE_OUT=/tmp/fx.png cargo run -q -p benilla
+///   WOW_FX_AGE=1.2 WOW_FX_AZ=60 WOW_FX_EL=15 WOW_CAPTURE_OUT=/tmp/fx.png cargo run -q -p launcher
 /// ```
 ///
 /// Three lanes: the effect pool (`WOW_FX_MODEL`), a unit (`WOW_FX_DISPLAY`, the component set a
@@ -924,7 +924,7 @@ impl Plugin for CapturePlugin {
                 // The arbitrary-viewpoint instrument: any position, heading and clock, e.g.
                 //
                 //   WOW_CAPTURE=vista WOW_VISTA_AT=-5841.9,-3802.4,-59.7 WOW_VISTA_FACE=24 \
-                //     WOW_VISTA_MIN=1052 WOW_FARCLIP=320 cargo run -q -p benilla
+                //     WOW_VISTA_MIN=1052 WOW_FARCLIP=320 cargo run -q -p launcher
                 //
                 // `WOW_VISTA_AT` is the player's feet (the eye sits `VISTA_EYE_HEIGHT` above),
                 // `WOW_VISTA_FACE` the debug panel's facing in degrees (0 = +X, counter-clockwise),

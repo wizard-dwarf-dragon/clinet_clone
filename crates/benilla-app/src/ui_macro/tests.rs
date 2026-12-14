@@ -87,7 +87,7 @@ fn ui() -> UiScript {
 /// does.
 #[test]
 fn running_a_macro_runs_its_lines_through_the_references_edit_box() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui();
     s.set_macros(MacroState {
         account: vec![macro_view("Greet", "/wave\n\n  /say pew  \n/roll 1 100")],
@@ -128,7 +128,7 @@ fn running_a_macro_runs_its_lines_through_the_references_edit_box() {
 /// Index 19 is the first per-character macro (18 per tab).
 #[test]
 fn a_character_macro_runs_by_its_own_index() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui();
     s.set_macros(MacroState {
         account: Vec::new(),
@@ -184,7 +184,7 @@ fn the_generation_moves_on_every_write_and_is_not_drained() {
 /// use of it.
 #[test]
 fn a_registered_frame_sees_every_macro_line_as_an_event() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui();
     s.run(
         r#"MacroSpy = CreateFrame("Frame")
@@ -224,7 +224,7 @@ fn a_registered_frame_sees_every_macro_line_as_an_event() {
 /// The reference's tokenizer (`0x64ae50`) splits on either `\r` or `\n`.
 #[test]
 fn either_line_ending_splits_a_body() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui();
     s.set_macros(MacroState {
         account: vec![macro_view("Mixed", "/say Charge\r/say a\r\n/say b")],
@@ -251,9 +251,9 @@ fn every_macro_chooser_icon_resolves_in_the_client_archives() {
     /// (`BuildMacroIconList`, `0x4f0090`).
     const CHOOSER_ICONS_5875: usize = 517;
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let icons = benilla_formats::load_macro_icons(&mut chain).expect("load chooser catalog");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let icons = formats::load_macro_icons(&mut chain).expect("load chooser catalog");
     assert_eq!(
         icons.len(),
         CHOOSER_ICONS_5875,
@@ -293,9 +293,9 @@ fn the_icon_picker_buckets_are_bare_uppercase_stems_that_all_resolve() {
     /// The prefix the mixin concatenates (`IconDataProvider_GetBaseIconTexture`).
     const PREFIX: &str = "INTERFACE\\ICONS\\";
 
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let cat = benilla_formats::load_macro_icon_catalog(&mut chain).expect("load icon catalog");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let cat = formats::load_macro_icon_catalog(&mut chain).expect("load icon catalog");
 
     // The spell bucket covers exactly the chooser's files — same `Spell_`/`Ability_` filter, same
     // dedup — and differs only in spelling. If these ever diverge, one of the two filters moved.
@@ -443,7 +443,7 @@ fn the_rebind_feeds_the_vm_the_same_bound_spell_the_action_bar_reads() {
 /// a `#` directive is not run, a `[condition]` picks the clause, and `/stopmacro` ends the body.
 #[test]
 fn a_conditional_macro_runs_through_the_stock_command_table() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui();
     s.set_spellbook(benilla_ui::script::SpellBookState {
         tabs: Vec::new(),

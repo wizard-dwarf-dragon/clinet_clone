@@ -76,7 +76,7 @@ const YELLOW: [f32; 4] = [1.0, 0.82, 0.18, 1.0];
 /// `DurabilityFrame_SetAlerts`: one body alert shows every body piece, the rest faded white.
 #[test]
 fn armor_guy_shows_red_broken_yellow_damaged_and_hides_clean() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     // The frame is authored shown; `PLAYER_ENTERING_WORLD` runs `SetAlerts`, which hides it.
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
@@ -148,7 +148,7 @@ fn armor_guy_shows_red_broken_yellow_damaged_and_hides_clean() {
 /// region 12 is low ammo (20 or fewer carried reads 3), which the 1.12 FrameXML never reads.
 #[test]
 fn flag_bits_and_the_low_ammo_region() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
 
@@ -195,7 +195,7 @@ fn flag_bits_and_the_low_ammo_region() {
 /// `SetAlerts`' Shield arm swaps to the off-weapon glyph when `OffhandHasWeapon()` (item class 2).
 #[test]
 fn off_hand_glyph_follows_what_the_hand_holds() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_item_template(
         2362,
@@ -244,7 +244,7 @@ fn off_hand_glyph_follows_what_the_hand_holds() {
 /// 20 more while the shield, off-weapon or ranged glyph shows (`UIParent.lua:1759`).
 #[test]
 fn manage_pass_seats_the_frame_inside_the_cluster_edge() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
 
@@ -281,7 +281,7 @@ fn manage_pass_seats_the_frame_inside_the_cluster_edge() {
 /// the re-seat deviation still pulls it 20 in so the shield's ~17-unit overhang clears the edge.
 #[test]
 fn a_late_side_glyph_refreshes_the_seat_while_the_frame_stays_shown() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_item_template(
         25,
@@ -346,7 +346,7 @@ fn a_late_side_glyph_refreshes_the_seat_while_the_frame_stays_shown() {
 /// durability frame's height (`UIParent.lua:1770`).
 #[test]
 fn the_quest_tracker_stacks_below_the_durability_guy() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in [

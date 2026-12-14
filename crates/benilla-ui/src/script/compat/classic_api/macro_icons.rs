@@ -12,7 +12,7 @@
 //! `IconDataProvider_GetAllIconTypes`); its Lua is `lua/icons.lua`.
 //!
 //! **The enumeration is this client's own, and it is cheap.** Nothing new is read off the install:
-//! `benilla_formats::load_macro_icon_catalog` already walks the chain's `(listfile)` union once per
+//! `formats::load_macro_icon_catalog` already walks the chain's `(listfile)` union once per
 //! session for 1.12's `GetNumMacroIcons` chooser, and the same walk now also classifies the two
 //! modern buckets. On the measured install that walk is 102,144 names in 471 ms (release) and the
 //! classification of all three lists out of it is 1.4 ms — so the item bucket, the half 1.12's own

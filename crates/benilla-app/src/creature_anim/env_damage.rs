@@ -10,14 +10,14 @@ use benilla_assets::{LockRecover, WorldAssets};
 
 /// `EnvironmentalDamage.dbc`'s six damage-type kits; absent, no environmental kit plays.
 #[derive(Resource)]
-pub(crate) struct EnvDamageTable(pub(crate) benilla_formats::EnvironmentalDamageTable);
+pub(crate) struct EnvDamageTable(pub(crate) formats::EnvironmentalDamageTable);
 
 /// Load the table off the patch chain at startup.
 pub(super) fn load_env_damage_table(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_environmental_damage(&mut chain)
+        formats::load_environmental_damage(&mut chain)
     };
     match loaded {
         Ok(table) => commands.insert_resource(EnvDamageTable(table)),

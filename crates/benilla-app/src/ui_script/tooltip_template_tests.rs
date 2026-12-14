@@ -61,7 +61,7 @@ fn drawn_textures(s: &mut UiScript) -> Vec<String> {
 /// the corpus idiom `getglobal(tip:GetName().."TextLeft1")` resolves.
 #[test]
 fn an_addon_tooltip_from_the_template_names_its_lines_after_the_caller() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     // AtlasLoot's declaration (`AtlasLoot.xml:576`), renamed.
     let report = load_addon_xml(
@@ -127,7 +127,7 @@ fn an_addon_tooltip_from_the_template_names_its_lines_after_the_caller() {
 /// An addon tooltip draws the template's backdrop plate and border (`GameTooltipTemplate.xml:4`).
 #[test]
 fn an_addon_tooltip_from_the_template_gets_the_plate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     load_addon_xml(
         &s,
@@ -166,7 +166,7 @@ fn an_addon_tooltip_from_the_template_gets_the_plate() {
 /// the stock helper reads `this` (`GameTooltip.lua:79-82`) and tints the plate.
 #[test]
 fn an_addon_may_call_gametooltip_onload_the_reference_way_with_no_argument() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     let report = load_addon_xml(
         &s,
@@ -212,7 +212,7 @@ fn an_addon_may_call_gametooltip_onload_the_reference_way_with_no_argument() {
 /// (`BetterCharacterStats/helper.lua:3`) names the template's children after the caller too.
 #[test]
 fn createframe_with_the_template_is_the_same_tooltip() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     // `helper.lua:3` in shape.
     s.run(
@@ -246,7 +246,7 @@ fn createframe_with_the_template_is_the_same_tooltip() {
 /// (`CT_BarMod.lua:1659-1669`, `MikScrollingBattleText.lua:1821-1858`), hidden between passes.
 #[test]
 fn the_scanner_shape_reads_both_columns_and_hides_again() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     load_addon_xml(
         &s,
@@ -302,7 +302,7 @@ fn the_scanner_shape_reads_both_columns_and_hides_again() {
 /// and drives it from Lua.
 #[test]
 fn the_status_bar_is_the_templates_because_tipbuddy_anchors_to_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     let report = load_addon_xml(
         &s,
@@ -348,7 +348,7 @@ fn the_status_bar_is_the_templates_because_tipbuddy_anchors_to_it() {
 /// hide the frame (`GameTooltip.lua:79-82`).
 #[test]
 fn an_instance_attribute_beats_the_templates() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     load_addon_xml(
         &s,
@@ -376,7 +376,7 @@ fn an_instance_attribute_beats_the_templates() {
 /// size, only once filled.
 #[test]
 fn the_tooltip_line_globals_exist_cold_and_do_not_count_as_lines() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
 
     for name in [

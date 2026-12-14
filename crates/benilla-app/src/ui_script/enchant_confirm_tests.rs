@@ -23,7 +23,7 @@ fn setup() -> UiScript {
 /// `BIND_ENCHANT` (event 402) has no args; Yes re-enters the gate (`0x495d60`), sending nothing.
 #[test]
 fn the_bind_confirm_shows_and_its_okay_queues_bind_enchant() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("BIND_ENCHANT", vec![]);
     assert!(
@@ -43,7 +43,7 @@ fn the_bind_confirm_shows_and_its_okay_queues_bind_enchant() {
 /// `REPLACE_ENCHANT` pushes the item's current enchant, then the new one; Yes binds outright.
 #[test]
 fn the_replace_confirm_names_the_old_enchant_first() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event(
         "REPLACE_ENCHANT",
@@ -64,7 +64,7 @@ fn the_replace_confirm_names_the_old_enchant_first() {
 /// The gate returned before `BindTarget`, so declining sends nothing and the cursor stays up.
 #[test]
 fn declining_either_confirm_queues_nothing() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("BIND_ENCHANT", vec![]);
     s.run("StaticPopup_OnClick(StaticPopup1, 2)").unwrap();
@@ -82,7 +82,7 @@ fn declining_either_confirm_queues_nothing() {
 /// `CURRENT_SPELL_CAST_CHANGED` is the confirms' only teardown (`UIParent.lua:449`).
 #[test]
 fn a_changed_pending_cast_dismisses_both() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.fire_event("BIND_ENCHANT", vec![]);
     s.fire_event("CURRENT_SPELL_CAST_CHANGED", vec![]);

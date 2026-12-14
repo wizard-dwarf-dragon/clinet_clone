@@ -2,9 +2,9 @@
 //! of the pass's frame-local flags, and writes the driver, the player and the transitions.
 
 use benilla_assets::ModelAnimations;
-use benilla_formats::AnimDataCatalog;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
+use formats::AnimDataCatalog;
 
 use crate::net::ObjectStore;
 use crate::sound::EmoteSounds;

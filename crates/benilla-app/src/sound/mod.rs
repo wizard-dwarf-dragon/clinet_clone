@@ -282,14 +282,14 @@ impl SoundOutput {
 
 /// `Material.dbc`, shared by the armor foley ([`footsteps`]) and the weapon impacts ([`combat`]).
 #[derive(Resource)]
-pub(crate) struct Materials(pub(crate) benilla_formats::MaterialCatalog);
+pub(crate) struct Materials(pub(crate) formats::MaterialCatalog);
 
 fn load_materials(mut commands: Commands, assets: Option<Res<benilla_assets::WorldAssets>>) {
     use benilla_assets::LockRecover;
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_material_catalog(&mut chain)
+        formats::load_material_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

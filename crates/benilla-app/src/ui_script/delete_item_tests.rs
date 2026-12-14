@@ -110,7 +110,7 @@ fn drop_in_world(s: &mut UiScript, item_id: u32, name: &str, quality: u32) {
 
 #[test]
 fn delete_item_confirm_shows_the_real_strings_and_yes_deletes() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     pick_up_and_drop_in_world(&mut s);
 
@@ -150,7 +150,7 @@ fn delete_item_confirm_shows_the_real_strings_and_yes_deletes() {
 /// can repaint the open bag, un-darkening the slot (`ContainerFrame.lua:39-42`, `:246`).
 #[test]
 fn delete_item_confirm_no_clears_without_destroying() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = bag_setup();
     s.set_container(0, Some(one_item_backpack(117, "Tough Jerky", 1)));
     s.run("ToggleBackpack()").unwrap();
@@ -217,7 +217,7 @@ fn desaturated(s: &mut UiScript, button: &str) -> bool {
 /// runs as No would (`StaticPopup.lua:1879-1893`).
 #[test]
 fn escape_closes_the_delete_confirm_popup() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     pick_up_and_drop_in_world(&mut s);
 
@@ -234,7 +234,7 @@ fn escape_closes_the_delete_confirm_popup() {
 /// (`StaticPopup.lua:669-673`); the poll is the entry's own.
 #[test]
 fn the_delete_entry_polls_itself_hidden_and_other_dialogs_are_untouched() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     pick_up_and_drop_in_world(&mut s);
     assert!(s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
@@ -265,7 +265,7 @@ fn the_delete_entry_polls_itself_hidden_and_other_dialogs_are_untouched() {
 /// Quality 3 and up raises `DELETE_GOOD_ITEM` instead (`UIParent.lua:346-350`).
 #[test]
 fn a_rare_payload_raises_the_typed_confirm_with_okay_disabled() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     drop_in_world(&mut s, 871, "Flurry Axe", 4);
 
@@ -303,7 +303,7 @@ fn a_rare_payload_raises_the_typed_confirm_with_okay_disabled() {
 /// (`StaticPopup.lua:718-723`).
 #[test]
 fn typing_the_confirm_word_enables_okay_and_untyping_it_disables_again() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     drop_in_world(&mut s, 871, "Flurry Axe", 4);
 
@@ -352,7 +352,7 @@ fn typing_the_confirm_word_enables_okay_and_untyping_it_disables_again() {
 /// Stock `EditBoxOnEnterPressed` destroys only while OKAY is enabled (`StaticPopup.lua:712-717`).
 #[test]
 fn enter_in_the_box_destroys_only_once_okay_is_enabled() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     drop_in_world(&mut s, 871, "Flurry Axe", 4);
 
@@ -380,7 +380,7 @@ fn enter_in_the_box_destroys_only_once_okay_is_enabled() {
 /// The stock `OnHide` empties the box, so the next raise opens blank and disarmed.
 #[test]
 fn no_on_the_typed_confirm_clears_and_leaves_the_box_empty_for_next_time() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     drop_in_world(&mut s, 871, "Flurry Axe", 4);
     s.run(r#"StaticPopup1EditBox:SetText("DELETE")"#).unwrap();
@@ -415,7 +415,7 @@ fn no_on_the_typed_confirm_clears_and_leaves_the_box_empty_for_next_time() {
 /// (`StaticPopup.lua:1817-1822`).
 #[test]
 fn escape_in_the_typed_confirms_box_is_swallowed_as_the_reference_leaves_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     drop_in_world(&mut s, 871, "Flurry Axe", 4);
     assert_eq!(
@@ -440,7 +440,7 @@ fn escape_in_the_typed_confirms_box_is_swallowed_as_the_reference_leaves_it() {
 
 #[test]
 fn the_plain_arm_shows_no_edit_box() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     pick_up_and_drop_in_world(&mut s); // Tough Jerky, quality 1
 
@@ -466,7 +466,7 @@ fn the_plain_arm_shows_no_edit_box() {
 /// that breaks the drop.
 #[test]
 fn the_world_drop_survives_the_whole_shipped_interface() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let failures = super::load_default_ui(&s);

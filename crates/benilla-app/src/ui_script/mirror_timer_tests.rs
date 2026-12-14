@@ -94,7 +94,7 @@ fn tex_quad<'a>(quads: &'a [ExtractedQuad], leaf: &str) -> Option<&'a ExtractedQ
 
 #[test]
 fn the_three_timers_load_hidden() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     for i in 1..=3 {
         assert!(!shown(&s, &format!("MirrorTimer{i}")), "MirrorTimer{i}");
@@ -107,7 +107,7 @@ fn the_three_timers_load_hidden() {
 
 #[test]
 fn breath_takes_the_first_bar_in_the_reference_blue() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
 
@@ -128,7 +128,7 @@ fn breath_takes_the_first_bar_in_the_reference_blue() {
 /// The client's key for fatigue is `EXHAUSTION`, not the server's `FATIGUE`.
 #[test]
 fn fatigue_is_the_reference_yellow_under_its_own_caption() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "EXHAUSTION", 60_000, 60_000, -1, "Fatigue");
 
@@ -144,7 +144,7 @@ fn fatigue_is_the_reference_yellow_under_its_own_caption() {
 /// The frame integrates `scale * elapsed` per OnUpdate (`MirrorTimer.lua:106`).
 #[test]
 fn the_bar_drains_at_the_servers_signed_rate() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
 
@@ -171,7 +171,7 @@ fn the_bar_drains_at_the_servers_signed_rate() {
 
 #[test]
 fn a_paused_timer_holds_its_value() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "MIRROR_TIMER_START",
@@ -217,7 +217,7 @@ fn a_paused_timer_holds_its_value() {
 
 #[test]
 fn two_timers_stack_and_restate_in_place() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "EXHAUSTION", 60_000, 60_000, -1, "Fatigue");
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
@@ -235,7 +235,7 @@ fn two_timers_stack_and_restate_in_place() {
 
 #[test]
 fn stop_hides_that_timer_and_frees_its_frame() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "EXHAUSTION", 60_000, 60_000, -1, "Fatigue");
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
@@ -258,7 +258,7 @@ fn stop_hides_that_timer_and_frees_its_frame() {
 
 #[test]
 fn entering_the_world_clears_every_bar() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "EXHAUSTION", 60_000, 60_000, -1, "Fatigue");
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
@@ -271,7 +271,7 @@ fn entering_the_world_clears_every_bar() {
 
 #[test]
 fn a_stop_for_an_idle_timer_touches_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
     s.fire_event(
@@ -284,7 +284,7 @@ fn a_stop_for_an_idle_timer_touches_nothing() {
 
 #[test]
 fn a_running_timer_paints_its_chrome_and_fill() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
     let quads = frame(&mut s, 0.016);
@@ -313,7 +313,7 @@ fn a_running_timer_paints_its_chrome_and_fill() {
 
 #[test]
 fn a_stopped_timer_paints_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
     frame(&mut s, 0.016);
@@ -328,7 +328,7 @@ fn a_stopped_timer_paints_nothing() {
 /// StatusBar whose OnLoad drops its frame level by one, so both draw over the fill.
 #[test]
 fn the_border_and_caption_draw_over_the_fill() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     start(&mut s, "BREATH", 45_000, 60_000, -1, "Breath");
     let quads = frame(&mut s, 0.016);

@@ -877,12 +877,12 @@ mod tests {
     /// an install.
     #[test]
     fn the_installed_banner_sheet_matches_the_height_its_chain_draws_it_at() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let bytes = chain
             .read_file("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Banners.blp")
             .expect("the banner sheet");
-        let sheet = benilla_formats::blp_bytes_to_native_chain(&bytes).expect("decode the sheet");
+        let sheet = formats::blp_bytes_to_native_chain(&bytes).expect("decode the sheet");
         let aspect = sheet.height as f32 / sheet.width as f32;
         // The one metric set whose 256-wide draw has that aspect; 1:1 is stock's, 1:2 the
         // TurtleWoW-derived chain's.

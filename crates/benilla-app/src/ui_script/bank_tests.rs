@@ -37,7 +37,7 @@ fn has_icon(quads: &[ExtractedQuad], needle: &str) -> bool {
 /// The bank does not open your bags: its OnShow plays `igMainMenuOpen` and nothing else.
 #[test]
 fn bankframe_opened_shows_and_sets_the_title() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
 
     // The reference gives `BankFrameTitleText` no `text=`: it is empty until the bank opens.
@@ -89,7 +89,7 @@ fn bankframe_opened_shows_and_sets_the_title() {
 /// (BankFrame.xml:521-526). A "popout" is a bank bag's `ContainerFrame`.
 #[test]
 fn bankframe_closed_queues_close_closes_open_popouts_and_plays_the_close_kit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(0);
     // The first bank bag slot: container 5, `BankFrameBag1`'s `GetID()`.
@@ -132,7 +132,7 @@ fn bankframe_closed_queues_close_closes_open_popouts_and_plays_the_close_kit() {
 
 #[test]
 fn item_slot_paints_from_container_minus_one_and_repaints_on_playerbankslots_changed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(0);
     s.set_bank(Some(BankState::default()));
@@ -200,7 +200,7 @@ fn item_slot_paints_from_container_minus_one_and_repaints_on_playerbankslots_cha
 /// `UpdateBagSlotStatus` tints an unpurchased bag button (1.0, 0.1, 0.1) (BankFrame.lua:96).
 #[test]
 fn bag_buttons_tint_by_purchase_count_and_texture_from_the_bank_bag_band() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(0);
     s.set_bank(Some(BankState {
@@ -280,7 +280,7 @@ fn bag_buttons_tint_by_purchase_count_and_texture_from_the_bank_bag_band() {
 /// The purse is a `SmallMoneyFrameTemplate` (BankFrame.xml:501): a large amount must not truncate.
 #[test]
 fn the_purse_row_splits_a_large_amount_across_three_coin_buttons() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_bank(Some(BankState::default()));
     s.fire_event("BANKFRAME_OPENED", vec![]);
@@ -306,7 +306,7 @@ fn the_purse_row_splits_a_large_amount_across_three_coin_buttons() {
 /// `GetNumBankSlots()` reports `full`.
 #[test]
 fn purchase_flow_shows_popup_queues_the_intent_and_the_row_hides_when_full() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(1_000_000);
     s.set_bank(Some(BankState {
@@ -371,7 +371,7 @@ fn purchase_flow_shows_popup_queues_the_intent_and_the_row_hides_when_full() {
 /// `BAGMENUBUTTONPRESS` (BankFrame.lua:193-194), so `igBackPackOpen` leads.
 #[test]
 fn a_bank_bag_button_answers_the_right_button_too() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     // Bank bag slot 1: container 5, `BankFrameBag1:GetID()`.
     s.set_container(5, empty_bag("Bank Bag", 8));
@@ -411,7 +411,7 @@ fn a_bank_bag_button_answers_the_right_button_too() {
 /// wiring is under test.
 #[test]
 fn clicking_item_slot_one_with_an_empty_cursor_queues_the_pickup() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(0);
 
@@ -498,7 +498,7 @@ fn a_bag(locked: bool) -> benilla_ui::script::InvSlotView {
 /// `ITEM_LOCK_CHANGED` repaints the desaturation, never the icon.
 #[test]
 fn a_bank_bag_button_paints_the_drop_and_lets_go_of_the_lock() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_money(0);
     s.set_container(0, empty_bag("Backpack", 16));

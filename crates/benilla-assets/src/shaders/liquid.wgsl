@@ -102,7 +102,7 @@ struct ProbeSlot {
     box_min: vec4<f32>,
     // Spare.
     box_max: vec4<f32>,
-    // x = the fixed probe spot this slot holds (`benilla_formats::PlanarMap`), -1 for none; yzw
+    // x = the fixed probe spot this slot holds (`formats::PlanarMap`), -1 for none; yzw
     // spare.
     bind: vec4<f32>,
 };

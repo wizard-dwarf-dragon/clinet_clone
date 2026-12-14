@@ -612,7 +612,7 @@ mod tests {
     /// Every chain entry the manifest names is in the player's 1.12 patch chain.
     #[test]
     fn every_chain_entry_resolves_off_the_players_install() {
-        let _data = benilla_formats::wow_data_or_skip!();
+        let _data = formats::wow_data_or_skip!();
         let chain: Vec<String> = manifest_files()
             .into_iter()
             .filter(|f| reference_ui::is_chain_entry(f))

@@ -512,7 +512,7 @@ pub(super) fn feed_actions(
 /// `GetSpellTexture` (`0x4b3f50`) never serves `ActiveIconID`.
 fn spell_action_icon(
     spell_id: u32,
-    d: &benilla_formats::SpellDisplay,
+    d: &formats::SpellDisplay,
     spells: &super::Spells,
     store: Option<&crate::net::ObjectStore>,
     objects: &crate::net::Objects,

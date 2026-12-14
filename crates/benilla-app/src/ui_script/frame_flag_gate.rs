@@ -98,8 +98,8 @@ const KNOWN: &[Known] = &[
 /// Every stock FrameXML document off the player's chain, in `FrameXML.toc` order with each
 /// `<Include>`, once each; `None` without an install.
 fn reference_documents() -> Option<Vec<framexml::ParsedDocument>> {
-    let data = benilla_formats::wow_data()?;
-    let chain = benilla_formats::open_chain(&data).ok()?;
+    let data = formats::wow_data()?;
+    let chain = formats::open_chain(&data).ok()?;
     let toc = chain.read("Interface\\FrameXML\\FrameXML.toc").ok()?;
     let toc = benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&toc));
     let mut queue: Vec<String> = toc
@@ -283,7 +283,7 @@ fn describe(frame: &str, flag: Flag, ours: &str, theirs: &str) -> String {
 /// read off the loaded engine; [`KNOWN`] holds the only accepted differences.
 #[test]
 fn the_shipped_frames_carry_the_references_flags() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let reference = reference_frames().expect("the reference FrameXML off the player's chain");
     let nesting = reference_nesting().expect("the same corpus the frames came from");
     assert!(

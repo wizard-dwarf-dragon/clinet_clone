@@ -57,7 +57,7 @@ fn harness() -> UiScript {
 /// Stock `ScrollFrame_OnLoad` runs off the template (`UIPanelTemplates.lua:244-252`).
 #[test]
 fn a_fresh_faux_frame_loads_at_the_top_with_no_range() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     assert_eq!(s.eval::<i64>("return TestScroll.offset").unwrap(), 0);
     let (lo, hi) = s
@@ -77,7 +77,7 @@ fn a_fresh_faux_frame_loads_at_the_top_with_no_range() {
 /// The bar's range is the overflow in pixels and its step one row (`UIPanelTemplates.lua:189-190`).
 #[test]
 fn more_rows_than_fit_raise_the_bar_over_the_overflow_range() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     let shown = s
         .eval::<i64>("return FauxScrollFrame_Update(TestScroll, 12, 5, 16)")
@@ -118,7 +118,7 @@ fn more_rows_than_fit_raise_the_bar_over_the_overflow_range() {
 /// The bar shows only for `numItems > numToDisplay` (`UIPanelTemplates.lua:165`).
 #[test]
 fn a_list_that_exactly_fits_shows_no_bar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     let shown = s
         .eval::<Option<i64>>("return FauxScrollFrame_Update(TestScroll, 5, 5, 16)")
@@ -147,7 +147,7 @@ fn a_list_that_exactly_fits_shows_no_bar() {
 /// (`UIPanelTemplates.lua:239-241`), and a scroll inside the re-ranged bar walks it back.
 #[test]
 fn a_shrinking_list_clamps_the_offset_back_into_range() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("FauxScrollFrame_Update(TestScroll, 20, 5, 16)")
         .unwrap();
@@ -206,7 +206,7 @@ fn a_shrinking_list_clamps_the_offset_back_into_range() {
 /// hides (`UIPanelTemplates.lua:205-223`).
 #[test]
 fn the_shrink_widen_tail_resizes_the_rows_and_the_highlight() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = harness();
     s.run(
         "FauxScrollFrame_Update(TestScroll, 12, 5, 16, \"TestRow\", 280, 300, TestHighlight, 276, 296)",
@@ -248,7 +248,7 @@ fn the_shrink_widen_tail_resizes_the_rows_and_the_highlight() {
 /// (`UIPanelTemplates.lua:231`).
 #[test]
 fn dragging_the_bar_steps_the_offset_by_rows_and_repaints() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.run("TestRepaints = 0 function TestUpdate() TestRepaints = TestRepaints + 1 end")
         .unwrap();
@@ -306,7 +306,7 @@ fn dragging_the_bar_steps_the_offset_by_rows_and_repaints() {
 /// then `FauxScrollFrame_OnVerticalScroll`. `SetScrollChild` seats a child by hand, as addons do.
 #[test]
 fn the_reference_on_vertical_scroll_path_runs_once_a_scroll_child_exists() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     load_inline(
         &s,
@@ -364,7 +364,7 @@ fn the_reference_on_vertical_scroll_path_runs_once_a_scroll_child_exists() {
 /// (`UIPanelTemplates.lua:307-310`), which addons that wire it bare rely on.
 #[test]
 fn scrolling_edit_helpers_answer_bare_calls_from_a_handler() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
     load_xml(&s, "ScrollTemplates.xml");

@@ -12,7 +12,7 @@ fn enabled(s: &UiScript, button: &str) -> bool {
 
 #[test]
 fn minimap_zoom_buttons_resync_when_switching_inside_and_outside() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // Host globals the cluster calls that a bare engine does not install.
@@ -74,7 +74,7 @@ fn minimap_zoom_buttons_resync_when_switching_inside_and_outside() {
 /// `PLAYER_AURAS_CHANGED`, which the aura feed fires beside `UNIT_AURA`.
 #[test]
 fn tracking_frame_follows_get_tracking_texture_across_player_auras_changed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_ui::script::TrackingState;
 
     let mut s = UiScript::new().unwrap();
@@ -156,7 +156,7 @@ fn tod_window(s: &UiScript) -> (f64, f64, f64, f64) {
 /// `time < DAWN or time >= DUSK`, 5:30 and 21:00 (`GameTime.lua:2-18`).
 #[test]
 fn game_time_frame_slides_the_sun_moon_window_on_the_game_clock() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = game_time_session(10, 30);
     // `OnLoad` seeds `timeOfDay = 0`, so its own update already seats the window.
     let day = (0.0, 50.0 / 128.0, 0.0, 50.0 / 64.0);
@@ -184,7 +184,7 @@ fn game_time_frame_slides_the_sun_moon_window_on_the_game_clock() {
 /// `<HitRectInsets>` trim the hit rect (`GameTime.xml:15-17`).
 #[test]
 fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = game_time_session(21, 7);
     s.resolve();
 
@@ -235,7 +235,7 @@ fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
 /// A real click reaches `Minimap_OnClick` via `OnMouseUp` and parks centre-relative UI units.
 #[test]
 fn a_click_on_the_minimap_parks_a_centre_relative_ping_request() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run("function GetMinimapZoneText() return '' end")
@@ -282,7 +282,7 @@ fn a_click_on_the_minimap_parks_a_centre_relative_ping_request() {
 /// uses the pair with no nil test; here it is the app's last publish, `(0, 0)` before any.
 #[test]
 fn get_ping_position_answers_two_numbers_always() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run("function GetMinimapZoneText() return '' end")
@@ -356,7 +356,7 @@ fn get_ping_position_answers_two_numbers_always() {
 /// Stock `MiniMapMeetingStoneFrame` follows `IsInMeetingStoneQueue()` on `MEETINGSTONE_CHANGED`.
 #[test]
 fn the_meeting_stone_icon_follows_the_queue_across_meetingstone_changed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run("function GetMinimapZoneText() return '' end")
@@ -427,7 +427,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     use crate::ui_models::{Cell, UiModelTiles};
     use crate::ui_pass::UiQuads;
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.run("function GetMinimapZoneText() return '' end")
@@ -443,7 +443,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
     load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
 
-    // The file's facts, as `benilla-extract m2seq` reads them; the `OnLoad`'s `SetSequence(0)`
+    // The file's facts, as `extract m2seq` reads them; the `OnLoad`'s `SetSequence(0)`
     // waited for them and replays now.
     const PING: &str = r"Interface\MiniMap\Ping\MinimapPing.mdx";
     let seq = |anim_id, duration_ms, looping| SequenceFacts {

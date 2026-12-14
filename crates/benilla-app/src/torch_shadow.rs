@@ -61,8 +61,8 @@ use bevy::pbr::MeshMaterial3d;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
-use benilla_formats::ModelBlend;
 use benilla_world::billboard::BillboardCard;
+use formats::ModelBlend;
 // MONKEY (torch owner exclusion): the placement identity an entity-lane caster part carries, and
 // the model-local bound the containment fallback is decided on.
 use benilla_world::interact::{PickMesh, WorldObject};

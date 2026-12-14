@@ -123,7 +123,7 @@ fn texture_rect(
 
 #[test]
 fn the_shipped_pet_bar_drives_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -231,7 +231,7 @@ fn the_shipped_pet_bar_drives_end_to_end() {
 /// (`IsPetAttackActive`, PetActionBarFrame.lua:257-265).
 #[test]
 fn clicks_route_through_the_attack_toggle_fork() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -281,7 +281,7 @@ fn clicks_route_through_the_attack_toggle_fork() {
 /// on a token leaves the ring off until something else repaints.
 #[test]
 fn a_click_drops_the_ring_and_the_repaint_restores_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -322,7 +322,7 @@ fn a_click_drops_the_ring_and_the_repaint_restores_it() {
 /// icon desaturated (PetActionBarFrame.lua:129-134).
 #[test]
 fn a_disabled_bar_greys_rather_than_hides() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -388,7 +388,7 @@ fn pet_bar_row(with_multibar: bool) -> (usize, f32) {
 /// its shelf art, which would draw across that row (UIParent.lua:1589,1706-1708).
 #[test]
 fn the_pet_bar_rises_and_sheds_its_shelf_over_the_bottom_left_bar() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let (low_shelf, low_top) = pet_bar_row(false);
     let (high_shelf, high_top) = pet_bar_row(true);
 
@@ -409,7 +409,7 @@ fn the_pet_bar_rises_and_sheds_its_shelf_over_the_bottom_left_bar() {
 /// carrying-cursor fork; meanwhile `PET_BAR_SHOWGRID` shows every slot, the empty ones included.
 #[test]
 fn dragging_a_pet_spell_between_slots_moves_it_through_the_shipped_handlers() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -461,7 +461,7 @@ fn dragging_a_pet_spell_between_slots_moves_it_through_the_shipped_handlers() {
 /// pick-up (PetActionBarFrame.lua:254-255).
 #[test]
 fn the_lock_stops_the_pet_bar_drag_but_not_its_shift_click() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -509,7 +509,7 @@ fn the_lock_stops_the_pet_bar_drag_but_not_its_shift_click() {
 /// Shift is tested above the button split (PetActionBarFrame.lua:254): either button picks up.
 #[test]
 fn shift_clicking_a_pet_button_picks_it_up_rather_than_casting() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -540,7 +540,7 @@ fn shift_clicking_a_pet_button_picks_it_up_rather_than_casting() {
 /// attack latch only for a possessed unit, so on a hunter's bar key and click agree.
 #[test]
 fn the_keybind_pair_pushes_and_casts_without_the_clicks_forks() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_pet_bar(&s);
@@ -621,7 +621,7 @@ fn tooltip_line1(s: &UiScript) -> String {
 /// bare `SetPetAction` (PetActionBarFrame.lua:285-305).
 #[test]
 fn token_tooltips_name_their_binding_and_pet_spells_do_not() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = hovered_pet_bar();
 
     s.mouse_move(ATTACK_BUTTON.0, ATTACK_BUTTON.1);
@@ -660,7 +660,7 @@ fn token_tooltips_name_their_binding_and_pet_spells_do_not() {
 /// Stock binds CTRL-1..CTRL-0, so this unbinds one.
 #[test]
 fn an_unbound_token_row_renders_no_parentheses_at_all() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = hovered_pet_bar();
     s.run(r#"SetBinding("CTRL-1")"#).unwrap();
     assert!(
@@ -684,7 +684,7 @@ fn an_unbound_token_row_renders_no_parentheses_at_all() {
 /// plate anchors `ANCHOR_RIGHT` of the button (PetActionBarFrame.lua:290-296).
 #[test]
 fn ubertooltips_off_takes_the_spells_through_the_token_branch_and_moves_the_plate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = hovered_pet_bar();
     s.set_cvar_engine("UberTooltips", "0");
 

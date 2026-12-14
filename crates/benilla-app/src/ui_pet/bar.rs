@@ -62,7 +62,7 @@ pub(super) fn reaction_token(action: u32) -> Option<(&'static str, &'static str)
 pub(super) fn slot_view(
     entry: PetActionEntry,
     bar: &PetSpells,
-    spell: Option<&benilla_formats::SpellDisplay>,
+    spell: Option<&formats::SpellDisplay>,
     cooldown: Option<(i64, u32, bool)>,
     pet_attacking: bool,
     showing_active: bool,
@@ -80,7 +80,7 @@ pub(super) fn slot_view(
 pub(super) fn slot_paint(
     entry: PetActionEntry,
     bar: &PetSpells,
-    spell: Option<&benilla_formats::SpellDisplay>,
+    spell: Option<&formats::SpellDisplay>,
     cooldown: Option<(i64, u32, bool)>,
     pet_attacking: bool,
     showing_active: bool,
@@ -164,7 +164,7 @@ pub(super) fn slot_paint(
 pub(super) fn active_aura_press(
     entry: PetActionEntry,
     pet: Option<&ObjectStore>,
-    spell: Option<&benilla_formats::SpellDisplay>,
+    spell: Option<&formats::SpellDisplay>,
 ) -> Option<u32> {
     if !entry.is_spell() || entry.is_empty() {
         return None;

@@ -5,9 +5,9 @@
 //! luminance). Pure functions; [`body_lanes`] lays them out as the look block's body rows, which
 //! `look` writes.
 
-use benilla_formats::LiquidKind;
 use benilla_world::lighting::WowLighting;
 use bevy::math::{Vec3, Vec4};
+use formats::LiquidKind;
 
 /// The body rows' floats: ten `vec4`s, `liquid.wgsl`'s `WaterBody`.
 pub const BODY_FLOATS: usize = 40;

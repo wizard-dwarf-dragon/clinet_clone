@@ -139,8 +139,8 @@ fn resolves(body: &str) -> bool {
 
 #[test]
 fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let mut shipped: HashMap<String, Vec<String>> = HashMap::new();
     // The base tables and the locale patches: where `Localize()` redefines a key, its wording is
     // the one the player reads.
@@ -194,10 +194,7 @@ fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
         .ancestors()
         .find(|d| d.join("Cargo.lock").is_file())
         .expect("the workspace root");
-    walk(
-        &workspace.join("crates/content/benilla-formats/src"),
-        &mut sources,
-    );
+    walk(&workspace.join("crates/content/formats/src"), &mut sources);
 
     let allowed: HashMap<&str, usize> = ALLOWED.iter().copied().collect();
     let mut found: HashMap<String, Vec<String>> = HashMap::new();

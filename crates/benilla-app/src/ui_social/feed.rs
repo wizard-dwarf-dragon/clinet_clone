@@ -2,10 +2,10 @@
 //! lines, and the sends for the Lua-side [`SocialRequest`] intents. The reference resolves names,
 //! races, classes and zones engine-side too, before Lua sees a row (`0x5ae160`).
 
-use benilla_formats::AreaTableCatalog;
 use benilla_protocol::messages::WhoEntry;
 use benilla_ui::script::{FriendInfo, SocialRequest, SocialState as VmSocial, UiScript, WhoInfo};
 use bevy::prelude::*;
+use formats::AreaTableCatalog;
 
 use crate::area::AreaTableRes;
 use crate::names::NameCache;
@@ -523,8 +523,8 @@ mod tests {
 
         let wire: Vec<WhoInfo> = social.who.iter().map(|e| who_row(e, None)).collect();
         // The shipped templates: FrameXML never names these keys, so a stub would echo a guess.
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
@@ -588,8 +588,8 @@ mod tests {
     /// Against the shipped strings: the guilded template takes a seventh fill.
     #[test]
     fn who_lines_fill_both_specifiers_in_wire_order() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

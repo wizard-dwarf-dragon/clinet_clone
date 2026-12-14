@@ -26,7 +26,7 @@ use super::output::{self, Event, OutputBackend, OutputSettings, Window};
 /// The output backend's per-window meters, re-exported for the report in `sound::poll_mix_health`.
 pub(super) type OutputWindow = Window;
 
-pub(crate) use benilla_formats::SoundProvider;
+pub(crate) use formats::SoundProvider;
 
 // Handles crossing the seam. Dropping a sound handle does not stop the sound; dropping a spatial
 // track handle removes the track once its sounds finish, so a fade-then-drop still fades.
@@ -857,8 +857,8 @@ mod tests {
 
     #[test]
     fn real_wav_and_mp3_decode() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let Ok(chain) = benilla_formats::open_chain(&data) else {
+        let data = formats::wow_data_or_skip!();
+        let Ok(chain) = formats::open_chain(&data) else {
             eprintln!("skipping: no client data at {}", data.display());
             return;
         };
@@ -1227,8 +1227,8 @@ mod tests {
     /// ~5x sum reaches the renderer's clamp; armed, nothing passes the ceiling.
     #[test]
     fn overlapping_kits_clip_without_the_limiter_and_do_not_with_it() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let Ok(chain) = benilla_formats::open_chain(&data) else {
+        let data = formats::wow_data_or_skip!();
+        let Ok(chain) = formats::open_chain(&data) else {
             eprintln!("skipping: no client data at {}", data.display());
             return;
         };

@@ -610,7 +610,7 @@ fn drive_live_fps(
                         let k = if terrain {
                             0
                         } else if let Some(part) = model {
-                            if part.blend == benilla_formats::ModelBlend::Blend {
+                            if part.blend == formats::ModelBlend::Blend {
                                 blended += 1;
                             }
                             1

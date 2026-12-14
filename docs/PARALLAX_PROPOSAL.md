@@ -28,11 +28,11 @@ flat (silhouettes do not change); the effect is in the texture lookup.
 
 ## Part 1: generate the depth maps (ahead of time)
 
-**Decided:** depth is generated **offline**, once, by `benilla-depthgen` (a tool in this repo).
+**Decided:** depth is generated **offline**, once, by `depthgen` (a tool in this repo).
 The game only loads finished files and does simple lookups at runtime: no image processing at load.
 
 ```bash
-cargo run --release -p benilla-depthgen     # finds NormalMaps, writes DepthMaps beside it
+cargo run --release -p depthgen     # finds NormalMaps, writes DepthMaps beside it
 ```
 
 Output: `DepthMaps/<same path>_d.png` beside `NormalMaps`, one per normal map, 8-bit grey + alpha:
@@ -47,7 +47,7 @@ Output: `DepthMaps/<same path>_d.png` beside `NormalMaps`, one per normal map, 8
 - **alpha = height-blend height**, centred on 128 with a common spread (what terrain height
   blending needs; the load-time normalisation in the game moves here too).
 
-`crates/tools/benilla-depthgen/overrides.txt` lists textures whose height map reads inside out (gaps
+`crates/tools/depthgen/overrides.txt` lists textures whose height map reads inside out (gaps
 painted lighter than the stones) or should get less or no depth. Editing it, or bumping the
 format version, makes the next run rebuild everything; otherwise only maps whose sources changed
 are rebuilt. A `VERSION` file in `DepthMaps` records what built it.
@@ -114,7 +114,7 @@ as the renderScale numbers).
 
 ## Phases (each a commit, each checked in game)
 
-1. **Generator** (`benilla-depthgen`, done) and the game loading `DepthMaps`; height blending
+1. **Generator** (`depthgen`, done) and the game loading `DepthMaps`; height blending
    switched to its alpha.
 2. **Terrain parallax** + the `parallax` CVar and presets. Test: the cobble road at the Ironforge
    gate, Elwynn's dirt paths.
@@ -167,7 +167,7 @@ as the renderScale numbers).
      (measured in the Lion's Pride Inn: normal maps off changed the wall and floor by 0.15 %). The
      fill now tilts toward the fixture it comes from: `1 + k (N·l − N_flat·l)` (`relief_tilt`), so a
      flat map is unchanged and the room keeps its level. Not yet checked in game.
-   - `benilla-extract textures --all` also exports `Interface\` textures the world draws (30: the
+   - `extract textures --all` also exports `Interface\` textures the world draws (30: the
      login scenes' art, e.g. Elwynn's tall tree trunk), so they get DeepBump maps.
    - Trial (outside the repo, not yet adopted): `~/tools/depth-highpass.py` writes a depth set with
      DeepBump's broad hills and bowls removed (`DepthMaps-DeepBumpHP`): finer grass and bark. Known
@@ -179,7 +179,7 @@ as the renderScale numbers).
 ## Risks
 
 - **Brightness-derived heights:** de-lighting reduces the problem but can't remove it fully.
-  Some textures may need their depth turned down or off: `crates/tools/benilla-depthgen/overrides.txt`
+  Some textures may need their depth turned down or off: `crates/tools/depthgen/overrides.txt`
   fixes those, one line each.
 - **Swimming at grazing angles:** handled by the step count (and, on terrain, the angle fade);
   tuned in-game.
@@ -189,5 +189,5 @@ as the renderScale numbers).
 ## Decisions
 
 1. ~~Order~~: **decided, terrain first**, then buildings (`static_gx`), then models.
-2. ~~Depth source~~: **decided, offline** (`benilla-depthgen`, a `DepthMaps` folder).
+2. ~~Depth source~~: **decided, offline** (`depthgen`, a `DepthMaps` folder).
 3. ~~Self-shadowing~~: **decided, yes**, in step 3.8 (2026-12-08).

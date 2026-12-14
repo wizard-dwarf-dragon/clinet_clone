@@ -209,7 +209,7 @@ mod tests {
     /// Spell 22810, "Opening - No Text", carries `SPELL_ATTR_EX3_NO_CASTING_BAR_TEXT`.
     #[test]
     fn the_no_casting_bar_text_attribute_blanks_the_label() {
-        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use formats::{SpellCatalog, SpellDisplay};
         let named = |name: &str, attributes_ex3: u32| SpellDisplay {
             name: name.to_string(),
             attributes_ex3,
@@ -241,7 +241,7 @@ mod tests {
     /// The attribute columns are those of the shipped 5875 rows.
     #[test]
     fn the_channel_bar_says_channeling_unless_the_spell_may_name_itself() {
-        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use formats::{SpellCatalog, SpellDisplay};
         let row = |name: &str, attributes_ex: u32, attributes_ex3: u32| SpellDisplay {
             name: name.to_string(),
             attributes_ex,
@@ -311,8 +311,8 @@ mod tests {
     /// `CHANNELING` is `GlobalStrings.lua:479`. Skips without client data.
     #[test]
     fn the_channeling_word_comes_off_the_players_own_chain() {
-        let _data = benilla_formats::wow_data_or_skip!();
-        use benilla_formats::{SpellCatalog, SpellDisplay};
+        let _data = formats::wow_data_or_skip!();
+        use formats::{SpellCatalog, SpellDisplay};
         let script = UiScript::new().expect("VM");
         crate::ui_script::test_ui::load_ui(&script, r"Interface\FrameXML\GlobalStrings.lua");
         let spells = crate::ui_action::Spells {

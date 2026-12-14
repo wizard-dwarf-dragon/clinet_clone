@@ -49,7 +49,7 @@ fn push(s: &mut UiScript, state: SocialState, event: &str) {
 /// the guild tab (`FriendsFrame.lua:78`, `:920-922`).
 #[test]
 fn the_window_opens_on_friends_with_the_guild_tab_disabled() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     assert!(s.eval::<bool>("return FriendsFrame:IsVisible()").unwrap());
@@ -103,7 +103,7 @@ fn the_window_opens_on_friends_with_the_guild_tab_disabled() {
 /// replace per name (`0x76a0d0`), so the base template's `<OnShow>` fit still runs two hops down.
 #[test]
 fn the_social_tabs_fit_their_labels_on_the_first_show() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     /// The big tab's two 20-unit end slices.
     const SIDES: f64 = 40.0;
     let mut s = UiScript::new().unwrap();
@@ -134,7 +134,7 @@ fn the_social_tabs_fit_their_labels_on_the_first_show() {
 /// Fails if `GetFriendInfo`'s six returns come back out of order.
 #[test]
 fn friend_rows_render_the_online_and_offline_templates() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     push(
@@ -186,7 +186,7 @@ fn friend_rows_render_the_online_and_offline_templates() {
 
 #[test]
 fn the_friend_buttons_follow_the_selection() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
 
@@ -225,7 +225,7 @@ fn the_friend_buttons_follow_the_selection() {
 /// Remove Friend queues the row index (the app resolves the guid); Group Invite queues the name.
 #[test]
 fn the_friend_buttons_queue_their_verbs() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     push(
@@ -269,7 +269,7 @@ fn the_friend_buttons_queue_their_verbs() {
 
 #[test]
 fn the_ignore_list_is_the_other_half_of_tab_one() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     push(
@@ -328,7 +328,7 @@ fn the_ignore_list_is_the_other_half_of_tab_one() {
 /// The wire sends class before race, and `GetWhoInfo` returns race before class.
 #[test]
 fn who_rows_fill_their_columns() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     push(
@@ -380,7 +380,7 @@ fn who_rows_fill_their_columns() {
 
 #[test]
 fn the_who_dropdown_switches_the_variable_column() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     push(
@@ -420,7 +420,7 @@ fn the_who_dropdown_switches_the_variable_column() {
 /// an earlier key breaks ties. Rows are read with no tick: `WHO_LIST_UPDATE` fires inside the call.
 #[test]
 fn the_who_headers_sort_and_a_repeated_click_reverses() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     push(
@@ -464,7 +464,7 @@ fn the_who_headers_sort_and_a_repeated_click_reverses() {
 
 #[test]
 fn the_who_buttons_need_a_selected_row() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     let rows = vec![
@@ -525,7 +525,7 @@ fn the_who_buttons_need_a_selected_row() {
 /// The who frame's show and hide route answers with `SetWhoToUI` (`FriendsFrame.xml:1711-1716`).
 #[test]
 fn showing_the_who_frame_claims_the_next_answer() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     assert!(
@@ -543,7 +543,7 @@ fn showing_the_who_frame_claims_the_next_answer() {
 
 #[test]
 fn the_who_edit_box_sends_its_filter() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     let _ = s.take_social_requests();
@@ -558,7 +558,7 @@ fn the_who_edit_box_sends_its_filter() {
 
 #[test]
 fn add_friend_without_a_target_opens_the_name_dialog() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     s.run("FriendsFrameAddFriendButton:Click()").unwrap();
@@ -595,7 +595,7 @@ fn add_friend_without_a_target_opens_the_name_dialog() {
 /// The stock `ADD_FRIEND`'s `OnHide` empties the box (`StaticPopup.lua:788-793`).
 #[test]
 fn the_name_dialog_reopens_empty() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     s.run("StaticPopup_Show(\"ADD_FRIEND\")").unwrap();
@@ -612,7 +612,7 @@ fn the_name_dialog_reopens_empty() {
 /// A who hit has no unit token, so the shared `FRIEND` menu is addressed by name.
 #[test]
 fn right_clicking_a_who_row_opens_the_friend_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     push(
@@ -668,7 +668,7 @@ fn right_clicking_a_who_row_opens_the_friend_menu() {
 /// Stock `FriendsFrame_ShowDropdown` opens only for a connected friend (`FriendsFrame.lua:35-37`).
 #[test]
 fn right_clicking_an_offline_friend_opens_nothing() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     push(
@@ -691,7 +691,7 @@ fn right_clicking_an_offline_friend_opens_nothing() {
 /// `FriendsList_Update` reads the selection back right after `SetSelectedFriend`.
 #[test]
 fn selecting_a_row_reads_back_in_the_same_tick() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ToggleFriendsFrame(1)").unwrap();
     push(
@@ -724,7 +724,7 @@ fn selecting_a_row_reads_back_in_the_same_tick() {
 /// (`0x786db0`), so the bar's end reaches the last row.
 #[test]
 fn the_who_list_reaches_its_last_row_at_the_bars_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = setup();
     s.run("ShowWhoPanel()").unwrap();
     let who: Vec<WhoInfo> = (1..=49)

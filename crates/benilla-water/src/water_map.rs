@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
-use benilla_formats::{adt_liquids, Chain, LiquidMesh, WaterClasses};
+use formats::{adt_liquids, Chain, LiquidMesh, WaterClasses};
 
 use crate::PlanarMap;
 use bevy::prelude::*;
@@ -97,8 +97,8 @@ mod tests {
     /// basin placed two 4 yd apart, one cube's worth of water taking two of the live slots.
     #[test]
     fn no_two_probe_spots_stand_on_neighbouring_cells() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let chain = benilla_formats::open_chain(&data).expect("the install's patch chain");
+        let data = formats::wow_data_or_skip!();
+        let chain = formats::open_chain(&data).expect("the install's patch chain");
         let map = water_map(&chain, "Azeroth").expect("Azeroth's water");
         let apart = crate::liquid_planar::SAME_SPOT_CELLS * 100.0 / 3.0 / 8.0;
         let spots = map.spots();

@@ -266,7 +266,7 @@ mod tests {
     /// because a test of a dev instrument belongs in a dev root.
     #[test]
     fn the_readout_tells_the_dev_pill_how_much_of_the_top_it_uses() {
-        benilla_formats::wow_data_or_skip!();
+        formats::wow_data_or_skip!();
         // Not 768: a window height other than the UI's virtual one catches mixed units.
         const SCREEN_H: f32 = 900.0;
         let mut s = harness();

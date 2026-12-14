@@ -2,7 +2,7 @@
 //! `ui_script::test_ui::load_ui`, which is `#[cfg(test)]`. A bare filename is a file we ship
 //! under `assets/ui`, a path is the reference's own off the installed chain, and `<Script file>`
 //! includes resolve through the same provider. A test that names a chain entry opens with
-//! `benilla_formats::wow_data_or_skip!()`.
+//! `formats::wow_data_or_skip!()`.
 
 use benilla_ui::script::UiScript;
 
@@ -11,8 +11,8 @@ use benilla_ui::script::UiScript;
 pub fn load_ui(script: &UiScript, entry: &str) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
     let chain = |req: &str| -> Option<Vec<u8>> {
-        let data = benilla_formats::wow_data()?;
-        benilla_formats::open_chain(&data).ok()?.read(req).ok()
+        let data = formats::wow_data()?;
+        formats::open_chain(&data).ok()?.read(req).ok()
     };
     let read = |req: &str| -> Option<Vec<u8>> {
         if req.contains('\\') || req.contains('/') {

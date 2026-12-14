@@ -6,7 +6,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_formats::{ParamsNow, ParticleEmitterDef};
+use formats::{ParamsNow, ParticleEmitterDef};
 
 /// Parsed `$WOW_EMIT_DUMP`: (lowercased label substring, period seconds); `None` is off.
 static FILTER: std::sync::LazyLock<Option<(String, f32)>> = std::sync::LazyLock::new(|| {

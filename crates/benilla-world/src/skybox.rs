@@ -18,7 +18,7 @@
 //! MONKEY (skybox): a third slot, the living player's zone skybox, behind the cvar
 //! `zoneSkyboxes` ([`ZoneSkyboxes`]). The 1.12 engine never draws a `LightParams` skybox for the
 //! living; the modern client does, weighted by the Light sphere falloff
-//! ([`benilla_formats::LightCatalog::zone_skyboxes`]). The backdrop is a weighted list
+//! ([`formats::LightCatalog::zone_skyboxes`]). The backdrop is a weighted list
 //! ([`CameraSkybox`]): ghost > WMO > zone, the WMO sky crossfading the zone list by the modern
 //! collector's rule. `LightSkybox.dbc` flags from the extended table: `0x1` plays sequence 0 over
 //! the game day, `0x2` keeps the celestial pass, `0x4` draws a fog-colour cone over the horizon;
@@ -48,7 +48,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::WmoModel;
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_formats::{SKYBOX_FOG_BLEND, SKYBOX_FULL_DAY, SKYBOX_KEEP_CELESTIAL};
+use formats::{SKYBOX_FOG_BLEND, SKYBOX_FULL_DAY, SKYBOX_KEEP_CELESTIAL};
 
 /// The MOGP/MOGI group flag asking for the root's MOSB sky; the loader keeps the MOGP copy in
 /// `WmoGroupNav::flags`.
@@ -132,7 +132,7 @@ struct SkyboxPart {
     /// already blends.
     fade_blend: Handle<WowModelMaterial>,
     /// MONKEY (skybox): the batch's colour-alpha × transparency loops (`0x707680`).
-    alpha: Option<benilla_formats::AlphaAnim>,
+    alpha: Option<formats::AlphaAnim>,
     /// MONKEY (skybox): the last sampled alpha factor.
     anim_alpha: f32,
     /// MONKEY (skybox): the batch's texture-transform and colour rows.
@@ -341,12 +341,12 @@ fn resolve_camera_skybox(
                     .as_ref()
                     .map_or(0.0, |w| crate::weather::storm_blend(w.sky_density));
                 let mut acc: Vec<(u32, f32)> = c
-                    .zone_skyboxes(map, p, false, benilla_formats::Submersion::Dry)
+                    .zone_skyboxes(map, p, false, formats::Submersion::Dry)
                     .into_iter()
                     .map(|e| (e.id, e.weight * (1.0 - storm)))
                     .collect();
                 if storm > 0.0 {
-                    for e in c.zone_skyboxes(map, p, true, benilla_formats::Submersion::Dry) {
+                    for e in c.zone_skyboxes(map, p, true, formats::Submersion::Dry) {
                         match acc.iter_mut().find(|a| a.0 == e.id) {
                             Some(a) => a.1 += e.weight * storm,
                             None => acc.push((e.id, e.weight * storm)),
@@ -484,7 +484,7 @@ fn build_skybox(
             .read_file(&norm(path))
             .ok();
         let rig = Arc::new(bytes.as_deref().map(SkyRig::from_bytes).unwrap_or_default());
-        let subs = benilla_formats::load_m2_mesh(&mut world_assets.chain.lock_recover(), path);
+        let subs = formats::load_m2_mesh(&mut world_assets.chain.lock_recover(), path);
         let subs = match subs {
             Ok(subs) if !subs.is_empty() => subs,
             Ok(_) => {
@@ -570,9 +570,9 @@ fn build_skybox(
                     .and_then(|t| world_assets.texture(t, (st.wrap_x, st.wrap_y), &mut images));
                 // The second layer's blend, as its record names it.
                 let mode = if st.mod2x {
-                    benilla_render::SecondLayer::Modulate2x
+                    render_records::SecondLayer::Modulate2x
                 } else {
-                    benilla_render::SecondLayer::Modulate
+                    render_records::SecondLayer::Modulate
                 };
                 let mut with_stage1 = |h: &Handle<WowModelMaterial>| {
                     let mut m = crate::model_render::lazy::with_material_mut(
@@ -733,7 +733,7 @@ fn build_fog_cone(
 
 /// The bone every vertex of this batch is wholly weighted to, if any: a rigid batch takes the
 /// bone's matrix whole, with no skinning.
-fn sole_bone(sub: &benilla_formats::RenderSubmesh) -> Option<u16> {
+fn sole_bone(sub: &formats::RenderSubmesh) -> Option<u16> {
     let bone = sub.joints.first()?[0];
     (sub.weights.len() == sub.joints.len()
         && sub
@@ -1012,16 +1012,16 @@ mod tests {
     /// On the real art: the seventeen other batches are wholly on bone 0, which has no track.
     #[test]
     fn only_the_belt_batches_of_the_caverns_sky_resolve_to_a_moving_bone() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::Chain::open(&data).expect("open vanilla patch chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::Chain::open(&data).expect("open vanilla patch chain");
         const SKY: &str = "Environments\\Stars\\CavernsOfTimeSky.m2";
-        let subs = benilla_formats::load_m2_mesh(&mut chain, SKY).expect("load the sky");
+        let subs = formats::load_m2_mesh(&mut chain, SKY).expect("load the sky");
         let bytes = chain.read_file(SKY).expect("read the sky");
         let rig = SkyRig::from_bytes(&bytes);
 
         let bones: Vec<Option<u16>> = subs.iter().map(sole_bone).collect();
         assert_eq!(bones.len(), 21, "21 authored batches");
-        // Batches 5..=8 are the belts (`benilla-extract m2batch`); every other rides bone 0.
+        // Batches 5..=8 are the belts (`extract m2batch`); every other rides bone 0.
         assert_eq!(
             &bones[5..=8],
             &[Some(1), Some(2), Some(3), Some(3)],
@@ -1121,12 +1121,9 @@ mod tests {
             celestial: true,
             ..with("d", 1.0, 0x18)
         });
-        assert_eq!(
-            sky.flag_weight(benilla_formats::SKYBOX_FORCE_SUN_SHAFTS),
-            0.5
-        );
-        assert_eq!(sky.flag_weight(benilla_formats::SKYBOX_NO_SUN_FOG), 0.5);
-        assert_eq!(sky.flag_weight(benilla_formats::SKYBOX_FOG_BLEND), 0.0);
+        assert_eq!(sky.flag_weight(formats::SKYBOX_FORCE_SUN_SHAFTS), 0.5);
+        assert_eq!(sky.flag_weight(formats::SKYBOX_NO_SUN_FOG), 0.5);
+        assert_eq!(sky.flag_weight(formats::SKYBOX_FOG_BLEND), 0.0);
         assert_eq!(CameraSkybox::default().flag_weight(0x8), 0.0);
     }
 }

@@ -811,7 +811,7 @@ mod tests {
         let info = benilla_assets::BillboardInfo {
             pivot: Vec3::ZERO,
             bone,
-            kind: benilla_formats::BillboardKind::LockZ,
+            kind: formats::BillboardKind::LockZ,
             scale_anim: None,
             seq_translations: vec![],
         };

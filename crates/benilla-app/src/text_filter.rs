@@ -25,7 +25,7 @@
 use bevy::prelude::*;
 use regex::{Regex, RegexSet};
 
-use benilla_formats::FilterPattern;
+use formats::FilterPattern;
 
 /// `.rdata 0x806458`: the eight mask bytes, in order.
 const MASK_TOKENS: &[u8; 8] = b"!@#$%^&*";
@@ -368,10 +368,10 @@ mod tests {
     /// string, which `mask_uncached`'s zero-length break rests on.
     #[test]
     fn every_shipped_pattern_compiles_and_none_matches_empty() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let profanity = benilla_formats::load_chat_profanity(&mut chain).expect("profanity");
-        let spam = benilla_formats::load_spam_messages(&mut chain).expect("spam");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let profanity = formats::load_chat_profanity(&mut chain).expect("profanity");
+        let spam = formats::load_spam_messages(&mut chain).expect("spam");
         let f = TextFilter::new(&profanity, &spam);
         assert_eq!(
             f.profanity_len(),
@@ -391,10 +391,10 @@ mod tests {
     /// The transcript's sentences through the real lists.
     #[test]
     fn the_shipped_lists_reproduce_the_oracle_sentences() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let profanity = benilla_formats::load_chat_profanity(&mut chain).expect("profanity");
-        let spam = benilla_formats::load_spam_messages(&mut chain).expect("spam");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let profanity = formats::load_chat_profanity(&mut chain).expect("profanity");
+        let spam = formats::load_spam_messages(&mut chain).expect("spam");
         let mut f = TextFilter::new(&profanity, &spam);
 
         let mut line = "you are a twat and a faggot".to_string();
@@ -460,8 +460,8 @@ fn load_text_filter_lists(
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
         (
-            benilla_formats::load_chat_profanity(&mut chain),
-            benilla_formats::load_spam_messages(&mut chain),
+            formats::load_chat_profanity(&mut chain),
+            formats::load_spam_messages(&mut chain),
         )
     };
     // A missing list passes everything; name it and carry on.

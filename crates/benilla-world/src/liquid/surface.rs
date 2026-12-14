@@ -24,7 +24,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::{LiquidExt, LiquidMaterial};
 use benilla_assets::LockRecover;
 use benilla_assets::{liquid_frame_array, RenderConfig, WorldAssets};
-use benilla_formats::{
+use formats::{
     read_texture_mip_chain, terrain_height_at, BlpMipChain, ChunkMesh, LiquidKind, LiquidMesh,
     WaterClasses, NO_SPOT,
 };
@@ -2102,15 +2102,15 @@ mod tests {
 #[cfg(test)]
 mod real_data {
     use super::LiquidKind;
-    use benilla_formats::{parse_wmo_root, wmo_group_liquid_mesh};
+    use formats::{parse_wmo_root, wmo_group_liquid_mesh};
     use std::collections::HashMap;
 
     /// The water sheets' loop-mean alpha, the water's lift (`anim.x`): `lake_a` 0.213,
     /// `ocean_h` 0.223 and `fast_a` opaque, after the DC pass.
     #[test]
     fn the_water_sheets_mean_alpha_is_measured_at_load() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         for (stem, want) in [("lake_a", 0.213), ("ocean_h", 0.223), ("fast_a", 1.0)] {
             let &(_, dir, _, count) = super::FRAME_SETS
                 .iter()
@@ -2132,8 +2132,8 @@ mod real_data {
     /// Undercity's 38 slime canals are nibble 3 and still, and Stratholme's are nibble 7 and flow.
     #[test]
     fn only_the_nibble_six_and_seven_pools_scroll_in_the_shipped_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         // Every liquid-bearing group of a WMO, as `(nibble, kind)` → count.
         let mut census = |root_path: &str| -> HashMap<(u8, LiquidKind), usize> {
             let bytes = chain.read_file(root_path).expect("root readable");
@@ -2212,10 +2212,10 @@ mod real_data {
     /// groups are interior but for group 7, and Stormwind's 22 are all exterior.
     #[test]
     fn a_wmo_pools_fog_block_follows_its_groups_interior_class() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         // Which groups of a WMO carry liquid, and whether each is an interior group.
-        let liquid_groups = |chain: &mut benilla_formats::Chain, root_path: &str| {
+        let liquid_groups = |chain: &mut formats::Chain, root_path: &str| {
             let bytes = chain.read_file(root_path).expect("root readable");
             let root = parse_wmo_root(&bytes).expect("parse root");
             let stem = root_path

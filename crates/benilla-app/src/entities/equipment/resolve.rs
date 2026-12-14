@@ -78,7 +78,7 @@ fn ammo_attach(ranged_inv_type: Option<u32>, nock_latched: bool) -> Option<u16> 
 /// One item's glow id, requesting the glow's models; 0 when the glow DBCs are absent.
 fn resolve_glow(
     glows: Option<&mut ItemGlows>,
-    enchant_rows: Option<&benilla_formats::EnchantCatalog>,
+    enchant_rows: Option<&formats::EnchantCatalog>,
     displays: &ItemDisplays,
     display: u32,
     enchants: impl IntoIterator<Item = u32>,
@@ -699,9 +699,7 @@ mod tests {
             let (tx, _rx) = crossbeam_channel::unbounded::<ClientCommand>();
             app.insert_resource(NetCommands(tx));
             app.insert_resource(ItemDisplays::icons_for_tests(
-                benilla_formats::ItemDisplayCatalog::from_displays(
-                    std::collections::HashMap::new(),
-                ),
+                formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
             ));
             let corpse = app
                 .world_mut()
@@ -835,7 +833,7 @@ mod tests {
         app.init_resource::<crate::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         ));
         let player = app
             .world_mut()
@@ -907,7 +905,7 @@ mod tests {
         app.init_resource::<crate::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         ));
         let player = app
             .world_mut()
@@ -993,9 +991,7 @@ mod tests {
             app.init_resource::<crate::net::GuidIndex>();
             app.insert_resource(NetCommands(tx));
             app.insert_resource(ItemDisplays::icons_for_tests(
-                benilla_formats::ItemDisplayCatalog::from_displays(
-                    std::collections::HashMap::new(),
-                ),
+                formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
             ));
             let player = app
                 .world_mut()
@@ -1103,7 +1099,7 @@ mod tests {
         app.init_resource::<crate::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         ));
         let player = app
             .world_mut()

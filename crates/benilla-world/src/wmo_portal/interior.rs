@@ -9,7 +9,7 @@ use bevy::prelude::*;
 /// The `WMOAreaTable` catalog: each WMO group's `AreaTable` id and audio identity; absent when the
 /// client data did not load. A room's zone name comes from here before the terrain chunk's.
 #[derive(Resource)]
-pub(crate) struct WmoAreas(pub(crate) benilla_formats::WmoAreaCatalog);
+pub(crate) struct WmoAreas(pub(crate) formats::WmoAreaCatalog);
 
 pub(super) fn load_wmo_areas(
     mut commands: Commands,
@@ -19,7 +19,7 @@ pub(super) fn load_wmo_areas(
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_wmo_area_catalog(&mut chain)
+        formats::load_wmo_area_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {
@@ -560,7 +560,7 @@ pub fn terrain_z_local(local_from_world: &Affine3A, eye_world: Vec3, terrain_wow
 mod tests {
     use super::*;
     use benilla_assets::footprint_tri_bounds;
-    use benilla_formats::FootprintTris;
+    use formats::FootprintTris;
 
     /// A model with nothing but footprint groups, all the sample reads.
     fn bare_model() -> WmoModel {

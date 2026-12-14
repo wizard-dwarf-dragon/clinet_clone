@@ -35,7 +35,7 @@ fn exp_bar_harness() -> UiScript {
 
 #[test]
 fn the_xp_bar_takes_the_mouse_and_explains_itself() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
     s.resolve();
 
@@ -84,7 +84,7 @@ fn the_xp_bar_takes_the_mouse_and_explains_itself() {
 /// the strip (`ExhaustionTick_Update`).
 #[test]
 fn the_exhaustion_tick_marks_where_rested_runs_out() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
 
     s.set_player_xp(1000, 10000);
@@ -191,7 +191,7 @@ fn the_exhaustion_tick_marks_where_rested_runs_out() {
 /// `PLAYER_LEVEL_UP`'s arg1; the tick's handler runs first by load order, so the rail's hides it.
 #[test]
 fn the_max_level_rail_replaces_the_xp_bar_at_60() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
     s.set_player_xp(1000, 10000);
     s.set_rest_state(1, 700, true);
@@ -239,7 +239,7 @@ fn the_max_level_rail_replaces_the_xp_bar_at_60() {
 /// `(strata, level)` bucket the layer outranks every stamp, so the `OVERLAY` caps stay on top.
 #[test]
 fn the_gryphons_outrank_the_bars_across_hide_show_cycles() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
     s.set_player_xp(300, 400);
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
@@ -273,7 +273,7 @@ fn the_gryphons_outrank_the_bars_across_hide_show_cycles() {
 /// `TextStatusBar.lua`'s `lockShow` count shows the numerals on hover; `statusBarText` is off.
 #[test]
 fn the_xp_bar_numerals_show_on_hover() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
     s.set_player_xp(1234, 5678);
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
@@ -303,7 +303,7 @@ fn the_xp_bar_numerals_show_on_hover() {
 
 #[test]
 fn the_rest_state_line_joins_the_held_open_tooltip() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = exp_bar_harness();
     s.set_player_xp(1000, 10000);
     s.set_rest_state(1, 700, true);

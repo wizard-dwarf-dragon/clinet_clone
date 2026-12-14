@@ -101,7 +101,7 @@ const HAMMER_LINK: &str = "|cffffffff|Hitem:2024:0:0:0|h[Militia Hammer]|h|r";
 
 #[test]
 fn shipped_questlog_frame_loads_clean() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -127,7 +127,7 @@ fn shipped_questlog_frame_loads_clean() {
 /// Open, read the list and the detail, wheel the list, abandon through the confirm, close.
 #[test]
 fn shipped_questlog_frame_drives_end_to_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -332,7 +332,7 @@ fn shipped_questlog_frame_drives_end_to_end() {
 /// row's check and the tracker, `QuestWatchFrame`.
 #[test]
 fn shift_click_toggles_the_watch_checkbox_and_the_tracker_hud() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The check seats off measured widths during the update (`QuestLogFrame.lua:224-233`).
@@ -462,7 +462,7 @@ fn shift_click_toggles_the_watch_checkbox_and_the_tracker_hud() {
 /// line on `UIErrorsFrame` and returns before selecting the row (`QuestLogFrame.lua:489-497`).
 #[test]
 fn watch_guards_no_op_without_erroring() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -563,7 +563,7 @@ fn watch_guards_no_op_without_erroring() {
 /// progress re-arms it, and expiry unwatches and hides the tracker (`:774-786`).
 #[test]
 fn progress_auto_watches_for_five_minutes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -638,7 +638,7 @@ fn progress_auto_watches_for_five_minutes() {
 /// (`UIOptionsFrame.lua:122`), which that `== "1"` check reads as off.
 #[test]
 fn the_auto_watch_flag_is_the_references_uvar_and_gates_the_watch() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -691,7 +691,7 @@ fn the_auto_watch_flag_is_the_references_uvar_and_gates_the_watch() {
 /// state replaces it (`QuestLogFrame.lua:188-195`); headers carry none.
 #[test]
 fn the_row_tag_is_its_own_right_flush_string_and_the_state_word_wins() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -773,7 +773,7 @@ fn the_row_tag_is_its_own_right_flush_string_and_the_state_word_wins() {
 
 #[test]
 fn empty_quest_log_hides_rows_and_disables_abandon() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -841,7 +841,7 @@ fn empty_quest_log_hides_rows_and_disables_abandon() {
 /// the last choice row's left item, then the reward (`QuestFrame.lua:311-522`).
 #[test]
 fn reward_rows_follow_the_refs_two_per_row_layout() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1029,7 +1029,7 @@ fn overflowing_entry() -> QuestLogState {
 /// window's own art outside it carries none.
 #[test]
 fn overflowing_detail_content_clips_to_the_scrollframe_rect() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1097,7 +1097,7 @@ fn overflowing_detail_content_clips_to_the_scrollframe_rect() {
 /// The detail pane's scroll frame takes the wheel (`UIPanelTemplates.xml:208-210`).
 #[test]
 fn wheel_over_the_detail_pane_changes_vertical_scroll() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
@@ -1154,7 +1154,7 @@ fn wheel_over_the_detail_pane_changes_vertical_scroll() {
 /// (`QuestLogFrame.lua:348`, `:455-457`), which the `QUEST_LOG_UPDATE` refresh passes (`:62`).
 #[test]
 fn selection_change_resets_detail_scroll_but_a_quest_log_update_refresh_does_not() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
@@ -1220,7 +1220,7 @@ fn selection_change_resets_detail_scroll_but_a_quest_log_update_refresh_does_not
 /// the name and asks once, and after the answer a re-hover shows the full item lines.
 #[test]
 fn reward_row_hover_serves_the_shared_item_tooltip() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_ui::script::ItemTemplateView;
 
     let mut s = UiScript::new().unwrap();
@@ -1313,7 +1313,7 @@ fn reward_row_hover_serves_the_shared_item_tooltip() {
 /// above its own backdrop.
 #[test]
 fn popup_children_inherit_the_dialog_stratum() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1364,7 +1364,7 @@ fn popup_children_inherit_the_dialog_stratum() {
 /// posts its link with chat open, and a plain click does nothing.
 #[test]
 fn reward_rows_preview_and_post_and_a_plain_click_stays_inert() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1452,7 +1452,7 @@ fn reward_rows_preview_and_post_and_a_plain_click_stays_inert() {
 /// 1.12 (`QuestLogFrame.lua:478-480`); with chat closed it toggles the watch (`:481-500`).
 #[test]
 fn shift_click_on_a_title_posts_the_quest_name_with_chat_open_and_watches_with_it_closed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1550,7 +1550,7 @@ fn entries_sharable(ids: &[u32]) -> QuestLogState {
 /// moved alone.
 #[test]
 fn share_quest_needs_both_a_sharable_selection_and_a_party() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1627,7 +1627,7 @@ fn share_quest_needs_both_a_sharable_selection_and_a_party() {
 /// An empty log disables Share before either other test (`QuestLogFrame.lua:299-300`).
 #[test]
 fn share_quest_is_dark_on_an_empty_log_even_in_a_party() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1662,7 +1662,7 @@ fn share_quest_is_dark_on_an_empty_log_even_in_a_party() {
 /// The click queues the selected quest's id, not the row under the mouse.
 #[test]
 fn share_quest_click_queues_the_selected_quests_id() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
@@ -1702,7 +1702,7 @@ fn share_quest_click_queues_the_selected_quests_id() {
 /// height, so the capped title paints as one truncated line.
 #[test]
 fn the_stock_title_width_cap_bites_and_is_sticky_per_row_button() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // The cap reads `questTitleTag:GetWidth()` inside the update, so the harness needs a measurer.

@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Buffer, Face};
 
 use crate::materials::{TorchBinds, WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF};
 use crate::SpatialCache;
-use benilla_formats::{blp_to_rgba, read_texture_native_chain, tga_to_rgba, Chain, ModelBlend};
+use formats::{blp_to_rgba, read_texture_native_chain, tga_to_rgba, Chain, ModelBlend};
 
 /// BLP and RGBA to `Image` helpers, re-exported.
 mod images;
@@ -528,11 +528,9 @@ impl WorldAssets {
         path: &str,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        let (w, h, rgba) = benilla_formats::read_texture_rgba(
-            &mut self.chain.lock_recover(),
-            &normalize_path(path),
-        )
-        .ok()?;
+        let (w, h, rgba) =
+            formats::read_texture_rgba(&mut self.chain.lock_recover(), &normalize_path(path))
+                .ok()?;
         Some(images.add(cursor_texture(w, h, rgba)))
     }
 
@@ -556,25 +554,25 @@ impl WorldAssets {
         let cutoff = alpha_cutoff.unwrap_or(VANILLA_ALPHA_KEY_REF);
         // The surface in general terms (M3). Ground clutter is ground cover: it sways as grass
         // and fades by distance, near = 0.75 of far (the client's ratio).
-        let record = benilla_render::MaterialData {
+        let record = render_records::MaterialData {
             blend: match blend {
-                ModelBlend::Opaque => benilla_render::Blend::Opaque,
-                ModelBlend::AlphaTest => benilla_render::Blend::Cutout,
-                ModelBlend::Blend => benilla_render::Blend::Blended,
-                ModelBlend::Mod => benilla_render::Blend::Modulate,
-                ModelBlend::Mod2x => benilla_render::Blend::Modulate2x,
+                ModelBlend::Opaque => render_records::Blend::Opaque,
+                ModelBlend::AlphaTest => render_records::Blend::Cutout,
+                ModelBlend::Blend => render_records::Blend::Blended,
+                ModelBlend::Mod => render_records::Blend::Modulate,
+                ModelBlend::Mod2x => render_records::Blend::Modulate2x,
             },
             two_sided,
             vertex_colors: if is_wmo {
-                benilla_render::VertexColors::BakedLight
+                render_records::VertexColors::BakedLight
             } else {
-                benilla_render::VertexColors::Tint
+                render_records::VertexColors::Tint
             },
             distance_fade: fade_far.map_or([0.0; 2], |far| [far * 0.75, far]),
             wind: if fade_far.is_some() {
-                benilla_render::Wind::Grass
+                render_records::Wind::Grass
             } else {
-                benilla_render::Wind::None
+                render_records::Wind::None
             },
             ..Default::default()
         };
@@ -717,7 +715,7 @@ mod tests {
     /// folder is a fallback, not a shadow over it.
     #[test]
     fn read_chain_or_loose_asks_the_chain_then_an_addons_own_file_on_disk() {
-        let data = benilla_formats::wow_data_or_skip!();
+        let data = formats::wow_data_or_skip!();
         let chain = Mutex::new(Chain::open(&data).expect("open the chain"));
         let root =
             std::env::temp_dir().join(format!("benilla-loose-audio-test-{}", std::process::id()));

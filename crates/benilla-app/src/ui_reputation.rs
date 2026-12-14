@@ -9,7 +9,7 @@
 //!
 //! The wire standing excludes the race/class base, so the pane's total is base plus wire: vmangos
 //! stores `standing - BaseRep` (`ReputationMgr.cpp:261`) and reports the sum
-//! (`ReputationMgr.cpp:82`). The rank is [`benilla_formats::reputation_rank`], shared with the
+//! (`ReputationMgr.cpp:82`). The rank is [`formats::reputation_rank`], shared with the
 //! unit-reaction decode, which caps it at 6, Revered (`0x606439`); the pane shows it uncapped.
 
 use bevy::prelude::*;
@@ -22,7 +22,7 @@ use crate::ui_script::{UiFeed, UiInput};
 
 /// Rank `r` spans `RANK_BOUNDS[r]..RANK_BOUNDS[r + 1]`, the client's table at `0x80928c`: vmangos's
 /// `PointsInRank` walked up from -42000 (`ReputationMgr.cpp:30`), the edges
-/// [`benilla_formats::reputation_rank`] ranks by. The Lua `standingID` is the rank plus one.
+/// [`formats::reputation_rank`] ranks by. The Lua `standingID` is the rank plus one.
 const RANK_BOUNDS: [i32; 9] = [-42000, -6000, -3000, 0, 3000, 9000, 21000, 42000, 43000];
 
 /// The reputation pane's feed and outbound drain; the bindings are `benilla-ui`'s.
@@ -44,18 +44,18 @@ impl Plugin for UiReputationPlugin {
 /// not draw is still a row, with `visible: false`.
 pub(crate) fn reputation_row(
     faction_id: u32,
-    info: &benilla_formats::FactionInfo,
-    catalog: &benilla_formats::FactionCatalog,
+    info: &formats::FactionInfo,
+    catalog: &formats::FactionCatalog,
     flags: u8,
     wire_standing: i32,
     race: u8,
     class: u8,
 ) -> Option<FactionEntry> {
-    use benilla_formats::faction_flags as flag;
+    use formats::faction_flags as flag;
     // The membership gate: no fitting race/class slot, no row at all (`0x4d5555`).
     info.slot_for(race, class)?;
     let standing = info.base_for(race, class) + wire_standing;
-    let rank = benilla_formats::reputation_rank(standing);
+    let rank = formats::reputation_rank(standing);
     Some(FactionEntry {
         faction_id,
         rep_list_id: u32::try_from(info.rep_index).ok()?,
@@ -187,19 +187,19 @@ mod tests {
         for rank in 0u8..=7 {
             let (floor, ceiling) = (RANK_BOUNDS[rank as usize], RANK_BOUNDS[rank as usize + 1]);
             assert_eq!(
-                benilla_formats::reputation_rank(floor),
+                formats::reputation_rank(floor),
                 rank,
                 "rank {rank}'s floor {floor}"
             );
             assert_eq!(
-                benilla_formats::reputation_rank(ceiling - 1),
+                formats::reputation_rank(ceiling - 1),
                 rank,
                 "rank {rank}'s top {}",
                 ceiling - 1
             );
             if rank > 0 {
                 assert_eq!(
-                    benilla_formats::reputation_rank(floor - 1),
+                    formats::reputation_rank(floor - 1),
                     rank - 1,
                     "one below rank {rank}'s floor"
                 );
@@ -215,10 +215,10 @@ mod tests {
     /// Skips without client data.
     #[test]
     fn real_stormwind_starts_friendly_for_a_human_and_hidden_factions_never_list() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_faction_catalog(&mut chain).expect("factions");
-        use benilla_formats::faction_flags as flag;
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_faction_catalog(&mut chain).expect("factions");
+        use formats::faction_flags as flag;
         // A human warrior (race 1, class 1) who has met Stormwind and gained nothing since.
         let sw = cat.reputation_faction(72).expect("Stormwind");
         let row = reputation_row(72, sw, &cat, flag::VISIBLE | flag::PEACE_FORCED, 0, 1, 1)
@@ -262,9 +262,9 @@ mod tests {
     /// stopped at the first match would give a Night Elf druid 0. Skips without client data.
     #[test]
     fn real_membership_gate_excludes_only_druids_of_the_six_non_druid_races() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_faction_catalog(&mut chain).expect("factions");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_faction_catalog(&mut chain).expect("factions");
 
         // 1.12 has no class 6 and no class 10; druid is 11.
         const CLASSES: [u8; 9] = [1, 2, 3, 4, 5, 7, 8, 9, 11];
@@ -308,10 +308,10 @@ mod tests {
     /// (`ReputationMgr::GetDefaultStateFlags`). Skips without client data.
     #[test]
     fn real_header_factions_carry_the_header_bit_and_still_reach_the_engine() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_faction_catalog(&mut chain).expect("factions");
-        use benilla_formats::faction_flags as flag;
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_faction_catalog(&mut chain).expect("factions");
+        use formats::faction_flags as flag;
 
         // Every faction some reputation faction names as its `team`: the pane's headers.
         let parents: std::collections::BTreeSet<u32> = cat
@@ -420,13 +420,13 @@ mod live_wire_tests {
     /// also visible) over its four cities, and nothing else. Skips without client data.
     #[test]
     fn a_fresh_alliance_characters_pane_off_live_wire_bytes() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let cat = benilla_formats::load_faction_catalog(&mut chain).expect("factions");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let cat = formats::load_faction_catalog(&mut chain).expect("factions");
         let store = live_store();
 
         // The live server marks exactly the five parents with `HEADER`.
-        use benilla_formats::faction_flags as flag;
+        use formats::faction_flags as flag;
         let headers: Vec<usize> = LIVE_FLAGS
             .iter()
             .filter(|(_, f)| f & flag::HEADER != 0)

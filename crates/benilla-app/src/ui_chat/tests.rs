@@ -37,7 +37,7 @@ fn ev(kind: K, text: &str, sender: &str) -> ChatEvent {
 
 #[test]
 fn player_lines_link_the_name_except_emote() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The `|Hplayer` link of `ChatFrame.lua:1451`.
     assert_eq!(
         compose(&ev(K::Say, "hi there", "Bob"), K::Say, "Common").unwrap(),
@@ -61,7 +61,7 @@ fn player_lines_link_the_name_except_emote() {
 
 #[test]
 fn group_prefixed_kinds_wear_their_brackets() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         compose(&ev(K::Party, "inc 3", "Ann"), K::Party, "Common").unwrap(),
         "[Party] |Hplayer:Ann|h[Ann]|h: inc 3"
@@ -78,7 +78,7 @@ fn group_prefixed_kinds_wear_their_brackets() {
 
 #[test]
 fn flags_prefix_the_name_and_afk_uses_its_get() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut e = ev(K::Say, "brb", "Bob");
     e.flag = "GM".into();
     assert_eq!(
@@ -93,7 +93,7 @@ fn flags_prefix_the_name_and_afk_uses_its_get() {
 
 #[test]
 fn language_header_rides_non_default_tongues() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut e = ev(K::Say, "throm-ka", "Grunk");
     e.language = "Orcish".into();
     assert_eq!(
@@ -110,7 +110,7 @@ fn language_header_rides_non_default_tongues() {
 
 #[test]
 fn system_and_loot_lines_are_verbatim() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         compose(
             &ChatEvent::text_only(K::System, "Additem: Wool Cloth added.".into()),
@@ -138,7 +138,7 @@ fn system_and_loot_lines_are_verbatim() {
 /// The performer rides in `sender` (arg2, for addons) without the composer bracketing it on.
 #[test]
 fn text_emote_lines_are_verbatim_and_never_wear_the_senders_name() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let e = ev(K::TextEmote, "Bob waves at you.", "Bob");
     assert_eq!(
         compose(&e, K::TextEmote, "Common").unwrap(),
@@ -153,7 +153,7 @@ fn text_emote_lines_are_verbatim_and_never_wear_the_senders_name() {
 /// `DoEmote` sends a self-target as guid 0 (`0x5ef611`), so 1.12 has no self-emote sentence.
 #[test]
 fn emoting_at_your_own_selection_sends_an_untargeted_emote() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use crate::target::Selection;
     use bevy::prelude::Entity;
 
@@ -219,14 +219,14 @@ fn an_emote_argument_targets_the_named_player_and_not_the_selection() {
 
 #[test]
 fn a_received_text_emote_composes_its_sentence_and_names_the_performer() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let cat = benilla_formats::load_emote_text_catalog(&mut chain).expect("emote text catalog");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let cat = formats::load_emote_text_catalog(&mut chain).expect("emote text catalog");
     const WAVE: u32 = 101;
     const SIT: u32 = 86;
 
-    fn them(target: &'static str) -> benilla_formats::EmoteLine<'static> {
-        benilla_formats::EmoteLine {
+    fn them(target: &'static str) -> formats::EmoteLine<'static> {
+        formats::EmoteLine {
             performer: "Bob",
             performer_is_you: false,
             performer_female: false,
@@ -234,8 +234,8 @@ fn a_received_text_emote_composes_its_sentence_and_names_the_performer() {
             your_name: "Me",
         }
     }
-    fn mine(target: &'static str) -> benilla_formats::EmoteLine<'static> {
-        benilla_formats::EmoteLine {
+    fn mine(target: &'static str) -> formats::EmoteLine<'static> {
+        formats::EmoteLine {
             performer: "Me",
             performer_is_you: true,
             ..them(target)
@@ -270,7 +270,7 @@ fn a_received_text_emote_composes_its_sentence_and_names_the_performer() {
 /// (`GlobalStrings.lua:785-787`).
 #[test]
 fn honor_gain_lines_pick_the_reference_form() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         with_strings(|g| super::feed::honor_gain_line(None, None, 42, g)).as_deref(),
         Some("You have been awarded 42 honor points.")
@@ -301,7 +301,7 @@ fn honor_gain_lines_pick_the_reference_form() {
 
 #[test]
 fn xp_gain_lines_pick_the_reference_form() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // `COMBATLOG_XPGAIN_FIRSTPERSON`, `COMBATLOG_XPGAIN_EXHAUSTION1` (rested) and
     // `COMBATLOG_XPGAIN_FIRSTPERSON_UNNAMED` (`GlobalStrings.lua:801`, `:789`, `:804`).
     assert_eq!(
@@ -322,7 +322,7 @@ fn xp_gain_lines_pick_the_reference_form() {
 
 #[test]
 fn exploration_lines_pick_the_reference_form() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // `ERR_ZONE_EXPLORED` (`GlobalStrings.lua:1925`) is the toast on every exploration packet;
     // `ERR_ZONE_EXPLORED_XP` (`:1926`) is the chat line, only when xp > 0 (`0x5e422f`).
     assert_eq!(
@@ -337,7 +337,7 @@ fn exploration_lines_pick_the_reference_form() {
 
 #[test]
 fn monster_lines_use_the_bare_inline_name() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         compose(
             &ev(K::MonsterSay, "Intruders!", "Guard"),
@@ -361,7 +361,7 @@ fn monster_lines_use_the_bare_inline_name() {
 
 #[test]
 fn channel_line_prefixes_the_stripped_channel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut e = ev(K::Channel, "wts boar livers", "Bob");
     e.channel = "General - Elwynn Forest".into();
     assert_eq!(
@@ -374,7 +374,7 @@ fn channel_line_prefixes_the_stripped_channel() {
 /// speech arm's alone. The bridge builds each fixture, so each takes the arm its byte selects.
 #[test]
 fn channel_notices_compose_by_the_notice_law() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let notice = |byte: u8, channel: &str, a: Option<&str>, b: Option<&str>| {
         let e = super::feed::notice_event(
             byte,
@@ -456,7 +456,7 @@ fn lines_in_window(s: &benilla_ui::script::UiScript) -> i64 {
 /// A routed line prints once, even after an addon registers `ChatFrame1` for its event again.
 #[test]
 fn an_addon_registering_our_own_chat_frame_does_not_double_print() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -495,7 +495,7 @@ fn an_addon_registering_our_own_chat_frame_does_not_double_print() {
 /// what lights Overpower's and Revenge's proc window (`:10243`).
 #[test]
 fn a_combat_line_fires_raw_combatlog_with_its_units_named_by_guid() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(
@@ -583,7 +583,7 @@ fn a_combat_line_fires_raw_combatlog_with_its_units_named_by_guid() {
 /// `AURAREMOVED` templates, which is where the sentence `arg2` carries is actually built.
 #[test]
 fn the_guid_form_substitutes_the_endpoints_and_leaves_you_alone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use super::combat::{Fills, Named, PendingCombat, Variant, AURAREMOVED};
 
     let bearer = 0xF130_0000_0000_1234_u64;
@@ -638,7 +638,7 @@ fn the_guid_form_substitutes_the_endpoints_and_leaves_you_alone() {
 /// Listeners run in registration order, as the reference's do, and `ChatFrame1` registered first.
 #[test]
 fn an_addons_handler_sees_the_line_already_in_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(
@@ -664,7 +664,7 @@ fn an_addons_handler_sees_the_line_already_in_the_window() {
 /// arg7 and arg10 are numbers, zero for a non-channel line.
 #[test]
 fn a_say_line_fires_chat_msg_say_in_the_references_arg_positions() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -701,7 +701,7 @@ fn a_player_chat_line_shows_an_icon_escape_as_text() {
         assert_eq!(super::feed::shown_text(kind, typed.clone()), typed);
     }
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -718,7 +718,7 @@ fn a_player_chat_line_shows_an_icon_escape_as_text() {
 /// `ChatFrame_OnEvent`'s bare `arg7 > 0` and `arg10 > 0`, which raise on a `nil`.
 #[test]
 fn a_channel_notice_fires_its_token_and_the_reference_reads_arg7_and_arg10_bare() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -767,7 +767,7 @@ fn a_channel_notice_fires_its_token_and_the_reference_reads_arg7_and_arg10_bare(
 /// The notice switch's MODE_CHANGE arm (`0x49c24d`) calls `0x49e910` and returns before the fire.
 #[test]
 fn a_mode_change_notice_never_becomes_an_event() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_protocol::messages::{channel_notice, ChannelNoticeTail};
 
     let mut log = super::feed::ChatLog::default();
@@ -799,7 +799,7 @@ fn a_mode_change_notice_never_becomes_an_event() {
 /// (`0x49b12f`).
 #[test]
 fn a_channel_we_are_not_in_fires_the_bare_name_and_zeroes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -822,7 +822,7 @@ fn a_channel_we_are_not_in_fires_the_bare_name_and_zeroes() {
 
 #[test]
 fn stamping_a_channel_splits_the_display_form_from_the_base_name() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut channels = super::edit::ChannelState::default();
     channels.claim_slot("World");
     channels.claim_slot("General - Elwynn Forest");
@@ -847,7 +847,7 @@ fn stamping_a_channel_splits_the_display_form_from_the_base_name() {
 /// The channel family's colour is `ChatTypeInfo["CHANNEL"..arg8]` (`ChatFrame.lua:1381`).
 #[test]
 fn a_channel_notice_renders_in_the_channels_color_not_the_notice_row() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_ui::script::QuadContent;
 
     let mut s = chat_vm();
@@ -889,18 +889,16 @@ fn a_channel_notice_renders_in_the_channels_color_not_the_notice_row() {
 /// nothing. The window registers by `ChannelID`, as the chat cache does (`ChatFrame.lua:1379`).
 #[test]
 fn a_zone_change_must_not_deregister_the_channel_it_renames() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     let mut channels = super::edit::ChannelState {
-        channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-            benilla_formats::ChatChannelRow {
-                id: 1,
-                flags: 0x0_0003,
-                pattern: "General - %s".into(),
-                shortcut: "General".into(),
-            },
-        ]),
+        channels: formats::ChatChannelsCatalog::from_rows(vec![formats::ChatChannelRow {
+            id: 1,
+            flags: 0x0_0003,
+            pattern: "General - %s".into(),
+            shortcut: "General".into(),
+        }]),
         ..Default::default()
     };
     channels.claim_slot("General - Elwynn Forest");
@@ -995,18 +993,16 @@ fn a_zone_change_must_not_deregister_the_channel_it_renames() {
 /// same slot.
 #[test]
 fn leaving_a_capital_suspends_trade_rather_than_deregistering_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     let mut channels = super::edit::ChannelState {
-        channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-            benilla_formats::ChatChannelRow {
-                id: 2,
-                flags: 0x0_003B,
-                pattern: "Trade - %s".into(),
-                shortcut: "Trade".into(),
-            },
-        ]),
+        channels: formats::ChatChannelsCatalog::from_rows(vec![formats::ChatChannelRow {
+            id: 2,
+            flags: 0x0_003B,
+            pattern: "Trade - %s".into(),
+            shortcut: "Trade".into(),
+        }]),
         ..Default::default()
     };
     channels.claim_slot("Trade - City");
@@ -1081,18 +1077,16 @@ fn leaving_a_capital_suspends_trade_rather_than_deregistering_it() {
 /// A renamed slot's join notice reads as `YOU_CHANGED`: the `0x02` arm splits on `rec+0x9c == 2`.
 #[test]
 fn a_renamed_zone_channel_confirms_as_changed_not_joined() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     let mut channels = super::edit::ChannelState {
-        channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-            benilla_formats::ChatChannelRow {
-                id: 1,
-                flags: 0x0_0003,
-                pattern: "General - %s".into(),
-                shortcut: "General".into(),
-            },
-        ]),
+        channels: formats::ChatChannelsCatalog::from_rows(vec![formats::ChatChannelRow {
+            id: 1,
+            flags: 0x0_0003,
+            pattern: "General - %s".into(),
+            shortcut: "General".into(),
+        }]),
         ..Default::default()
     };
     channels.claim_slot("General - Elwynn Forest");
@@ -1126,7 +1120,7 @@ fn a_renamed_zone_channel_confirms_as_changed_not_joined() {
 /// `0x49c5c2`), so [`super::feed::deliver`] stamps the line before it frees the slot.
 #[test]
 fn a_leave_notice_keeps_its_number_because_the_record_dies_after_the_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     let mut channels = super::edit::ChannelState::default();
@@ -1157,7 +1151,7 @@ fn a_leave_notice_keeps_its_number_because_the_record_dies_after_the_line() {
 /// The reference frees a slot in place and refills the first free one, so no other number moves.
 #[test]
 fn a_freed_slot_is_reused_and_the_others_keep_their_numbers() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut c = super::edit::ChannelState::default();
     assert_eq!(c.claim_slot("General - Teldrassil"), Some(1));
     assert_eq!(c.claim_slot("Trade - City"), Some(2));
@@ -1204,7 +1198,7 @@ fn a_freed_slot_is_reused_and_the_others_keep_their_numbers() {
 /// The reference destroys its Lua state at logout, so the next character's window is empty.
 #[test]
 fn a_session_end_empties_the_window_and_the_boxs_memory() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     let mut log = super::ChatLog::default();
@@ -1231,7 +1225,7 @@ fn a_session_end_empties_the_window_and_the_boxs_memory() {
 /// are MODE_CHANGE (`0x0C`), which fires nothing, and the member lines JOINED and LEFT.
 #[test]
 fn every_notice_token_resolves_and_the_tokenless_bytes_stay_silent() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     for byte in 0x00u8..=0x21 {
         let mut e = ChatEvent::text_only(K::ChannelNotice, String::new());
         e.channel = "World".into();
@@ -1258,7 +1252,7 @@ fn every_notice_token_resolves_and_the_tokenless_bytes_stay_silent() {
 /// fixed `(arg4, arg2)` list (`ChatFrame.lua:1418`).
 #[test]
 fn the_invite_notice_reorders_its_two_names() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut e = ChatEvent::text_only(K::ChannelNoticeUser, String::new());
     e.channel = "2. Trade - City".into();
     e.sender = "Ann".into();
@@ -1278,7 +1272,7 @@ fn the_invite_notice_reorders_its_two_names() {
 /// A new kind breaks [`super::event::event_name`]'s exhaustive match; this makes it join `ALL`.
 #[test]
 fn every_kind_is_in_all() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut seen: Vec<&str> = K::ALL
         .iter()
         .map(|&k| super::event::event_name(k))
@@ -1292,7 +1286,7 @@ fn every_kind_is_in_all() {
 
 #[test]
 fn colors_match_the_shipped_table() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(default_color(K::Say), [255, 255, 255]);
     assert_eq!(default_color(K::System), [255, 255, 0]);
     assert_eq!(default_color(K::Yell), [255, 64, 64]);
@@ -1344,7 +1338,7 @@ fn stub_table() -> super::commands::SlashCommands {
 
 #[test]
 fn action_commands_parse() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
     assert_eq!(
@@ -1410,7 +1404,7 @@ fn emote(text_id: u32, arg: Option<&str>) -> ParsedChat {
 
 #[test]
 fn emote_aliases_resolve_through_the_table() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
     assert_eq!(parse_line("/wave"), emote(101, None));
@@ -1424,7 +1418,7 @@ fn emote_aliases_resolve_through_the_table() {
 
 #[test]
 fn logout_and_camp_parse() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
     for line in ["/logout", "/camp", "/LOGOUT", "/logout now"] {
@@ -1435,7 +1429,7 @@ fn logout_and_camp_parse() {
 
 #[test]
 fn one_line_reference_bodies_run_in_the_vm() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
     // `/trade` is the stock `InitiateTrade("target")`.
@@ -1458,7 +1452,7 @@ fn one_line_reference_bodies_run_in_the_vm() {
 /// `/castvis` is a dev instrument: a player build never claims it (`run_mode::dev_affordances()`).
 #[test]
 fn castvis_parses_id_and_phase() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use crate::creature_anim::CastEventKind;
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
@@ -1510,7 +1504,7 @@ fn castvis_parses_id_and_phase() {
 
 #[test]
 fn unknown_slash_command_is_dropped_not_said_aloud() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let t = stub_table();
     let parse_line = |line: &str| super::input::parse_line(&t, line);
     assert_eq!(parse_line("/dancemove"), ParsedChat::Unknown);
@@ -1521,8 +1515,8 @@ fn unknown_slash_command_is_dropped_not_said_aloud() {
 /// table run in a VM, joined to `EmotesText.dbc`.
 #[test]
 fn real_alias_table_resolves_the_shipped_commands() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let s = benilla_ui::script::UiScript::new().expect("VM");
     for file in ["GlobalStrings.lua", "ChatFrame.lua"] {
         let src = chain
@@ -1541,7 +1535,7 @@ fn real_alias_table_resolves_the_shipped_commands() {
         };
         s.run(&src).expect("runs clean");
     }
-    let cat = benilla_formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
+    let cat = formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
     let globals = s.lua().globals();
     let table = super::commands::SlashCommands::build(
         |name| globals.get::<String>(name).ok().filter(|v| !v.is_empty()),
@@ -1809,9 +1803,9 @@ fn a_possessed_unit_or_a_missing_row_refuses_the_emote() {
 /// lacks `0x200`: dead (7) and asleep (3) refuse it, as they refuse a `/wave` (`0x47db8e`).
 #[test]
 fn a_chat_only_emote_reads_row_zero_and_is_refused_dead_or_asleep() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let cat = benilla_formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let cat = formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
     let smile = cat.text_id("smile").expect("SMILE");
     assert_eq!(cat.text_emote(smile), None, "SMILE is chat-only");
     let row = cat.emote_flags(cat.text_emote(smile).unwrap_or(0));
@@ -1832,7 +1826,7 @@ fn a_chat_only_emote_reads_row_zero_and_is_refused_dead_or_asleep() {
 
 #[test]
 fn seated_stand_required_emotes_are_suppressed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(emote_send_eligible(BOW, 1, false, 0), EmoteGate::Suppressed); // 0x1 needs STAND
     assert_eq!(
         emote_send_eligible(RUDE, 1, false, 0),
@@ -1842,7 +1836,7 @@ fn seated_stand_required_emotes_are_suppressed() {
 
 #[test]
 fn seated_non_stand_emotes_pass() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(emote_send_eligible(APPLAUD, 1, false, 0), EmoteGate::Send);
     assert_eq!(emote_send_eligible(CHEER, 1, false, 0), EmoteGate::Send);
     assert_eq!(emote_send_eligible(LAUGH, 1, false, 0), EmoteGate::Send);
@@ -1851,7 +1845,7 @@ fn seated_non_stand_emotes_pass() {
 
 #[test]
 fn swimming_suppresses_only_the_0x80_emotes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         emote_send_eligible(LAUGH, 0, true, 0),
         EmoteGate::Suppressed
@@ -1861,7 +1855,7 @@ fn swimming_suppresses_only_the_0x80_emotes() {
 
 #[test]
 fn standing_and_dry_everyone_is_eligible() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     for flags in [BOW, RUDE, APPLAUD, CHEER, SALUTE, LAUGH] {
         assert_eq!(
             emote_send_eligible(flags, 0, false, 0),
@@ -1873,7 +1867,7 @@ fn standing_and_dry_everyone_is_eligible() {
 
 #[test]
 fn unconditional_and_sleep_dead_rules() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     assert_eq!(
         emote_send_eligible(0x0400, 0, false, 0),
         EmoteGate::Suppressed
@@ -1889,7 +1883,7 @@ fn unconditional_and_sleep_dead_rules() {
 /// without a name reports `"UNKNOWN"` (`0x49aff4`).
 #[test]
 fn an_inbound_addon_line_splits_on_the_first_tab_only() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     // The lane bytes come from the protocol crate, never copied by hand.
     use benilla_protocol::messages as m;
     let party = m::CHAT_TYPE_PARTY as u8;
@@ -1926,7 +1920,7 @@ fn an_inbound_addon_line_splits_on_the_first_tab_only() {
 /// `CHAT_MSG_ADDON` carries prefix, message, distribution, sender, in that order (`0x49a95f`).
 #[test]
 fn the_addon_event_reaches_lua_with_four_arguments_in_order() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.run(
         r#"
@@ -1979,7 +1973,7 @@ fn the_addon_event_reaches_lua_with_four_arguments_in_order() {
 /// payload's own tabs come back intact.
 #[test]
 fn an_addon_message_survives_its_own_send_and_receive() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().unwrap();
     s.run(r#"SendAddonMessage("oRA", "SYNC\t1\t2", "PARTY")"#)
         .unwrap();
@@ -2009,7 +2003,7 @@ fn an_addon_message_survives_its_own_send_and_receive() {
 /// (`ChatFrame.lua:1442`), the faction's language (`GetDefaultLanguage`, `0x5ec890`).
 #[test]
 fn the_language_header_suppresses_only_the_frames_own_default_tongue() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let orcish = ChatEvent {
         language: "Orcish".into(),
         ..ev(K::Say, "lok'tar", "Grom")
@@ -2061,18 +2055,18 @@ fn the_language_header_suppresses_only_the_frames_own_default_tongue() {
 /// `0x49dbc2` then hands to the display path `0x49a870`, so a laugh is language-independent.
 #[test]
 fn the_talk_gesture_reads_the_plaintext_not_the_garbled_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use crate::creature_anim::{select_gesture, Gesture};
     use benilla_protocol::messages::CHAT_MSG_SAY;
 
-    let Some(data) = benilla_formats::wow_data() else {
+    let Some(data) = formats::wow_data() else {
         return; // no client data
     };
-    let mut chain = benilla_formats::Chain::open(&data).expect("open patch chain");
-    let words = benilla_formats::load_language_words(&mut chain).expect("load word pools");
+    let mut chain = formats::Chain::open(&data).expect("open patch chain");
+    let words = formats::load_language_words(&mut chain).expect("load word pools");
 
     // An Orcish `lol` heard by someone with no Orcish at all.
-    let garbled = benilla_formats::garble_chat(&words, 1, 0, "lol");
+    let garbled = formats::garble_chat(&words, 1, 0, "lol");
     assert_ne!(garbled, "lol", "the two inputs must actually differ");
 
     let laugh_words = |n: u32| (n == 1).then(|| "lol".to_string());
@@ -2130,7 +2124,7 @@ fn a_speaker_that_cannot_animate_queues_no_talk_gesture() {
 /// sentence.
 #[test]
 fn an_addon_sees_the_combat_log_line_it_registers_for() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let mut windows = super::frames::ChatWindows::default();
     s.run(SPY).unwrap();
@@ -2160,7 +2154,7 @@ fn an_addon_sees_the_combat_log_line_it_registers_for() {
 
 #[test]
 fn every_combat_log_kind_reaches_an_addon() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     for kind in K::ALL.iter().copied().filter(|k| k.is_combat_log()) {
         let name = super::event::event_name(kind);
         let mut s = chat_vm();
@@ -2202,7 +2196,7 @@ fn every_combat_log_kind_reaches_an_addon() {
 /// The `COMBAT_` and `SPELL_` arms only `AddMessage(arg1)` (`ChatFrame.lua:1397`, `:1399`).
 #[test]
 fn a_combat_log_line_renders_verbatim() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let default_language = String::from("Common");
     for kind in K::ALL.iter().copied().filter(|k| k.is_combat_log()) {
         let mut e = ChatEvent::text_only(kind, "You hit Kobold Vermin for 5.".into());
@@ -2221,7 +2215,7 @@ fn a_combat_log_line_renders_verbatim() {
 
 #[test]
 fn both_dock_tabs_exist_and_select_their_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = chat_vm();
     for id in [1, 2] {
         assert!(
@@ -2253,8 +2247,8 @@ fn both_dock_tabs_exist_and_select_their_window() {
 /// (`FloatingChatFrame.lua:684-686`).
 #[test]
 fn the_dock_tab_labels_come_from_the_install() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
@@ -2268,7 +2262,7 @@ fn the_dock_tab_labels_come_from_the_install() {
 
 #[test]
 fn the_combat_log_window_has_the_docks_rect() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = chat_vm();
     let edge = |frame: &str, get: &str| {
         s.eval::<Option<f64>>(&format!("return {frame}:{get}()"))
@@ -2317,7 +2311,7 @@ fn the_combat_log_window_has_the_docks_rect() {
 /// so each dock window carries all nine pieces.
 #[test]
 fn both_dock_windows_carry_the_same_chrome() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = chat_vm();
     // Read out of the VM, so the check follows the list.
     let suffixes: Vec<String> = (1..=9)
@@ -2365,7 +2359,7 @@ fn both_dock_windows_carry_the_same_chrome() {
 /// re-anchors every docked window onto `DEFAULT_CHAT_FRAME`.
 #[test]
 fn a_docked_chat_window_survives_the_managed_position_pass() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = benilla_ui::script::UiScript::new().expect("VM");
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(
@@ -2401,9 +2395,9 @@ fn a_docked_chat_window_survives_the_managed_position_pass() {
 /// refusal to sit in water is the stand-state setter's (`player::state::stand_state_refused`).
 #[test]
 fn the_posture_emotes_carry_no_swim_suppression_flag() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let cat = benilla_formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let cat = formats::load_emote_sound_catalog(&mut chain).expect("emote catalog");
     // Every posture row, found by scanning.
     let posture: Vec<(u32, u32, u32)> = (0..600u32)
         .filter_map(|id| Some((id, cat.posture_state(id)?, cat.emote_flags(id)?)))
@@ -2494,7 +2488,7 @@ fn ding_lines(s: &mut benilla_ui::script::UiScript, args: [i64; 9]) -> Vec<Strin
 /// `LEVEL_UP_CHAR_POINTS` is `GetText`'s plural pick.
 #[test]
 fn the_ding_block_is_printed_once() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let lines = ding_lines(&mut s, [10, 22, 15, 1, 1, 0, 0, 0, 0]);
     assert_eq!(
@@ -2512,7 +2506,7 @@ fn the_ding_block_is_printed_once() {
 /// line prints it, and a lost stat prints no line (`if ( argN > 0 )`, `ChatFrame.lua:1302-1321`).
 #[test]
 fn a_negative_gain_prints_signed() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     let lines = ding_lines(&mut s, [2, -2, 5, 0, -1, 0, 0, 0, 0]);
     assert_eq!(
@@ -2528,7 +2522,7 @@ fn a_negative_gain_prints_signed() {
 /// `LEVEL_UP_SKILL_POINTS` (`ChatFrame.lua:1324-1334`).
 #[test]
 fn the_free_professions_line_is_printed_once() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_vm();
     s.set_talents(benilla_ui::script::TalentUiState {
         points: (0, 2),
@@ -2574,7 +2568,7 @@ fn the_free_professions_line_is_printed_once() {
 /// The probe is a loose addon, because the entry load builds the VM it runs on.
 #[test]
 fn the_chat_cache_restore_is_finished_before_player_login() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let _l = crate::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

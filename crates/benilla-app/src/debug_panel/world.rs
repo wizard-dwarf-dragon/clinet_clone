@@ -3,10 +3,10 @@
 //! button. While free-flying the spot is the camera's, not the frozen avatar's.
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::world_to_tile;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::egui;
+use formats::world_to_tile;
 
 use super::OVERLAY_TEXT_DIM;
 use crate::player::land::LandHere;

@@ -10,7 +10,7 @@
 //! - Deviation: a one-chunk keep band ([`KEEP_BAND_CHUNKS`]), because a tile reload re-decodes and
 //!   re-spawns where the reference's is a cheap read: a tile releases only past `outer + 1`.
 
-use benilla_formats::{world_to_chunk, CHUNK_SIZE, TILE_SIZE};
+use formats::{world_to_chunk, CHUNK_SIZE, TILE_SIZE};
 
 /// Chunks per tile edge; `chunk >> 4` is the tile.
 const CHUNKS_PER_TILE: i32 = 16;
@@ -103,7 +103,7 @@ pub fn max_resident_reach_yd(farclip: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::tile_to_world;
+    use formats::tile_to_world;
 
     /// 350 is the registered default; at 177 the outer window sits on its 8-chunk floor.
     #[test]

@@ -1,0 +1,34 @@
+[package]
+name = "formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WoW 1.12.1 asset-format adapters (MPQ/BLP/DBC/ADT/WDT) and the extract CLI"
+
+[lints]
+workspace = true
+
+[features]
+# `dev` gates one thing, `install::candidates`' project-folder probe, which bakes this source
+# tree's path into the binary. Every dependent takes this crate without default features and
+# forwards `dev`, or unification puts the path back into a player build.
+default = ["dev"]
+dev = []
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+adt = { workspace = true }
+byte-reader = { workspace = true }
+dbc = { workspace = true }
+m2 = { workspace = true }
+mpq = { workspace = true }
+blp = { workspace = true }
+# PNG only: the default `avif` feature would pull in rav1e, a whole AV1 encoder, to write PNGs.
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon = "1"
+wdt = { workspace = true }
+wmo = { workspace = true }
+
+[dev-dependencies]
+glam = "0.31"

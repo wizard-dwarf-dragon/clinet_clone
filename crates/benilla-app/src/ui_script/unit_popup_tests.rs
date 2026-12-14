@@ -97,7 +97,7 @@ fn rows(s: &UiScript) -> Vec<String> {
 /// whose Invite invites by name; a left-click on the name whispers instead.
 #[test]
 fn chat_name_right_click_opens_the_invite_menu() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_strings(&s);
@@ -171,7 +171,7 @@ fn chat_name_right_click_opens_the_invite_menu() {
 /// Solo, right-clicking a friendly player target opens the PLAYER menu; Invite invites the unit.
 #[test]
 fn solo_target_right_click_invites_a_player() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_strings(&s);
@@ -253,7 +253,7 @@ fn solo_target_right_click_invites_a_player() {
 /// Clicking the Trade row calls `InitiateTrade("target")` (`UnitPopup.lua:544`).
 #[test]
 fn solo_target_trade_click_queues_an_initiate() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_strings(&s);
@@ -317,7 +317,7 @@ fn solo_target_trade_click_queues_an_initiate() {
 /// exact match, so the menu never prefix-matches onto a bystander as `/follow rag` may.
 #[test]
 fn solo_target_follow_click_queues_an_exact_by_name_follow() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_strings(&s);
@@ -383,7 +383,7 @@ fn solo_target_follow_click_queues_an_exact_by_name_follow() {
 /// `inspect_tests.rs` covers the window.
 #[test]
 fn solo_target_inspect_click_reaches_inspect_unit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_strings(&s);
@@ -570,7 +570,7 @@ fn right_click_the_pet_frame(s: &mut UiScript) {
 /// `PetCanBeAbandoned` forks the menu (`UnitPopup.lua:402-417`).
 #[test]
 fn the_pet_menu_forks_between_abandon_and_dismiss() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_pet_strings(&s);
@@ -638,7 +638,7 @@ fn the_pet_menu_forks_between_abandon_and_dismiss() {
 /// Dismiss sends at once; Abandon waits behind the `ABANDON_PET` confirm (`UnitPopup.lua:590-593`).
 #[test]
 fn dismiss_sends_immediately_and_abandon_waits_for_the_confirm() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_pet_strings(&s);
@@ -690,7 +690,7 @@ fn dismiss_sends_immediately_and_abandon_waits_for_the_confirm() {
 /// it lands in the second popup instance.
 #[test]
 fn renaming_a_pet_reads_the_name_back_before_sending_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_pet_strings(&s);
@@ -741,7 +741,7 @@ fn renaming_a_pet_reads_the_name_back_before_sending_it() {
 /// The Pet Details row calls `ToggleCharacter("PetPaperDollFrame")` (`UnitPopup.lua:594-595`).
 #[test]
 fn the_pet_details_row_opens_the_pet_paper_doll() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     bake_pet_strings(&s);

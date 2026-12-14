@@ -142,7 +142,7 @@ fn raid(n: usize) -> PartyState {
 /// `SHOW_TARGET_OF_TARGET` defaults to `"0"` in 1.12 (`UIOptionsFrame.lua:116`).
 #[test]
 fn the_frame_ships_off_and_the_switch_is_what_shows_it() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     assert_eq!(
@@ -163,7 +163,7 @@ fn the_frame_ships_off_and_the_switch_is_what_shows_it() {
 /// The four unit gates around the switch (`TargetFrame.lua:504`).
 #[test]
 fn the_four_unit_gates_each_take_the_frame_down() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     assert!(shown(&mut s));
@@ -203,7 +203,7 @@ fn the_four_unit_gates_each_take_the_frame_down() {
 /// calls neither `Show` nor `Hide` in a raid (`TargetFrame.lua:513-520`).
 #[test]
 fn the_five_modes_answer_solo_party_and_raid() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
 
@@ -242,7 +242,7 @@ fn the_five_modes_answer_solo_party_and_raid() {
 /// `TargetofTarget_OnUpdate` re-asks every frame (`TargetFrame.lua:494-501`), so the frame stays.
 #[test]
 fn the_solo_mode_keeps_the_frame_when_a_raid_forms() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.run(r#"SHOW_TARGET_OF_TARGET_STATE = "3" this = TargetofTargetFrame TargetofTarget_Update() this = nil"#)
@@ -263,7 +263,7 @@ fn the_solo_mode_keeps_the_frame_when_a_raid_forms() {
 /// `UnitFrameManaBar_Update` never hides the bar (`UnitFrame.lua:203-224`).
 #[test]
 fn the_frame_paints_its_unit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.tick(0.016);
@@ -311,7 +311,7 @@ fn the_frame_paints_its_unit() {
 /// player (`TargetofTarget_CheckDead`, `TargetFrame.lua:559-567`).
 #[test]
 fn the_dead_word_needs_a_connected_corpse() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.tick(0.016);
@@ -347,7 +347,7 @@ fn the_dead_word_needs_a_connected_corpse() {
 /// `OnValueChanged` (`TargetFrame.xml:604-608`) and only for players.
 #[test]
 fn the_portrait_tints_with_a_players_state_and_never_a_creatures() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.tick(0.016);
@@ -382,7 +382,7 @@ fn the_portrait_tints_with_a_players_state_and_never_a_creatures() {
 
 #[test]
 fn the_left_click_targets_the_unit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.run(r#"TargetofTarget_OnClick("LeftButton")"#).unwrap();
@@ -402,7 +402,7 @@ fn the_left_click_targets_the_unit() {
 /// but it is inert: `UnitFrame_OnEvent` ignores it, so the `tick` draws the row.
 #[test]
 fn the_debuff_row_draws_what_the_unit_carries() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     s.set_auras(
@@ -437,7 +437,7 @@ fn the_debuff_row_draws_what_the_unit_carries() {
 /// way in: the call sits inside `if ( TargetofTargetFrame:IsShown() )` (`TargetFrame.lua:532-539`).
 #[test]
 fn the_target_rows_wrap_short_while_the_frame_stands_beside_them() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     // A hostile target, so the debuffs lead and the buffs hang off them.
     s.set_auras("target", Some(vec![debuff(2000, "Sunder", None)]));
@@ -483,7 +483,7 @@ fn the_target_rows_wrap_short_while_the_frame_stands_beside_them() {
 /// (`TargetFrame.lua:257-261`); it runs only while you have a target.
 #[test]
 fn the_reconcile_takes_the_frame_down_when_the_token_goes_silent() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = load_tot();
     switch_on(&mut s);
     assert!(shown(&mut s));

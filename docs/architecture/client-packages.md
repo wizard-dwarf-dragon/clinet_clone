@@ -271,13 +271,13 @@ crates/
 
 | Crate today | Package folder | Why |
 |---|---|---|
-| `benilla-mpq`, `benilla-blp`, `benilla-dbc`, `benilla-adt`, `benilla-wdt`, `benilla-wmo`, `benilla-m2`, `benilla-bytes`, `benilla-formats` | `content/` | File formats: read by both the Model (collision) and the View (meshes, textures, sounds) |
+| `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2`, `byte-reader`, `formats` | `content/` | File formats: read by both the Model (collision) and the View (meshes, textures, sounds) |
 | `benilla-protocol` | **splits in two** | Its *game vocabulary* (unit ids, object fields, and the game facts carried in its messages) is the Model's own language and moves to a small crate in `model/`, `game-types`. The *wire* (opcodes, encoding and decoding, the session) stays in `controller/`. About 255 files use the crate today, mostly for the vocabulary; where exactly the line runs through its `messages` module is measured when the split is made. |
-| `benilla-srp` | `controller/` | The login cryptography; used only by the protocol's session, which keeps the secrets sealed |
-| `benilla-render` (created in M) | `view/visual/` | The renderer's records; the Renderer interface (the door) gets its own small crate beside it when it is built |
+| `srp` | `controller/` | The login cryptography; used only by the protocol's session, which keeps the secrets sealed |
+| `render-records` (created in M) | `view/visual/` | The renderer's records; the Renderer interface (the door) gets its own small crate beside it when it is built |
 | `benilla-water` | `view/visual/`, **once untangled** | Water rendering and its wave simulation. Today it reads world state directly (terrain height, weather, whether the camera is indoors) from two mixed crates, so it moves with the mixed crates, after it takes that state from the scene snapshot instead |
-| `benilla-depthgen`, `benilla-visual` | `tools/` | Map generation and image comparison for development |
-| `benilla`, `benilla-buildstamp`, `benilla-worldview` | `app/` | The launcher, the build stamp, and the world viewer (the engine with no game attached) |
+| `depthgen`, `image-compare` | `tools/` | Map generation and image comparison for development |
+| `launcher`, `buildstamp`, `world-viewer` | `app/` | The launcher, the build stamp, and the world viewer (the engine with no game attached) |
 | `benilla-app`, `benilla-world`, `benilla-ui`, `benilla-assets`, `benilla-water` | **stay in `crates/` until split or untangled** | Each mixes packages today (see below) |
 
 **The mixed crates.** `benilla-app` (691 files, about 436,000 lines), `benilla-world`,
@@ -362,7 +362,7 @@ that start them (`run.sh`, `install.sh`, `scripts/`), the README and the diagram
 
 ## 4. Order (proposed)
 
-1. **From M on, new code goes in its package folder.** `benilla-render` (now `render-records`) is born in `view/visual/`.
+1. **From M on, new code goes in its package folder.** `benilla-render` (now `render-records`) was born in `view/visual/`.
 2. **Move the clean crates** into `content/`, `controller/`, `view/visual/`, `tools/` and `app/`:
    a mechanical change with no behaviour change, done with M or just before it, updating everything
    listed under "What the move must update". `benilla-protocol` is split into its game vocabulary

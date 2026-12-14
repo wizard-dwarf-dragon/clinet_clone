@@ -1,5 +1,5 @@
 //! The WoW to Bevy coordinate transform, the one boundary between raw WoW coordinates (kept in
-//! `benilla-formats` and `benilla-protocol`) and Bevy's render space. WoW is right-handed with +X
+//! `formats` and `benilla-protocol`) and Bevy's render space. WoW is right-handed with +X
 //! north, +Y west, +Z up; Bevy is +Y up, −Z forward. The map is the rotation `bevy = (−y, z, −x)`,
 //! determinant +1, so it never mirrors a winding and 1 unit stays 1 yard.
 

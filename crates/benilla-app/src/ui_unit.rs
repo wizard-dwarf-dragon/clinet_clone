@@ -6,9 +6,9 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use benilla_formats::ChrClasses;
 use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::{power_token, ScriptValue, UiScript, UnitState, WornDisplay};
+use formats::ChrClasses;
 
 use crate::names::NameCache;
 use crate::net::{
@@ -199,18 +199,18 @@ impl Plugin for UiUnitPlugin {
 /// The race to default-chat-language join; absent when the tables do not load, and
 /// `GetDefaultLanguage()` then answers the reference's zero-value shape.
 #[derive(Resource)]
-pub(crate) struct DefaultLanguagesRes(pub(crate) benilla_formats::DefaultLanguages);
+pub(crate) struct DefaultLanguagesRes(pub(crate) formats::DefaultLanguages);
 
 /// `Languages.dbc` in row order, the walk behind `GetNumLaguages`/`GetLanguageByIndex`.
 #[derive(Resource)]
-pub(crate) struct LanguagesRes(pub(crate) benilla_formats::Languages);
+pub(crate) struct LanguagesRes(pub(crate) formats::Languages);
 
 fn load_languages(mut commands: Commands, assets: Option<Res<benilla_assets::WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_languages(&mut chain)
+        formats::load_languages(&mut chain)
     };
     match loaded {
         Ok(langs) => {
@@ -227,10 +227,10 @@ fn load_languages(mut commands: Commands, assets: Option<Res<benilla_assets::Wor
 /// one language both count here; the reference keeps the later learn, invisible on shipped data.
 pub(crate) fn known_languages(
     known: impl IntoIterator<Item = u32>,
-    spells: &benilla_formats::SpellCatalog,
-    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    spells: &formats::SpellCatalog,
+    skill_lines: Option<&formats::SkillLineCatalog>,
     has_skill_line: impl Fn(u32) -> bool,
-    languages: &benilla_formats::Languages,
+    languages: &formats::Languages,
 ) -> Vec<String> {
     let mut declared: std::collections::HashMap<u32, Vec<u32>> = Default::default();
     for spell in known {
@@ -308,7 +308,7 @@ fn load_default_languages(
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_default_languages(&mut chain)
+        formats::load_default_languages(&mut chain)
     };
     match loaded {
         Ok(langs) => {
@@ -376,7 +376,7 @@ fn load_exhaustion_rows(
     let loaded = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_exhaustion(&mut chain)
+        formats::load_exhaustion(&mut chain)
     };
     match loaded {
         Ok(rows) => {
@@ -2099,9 +2099,9 @@ mod tests {
     /// one skips entirely without an install.
     #[test]
     fn the_installed_chr_races_outranks_the_carried_race_table() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let table = benilla_formats::load_chr_races(&mut chain).expect("ChrRaces.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let table = formats::load_chr_races(&mut chain).expect("ChrRaces.dbc");
         crate::ui_chr_races::remember_chain_names(&table);
 
         let mut disagreements = 0;
@@ -2210,9 +2210,9 @@ mod tests {
     /// [`race_pvp_team`] against the shipped DBCs, walked as `0x5efe00` walks them.
     #[test]
     fn race_pvp_team_matches_the_shipped_tables() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let want = benilla_formats::load_race_pvp_teams(&mut chain).expect("ChrRaces walk");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let want = formats::load_race_pvp_teams(&mut chain).expect("ChrRaces walk");
         // 1.12 ships nine rows; a truncated map would pass by asserting nothing.
         assert_eq!(want.len(), 9, "ChrRaces.dbc row count");
         for (&race, &team) in &want {
@@ -3018,9 +3018,9 @@ mod tests {
     fn the_faction_line_does_not_wait_for_the_creature_query() {
         use benilla_protocol::messages::ObjectFields;
 
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let catalog = benilla_formats::load_faction_catalog(&mut chain).expect("Faction.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let catalog = formats::load_faction_catalog(&mut chain).expect("Faction.dbc");
         let factions = crate::target::Factions::from_catalog(catalog);
 
         /// `UNIT_FIELD_FACTIONTEMPLATE` and `UNIT_FIELD_BYTES_0`, absolute descriptor indices.
@@ -3116,8 +3116,8 @@ mod tests {
     /// A mistyped key silences a line; the OFF verbose sentence explains the five-minute wait.
     #[test]
     fn the_pvp_and_rest_keys_resolve_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");

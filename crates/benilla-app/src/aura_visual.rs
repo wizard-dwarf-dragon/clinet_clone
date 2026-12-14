@@ -282,8 +282,8 @@ pub(crate) enum AuraProc {
 
 /// The node one `SpellVisualKit` CharProc installs (the dispatcher's jump table `0x60dbfc`), or
 /// `None` for a proc type whose mechanism is untraced.
-pub(crate) fn node_for(proc: benilla_formats::CharProc) -> Option<AuraNode> {
-    use benilla_formats::char_proc_type as ty;
+pub(crate) fn node_for(proc: formats::CharProc) -> Option<AuraNode> {
+    use formats::char_proc_type as ty;
     match proc.ty {
         ty::ALPHA => Some(AuraNode::Alpha(proc.params[0])),
         // A float holding an integral `0x00RRGGBB`, rounded (`0x60d8cc`): the ghost's 9222653.0

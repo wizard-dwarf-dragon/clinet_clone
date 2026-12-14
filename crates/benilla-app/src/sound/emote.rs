@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::EmoteSoundCatalog;
+use formats::EmoteSoundCatalog;
 
 use crate::net::{EmoteKind, EmoteMessage, ObjectStore};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -64,7 +64,7 @@ fn load_emote_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_emote_sound_catalog(&mut chain)
+        formats::load_emote_sound_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

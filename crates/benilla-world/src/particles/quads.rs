@@ -3,8 +3,8 @@
 //! (`0x7b5dd0`).
 
 use benilla_assets::coords::wow_to_bevy;
-use benilla_formats::ParticleEmitterDef;
 use bevy::prelude::*;
+use formats::ParticleEmitterDef;
 
 use super::buffer::EffectVertex;
 use super::{rand01, Particle};

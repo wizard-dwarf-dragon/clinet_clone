@@ -42,7 +42,7 @@ fn load_combat_text() -> UiScript {
 /// The stock envelope: height 25, a 1.9 s scroll life, a fade from 1.3 s.
 #[test]
 fn combat_text_damage_scrolls_and_expires() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combat_text();
 
     // The pool is `NUM_COMBAT_TEXT_LINES`, 20 strings.
@@ -118,7 +118,7 @@ fn combat_text_damage_scrolls_and_expires() {
 /// A crit seeds at 30, peaks at 60 at 0.05 s, is back by 0.2 s, and parks: `endY` is `startY`.
 #[test]
 fn combat_text_crit_pops_and_parks() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combat_text();
     s.fire_event(
         "COMBAT_TEXT_UPDATE",
@@ -166,7 +166,7 @@ fn extracted_text_height(s: &mut UiScript, text: &str) -> Option<f32> {
 /// Low health is `COMBAT_TEXT_LOW_HEALTH_THRESHOLD` (0.2), latched until health recovers above it.
 #[test]
 fn combat_text_state_and_low_health_triggers() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combat_text();
     s.fire_event("PLAYER_REGEN_DISABLED", vec![]);
     let ok: bool = s
@@ -232,7 +232,7 @@ fn combat_text_state_and_low_health_triggers() {
 /// virtual space, so the stock 384/609 locations apply verbatim.
 #[test]
 fn combat_text_crit_peak_is_uncapped() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combat_text();
     let ok: bool = s
         .eval("return COMBAT_TEXT_LOCATIONS.startY == 384 and COMBAT_TEXT_LOCATIONS.endY == 609")
@@ -259,7 +259,7 @@ fn combat_text_crit_peak_is_uncapped() {
 /// Walks the switch down from on: a message paints first, so "nothing paints" after is the gate.
 #[test]
 fn combat_text_master_toggle_unregisters() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combat_text();
     s.fire_event(
         "COMBAT_TEXT_UPDATE",
@@ -299,7 +299,7 @@ fn combat_text_master_toggle_unregisters() {
 /// (`0x6c8470`), so an addon's `ADDON_LOADED` assignment wins over stock Friz.
 #[test]
 fn the_damage_text_font_is_read_from_the_lua_global() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let _ = data;
     let s = UiScript::new().unwrap();
 

@@ -144,8 +144,8 @@ pub(crate) enum DamageSource {
 /// `AttributesEx3` bit 15. `None` is both a pushed NULL (a melee swing, a damage shield) and a
 /// missing catalog. `0x607140` and `0x6128b0` compute it alike; only the melee word site
 /// (`0x624511`) pushes NULL, so a spell's miss word is gold like its number.
-pub(crate) fn melee_styled(display: Option<&benilla_formats::SpellDisplay>) -> bool {
-    display.is_none_or(benilla_formats::SpellDisplay::melee_white_damage)
+pub(crate) fn melee_styled(display: Option<&formats::SpellDisplay>) -> bool {
+    display.is_none_or(formats::SpellDisplay::melee_white_damage)
 }
 
 /// The colour branch (`0x6128b0`, `6128f6`-`612964`) by `B` and `K`: `None` gates the emit off,

@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
-use benilla_formats::{LightCatalog, LiquidKind};
+use formats::{LightCatalog, LiquidKind};
 
 mod blob; // the off-world light-blob builder (booth studio, body pane, glue scene)
 mod daynight; // the two sun directions + day/night interp + the dawn/dusk warp curve
@@ -184,7 +184,7 @@ impl WowLighting {
     /// of `deep`, and the ocean's last row is darkened (decision 2074). The rows are the zone's
     /// dedicated `Light.dbc` water rows — IntBand 16/17 (river/lake) or 14/15 (ocean), **RAW** (no
     /// ×0.711) — indexed by the per-vertex
-    /// depth `V` (river/lake `V = clamp(byte/42)`, built in `benilla-formats::liquid`). VERIFIED from WoW.exe
+    /// depth `V` (river/lake `V = clamp(byte/42)`, built in `formats::liquid`). VERIFIED from WoW.exe
     /// `FUN_0068a830`, golden-vector-matched to the apitrace swatch (≤1/255 over all 64 rows). The shader
     /// (`liquid.wgsl`) lerps both colour and opacity by the *same* V, so they track together.
     ///

@@ -800,14 +800,14 @@ mod tests {
     #[test]
     fn the_zone_mask_moves_on_join_and_explicit_leave_only() {
         let mut state = super::super::edit::ChannelState {
-            channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-                benilla_formats::ChatChannelRow {
+            channels: formats::ChatChannelsCatalog::from_rows(vec![
+                formats::ChatChannelRow {
                     id: 1,
                     flags: 0x11,
                     pattern: "General - %s".into(),
                     shortcut: "General".into(),
                 },
-                benilla_formats::ChatChannelRow {
+                formats::ChatChannelRow {
                     id: 2,
                     flags: 0x3b,
                     pattern: "Trade - %s".into(),
@@ -841,14 +841,12 @@ mod tests {
     #[test]
     fn the_custom_list_moves_on_join_and_explicit_leave_only() {
         let mut state = super::super::edit::ChannelState {
-            channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-                benilla_formats::ChatChannelRow {
-                    id: 1,
-                    flags: 0x11,
-                    pattern: "General - %s".into(),
-                    shortcut: "General".into(),
-                },
-            ]),
+            channels: formats::ChatChannelsCatalog::from_rows(vec![formats::ChatChannelRow {
+                id: 1,
+                flags: 0x11,
+                pattern: "General - %s".into(),
+                shortcut: "General".into(),
+            }]),
             ..Default::default()
         };
         state.note_custom_channel_joined("General - Elwynn Forest");

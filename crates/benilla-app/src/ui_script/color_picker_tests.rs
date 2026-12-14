@@ -46,7 +46,7 @@ fn after_round_trip(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
 /// `AceConsole-2.0.lua:1402` wraps the Okay button's handler, and skips its option without it.
 #[test]
 fn the_named_pieces_exist_and_their_scripts_are_fetchable() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     assert!(s
         .eval::<bool>("return ColorPickerFrame ~= nil and ColorPickerFrame.SetColorRGB ~= nil")
@@ -78,7 +78,7 @@ fn the_named_pieces_exist_and_their_scripts_are_fetchable() {
 /// replaces the texture with a solid colour, so `GetVertexColor` still reads the XML's white.
 #[test]
 fn set_color_rgb_paints_the_swatch_and_reads_back_the_widgets_colour() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = picker();
     s.run("ShowUIPanel(ColorPickerFrame)").unwrap();
     s.run("ColorPickerFrame:SetColorRGB(0.2, 0.4, 0.8)")
@@ -107,7 +107,7 @@ fn set_color_rgb_paints_the_swatch_and_reads_back_the_widgets_colour() {
 /// `hasOpacity` shows the slider and widens the window to 365 (`ColorPickerFrame.xml:161-170`).
 #[test]
 fn has_opacity_shows_the_slider_and_widens_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = picker();
 
     // Without it: no slider, the narrow window. `GetWidth` reads the resolved rect.
@@ -145,7 +145,7 @@ fn has_opacity_shows_the_slider_and_widens_the_window() {
 /// Every slider change runs `opacityFunc` (`ColorPickerFrame.xml:147-151`).
 #[test]
 fn the_opacity_slider_drives_opacity_func_on_every_change() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     s.run(
         r#"
@@ -204,7 +204,7 @@ fn dewdrop_open(s: &UiScript, r: f64, g: f64, b: f64, opacity: f64) {
 /// Okay: the setter gets the quantized colour and the slider's alpha, and the window closes.
 #[test]
 fn the_dewdrop_sequence_commits_on_okay() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     dewdrop_open(&s, 0.1, 0.5, 0.9, 0.25);
     assert!(s.errors().is_empty(), "{:?}", s.errors());
@@ -248,7 +248,7 @@ fn the_dewdrop_sequence_commits_on_okay() {
 /// Cancel restores the addon's pre-open colour through `cancelFunc` (`ColorPickerFrame.xml:71-73`).
 #[test]
 fn cancel_restores_the_previous_colour_through_cancel_func() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     dewdrop_open(&s, 0.1, 0.5, 0.9, 0.25);
 
@@ -287,7 +287,7 @@ fn cancel_restores_the_previous_colour_through_cancel_func() {
 /// from the ladder.
 #[test]
 fn escape_hides_the_picker_and_cancel_is_what_reverts() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     dewdrop_open(&s, 0.1, 0.5, 0.9, 0.25);
     s.run("ColorPickerFrame:SetColorRGB(1, 0, 0)").unwrap();
@@ -317,7 +317,7 @@ fn escape_hides_the_picker_and_cancel_is_what_reverts() {
 /// and replaced through `SetScript` by one that calls it first.
 #[test]
 fn ace_console_can_chain_the_okay_buttons_onclick() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     s.run(
         r#"
@@ -352,7 +352,7 @@ fn ace_console_can_chain_the_okay_buttons_onclick() {
 /// and hides it plainly, with no cancel.
 #[test]
 fn the_picker_is_a_uispecialframe_and_close_windows_puts_it_away() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     let listed: bool = s
         .eval(
@@ -382,7 +382,7 @@ fn the_picker_is_a_uispecialframe_and_close_windows_puts_it_away() {
 /// (`UIDropDownMenu.lua:801-815`), which captures `previousValues` for Cancel to hand back.
 #[test]
 fn a_dropdown_row_with_has_color_swatch_opens_the_picker_and_cancel_restores() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     s.run(
         r#"
@@ -465,7 +465,7 @@ fn a_dropdown_row_with_has_color_swatch_opens_the_picker_and_cancel_restores() {
 
 #[test]
 fn a_row_without_the_flag_has_no_swatch() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = picker();
     s.run(
         r#"
@@ -493,7 +493,7 @@ fn a_row_without_the_flag_has_no_swatch() {
 /// anchor and reskinning addons use.
 #[test]
 fn the_shipped_window_carries_the_wheel_at_the_references_geometry() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = picker();
     s.run("ShowUIPanel(ColorPickerFrame)").unwrap();
     s.resolve();
@@ -547,7 +547,7 @@ fn the_shipped_window_carries_the_wheel_at_the_references_geometry() {
 /// rim is hue 180, cyan.
 #[test]
 fn a_click_on_the_wheel_reaches_the_callers_func() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = picker();
     // The Dewdrop block above, reduced to its `func`.
     s.run(
@@ -593,7 +593,7 @@ fn a_click_on_the_wheel_reaches_the_callers_func() {
 /// V = 1), the strip hue and saturation but not value.
 #[test]
 fn the_generated_art_reaches_the_renderer_carrying_only_what_moves_a_pixel() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = picker();
     s.run("ColorPickerFrame:SetColorRGB(0.15, 0.55, 0.75); ShowUIPanel(ColorPickerFrame)")
         .unwrap();

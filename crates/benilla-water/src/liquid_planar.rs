@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use std::sync::Arc;
 
-use benilla_formats::{CellWater, LiquidKind, LiquidMesh, ProbeSpot, WaterClasses, NO_SPOT};
+use formats::{CellWater, LiquidKind, LiquidMesh, ProbeSpot, WaterClasses, NO_SPOT};
 
 /// A cell whose corners differ by more than this, or two flat neighbours stepping more than this,
 /// is a real slope (a fall, rapids, a step at a chunk edge).

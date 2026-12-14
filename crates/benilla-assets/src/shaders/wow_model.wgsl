@@ -43,7 +43,7 @@ struct WowFragOut {
 }
 
 // Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs): the
-// adapter's translation of a general `MaterialData` (benilla-render, step M3).
+// adapter's translation of a general `MaterialData` (render-records, step M3).
 struct ModelParams {
     // x = the surface bits (`benilla::surface_bits`, the adapter's one table), y = the fog colour
     // (0 scene, 1 black, 2 white, 3 grey, 4 off), z = the second layer (0 none, 1 modulate,

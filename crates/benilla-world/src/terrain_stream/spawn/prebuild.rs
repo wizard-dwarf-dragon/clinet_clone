@@ -12,9 +12,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use benilla_assets::WmoModel;
-use benilla_formats::LiquidMesh;
 use bevy::prelude::*;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+use formats::LiquidMesh;
 
 use crate::liquid::{build_wmo_liquids, WmoLiquidBuild, WmoLiquids};
 
@@ -96,7 +96,7 @@ impl WmoPrebuilds {
 struct Inputs {
     group_liquids: Vec<Option<LiquidMesh>>,
     material_diff_color: Vec<[f32; 3]>,
-    groups: Vec<benilla_formats::WmoGroupInfo>,
+    groups: Vec<formats::WmoGroupInfo>,
 }
 
 impl Inputs {
@@ -117,7 +117,7 @@ impl Inputs {
 fn prebuild(
     group_liquids: &[Option<LiquidMesh>],
     material_diff_color: &[[f32; 3]],
-    groups: &[benilla_formats::WmoGroupInfo],
+    groups: &[formats::WmoGroupInfo],
 ) -> Built {
     Built {
         liquids: build_wmo_liquids(
@@ -132,8 +132,8 @@ fn prebuild(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::LiquidKind;
     use bevy::tasks::TaskPool;
+    use formats::LiquidKind;
 
     /// A root with one wet group: a 2x2 sheet of still water.
     fn a_wet_root() -> WmoModel {

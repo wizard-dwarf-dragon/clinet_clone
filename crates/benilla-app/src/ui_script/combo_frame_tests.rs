@@ -76,7 +76,7 @@ fn highlight_alpha(s: &mut UiScript, i: u32) -> f64 {
 /// The highlight arrives through `UIFrameFade`, so every alpha read settles the fades first.
 #[test]
 fn combo_frame_follows_the_point_count() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
     play_as(&mut s, 4, MOB_A); // rogue
 
@@ -122,7 +122,7 @@ fn combo_frame_follows_the_point_count() {
 /// `PLAYER_TARGET_CHANGED` repaints too; `COMBO_FRAME_LAST_NUM_POINTS` stops lit dots re-flaring.
 #[test]
 fn a_repaint_at_the_same_count_does_not_re_flare() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
     play_as(&mut s, 4, MOB_A);
     s.set_combo_points(2, MOB_A);
@@ -147,7 +147,7 @@ fn a_repaint_at_the_same_count_does_not_re_flare() {
 /// the server banks a point for a warrior's Overpower on a dodge.
 #[test]
 fn a_warriors_overpower_point_lights_no_dot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
     play_as(&mut s, 1, MOB_A); // warrior
     s.set_combo_points(1, MOB_A);
@@ -165,7 +165,7 @@ fn a_warriors_overpower_point_lights_no_dot() {
 /// follow the selection while the banked count stays put.
 #[test]
 fn re_targeting_empties_the_dots_without_the_count_moving() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = load_combo_frame();
     play_as(&mut s, 4, MOB_A);
     s.set_combo_points(3, MOB_A);

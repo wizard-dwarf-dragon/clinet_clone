@@ -337,7 +337,7 @@ fn breathe(
 mod tests {
     use super::*;
     use crate::liquid::LiquidSource;
-    use benilla_formats::LiquidKind;
+    use formats::LiquidKind;
 
     fn grid(cols: usize, rows: usize, wet: Vec<bool>, kind: LiquidKind) -> WaterChunkInfo {
         let positions = (0..rows)

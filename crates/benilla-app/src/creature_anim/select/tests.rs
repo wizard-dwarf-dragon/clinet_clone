@@ -438,7 +438,7 @@ fn a_degenerate_model_scale_falls_through_to_unit_rate() {
 }
 
 /// The sign of `moveSpeed` is load-bearing and only the scale takes `abs()`: an authored backwards
-/// gait is negative (`RidingKodo.m2` seq 14, WalkBackwards at -2.5, `benilla-extract m2seq`), so
+/// gait is negative (`RidingKodo.m2` seq 14, WalkBackwards at -2.5, `extract m2seq`), so
 /// the strict `divisor > 0` guard leaves it at 1×, while a model without one falls back to forward
 /// Walk (+2.5) and is scaled.
 #[test]

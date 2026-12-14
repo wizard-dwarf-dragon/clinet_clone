@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use benilla_formats::ItemDisplayCatalog;
 use bevy::prelude::*;
+use formats::ItemDisplayCatalog;
 
 use super::{DisplayModel, ModelHandle};
 use benilla_assets::m2_url;
@@ -81,7 +81,7 @@ pub(crate) struct Equipment {
     /// An attach model plus the masks that hide hair, facial hair and ears (`0x4799a0`).
     pub(crate) helm: u32,
     /// The guild emblem off `PLAYER_GUILDID`; `None` for no guild, or until its query answers.
-    pub(crate) emblem: Option<benilla_formats::GuildEmblem>,
+    pub(crate) emblem: Option<formats::GuildEmblem>,
     /// The tabard designer's preview on our own body (`[cc+0xc]`, `0x5e07d0`).
     pub(crate) tabard_preview: bool,
     pub(crate) settled: bool,

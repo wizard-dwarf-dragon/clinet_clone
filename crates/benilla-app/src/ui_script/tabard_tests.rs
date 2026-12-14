@@ -57,7 +57,7 @@ fn harness(rank: u32) -> UiScript {
 /// guild record and shows the panel (`TabardFrame.lua:25`).
 #[test]
 fn the_open_event_seeds_the_design_paints_the_cells_and_shows_the_window() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness(0);
     s.set_tabard_host(TabardHost {
         guild_record: Some([12, 4, 1, 2, 9]),
@@ -132,7 +132,7 @@ fn the_open_event_seeds_the_design_paints_the_cells_and_shows_the_window() {
 /// No guild or a rank above 0: the no-guild greeting and no Save (`TabardFrame.lua:97`).
 #[test]
 fn a_non_master_gets_the_no_guild_greeting_and_no_save() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness(3);
     s.set_tabard_host(TabardHost {
         guild_record: Some([-1; 5]),

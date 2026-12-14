@@ -617,7 +617,7 @@ mod tests {
         }
         let info = WaterChunkInfo::new(
             crate::liquid::LiquidSource::AdtChunk,
-            benilla_formats::LiquidKind::Still,
+            formats::LiquidKind::Still,
             [3, 3],
             positions,
             vec![true; 4],
@@ -691,7 +691,7 @@ mod tests {
             app.world_mut().spawn((
                 WaterChunkInfo::new(
                     crate::liquid::LiquidSource::AdtChunk,
-                    benilla_formats::LiquidKind::Still,
+                    formats::LiquidKind::Still,
                     [3, 3],
                     positions,
                     vec![true; 4],
@@ -779,7 +779,7 @@ mod tests {
         }
         let info = WaterChunkInfo::new(
             crate::liquid::LiquidSource::AdtChunk,
-            benilla_formats::LiquidKind::Still,
+            formats::LiquidKind::Still,
             [3, 3],
             positions,
             vec![true, false, false, false],

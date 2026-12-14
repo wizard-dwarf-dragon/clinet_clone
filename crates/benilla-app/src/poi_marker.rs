@@ -20,9 +20,9 @@
 //! The wire has no map; the record takes the current map, as the reference does at `set_blip`
 //! (`+0x1c ContinentID <- [0x86f694]`).
 
-use benilla_formats::AreaPoi;
 use bevy::prelude::*;
 use bevy::time::Real;
+use formats::AreaPoi;
 
 use benilla_assets::coords::bevy_to_wow;
 

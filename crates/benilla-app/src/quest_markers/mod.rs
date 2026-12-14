@@ -32,7 +32,7 @@ use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{BillboardInfo, M2Model};
-use benilla_formats::BoneScaleAnim;
+use formats::BoneScaleAnim;
 
 use crate::entities::BoneAttach;
 use crate::nameplates::Nameplates;

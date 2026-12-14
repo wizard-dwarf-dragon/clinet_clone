@@ -82,7 +82,7 @@ fn coin_and_two_items() -> LootState {
 /// Open at the left slot, the coin row first, 1-based row picks, a looted row hidden in place.
 #[test]
 fn shipped_loot_frame_drives_end_to_end() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -272,7 +272,7 @@ fn drain_load_blips(s: &mut UiScript) {
 /// Only an empty loot plays a Lua sound, `LOOTWINDOWOPENEMPTY` (LootFrame.lua:135-136).
 #[test]
 fn loot_empty_roll_plays_the_empty_open_kit() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -310,7 +310,7 @@ fn loot_empty_roll_plays_the_empty_open_kit() {
 /// and swaps the skull for `FishingLoot-Icon`; every show resets it (LootFrame.lua:134-140).
 #[test]
 fn fishing_loot_open_plays_the_reel_and_swaps_the_portrait() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -361,7 +361,7 @@ fn fishing_loot_open_plays_the_reel_and_swaps_the_portrait() {
 /// Past four rows the pager takes a button: five items page as 3 + 2 (LootFrame.lua:70-73,105-118).
 #[test]
 fn shipped_loot_frame_pages_five_items() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -449,7 +449,7 @@ fn shipped_loot_frame_pages_five_items() {
 /// Loot, then merchant (pushable 7 and 0, UIParent.lua:22,26): loot is pushed to the centre slot.
 #[test]
 fn shipped_loot_pushed_to_center_by_merchant() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -512,7 +512,7 @@ fn shipped_loot_pushed_to_center_by_merchant() {
 /// stratum that level-1 child draws over the window's level-0 art, whatever the show order.
 #[test]
 fn the_loot_window_draws_over_the_party_frames() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -557,7 +557,7 @@ fn the_loot_window_draws_over_the_party_frames() {
 /// the `LootButton`'s own click, armed by `SetSlot` (LootFrame.lua:94) and off under any modifier.
 #[test]
 fn ctrl_and_shift_on_a_loot_row_preview_and_post_without_looting() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     const WOOL_LINK: &str = "|cffffffff|Hitem:2589:0:0:0|h[Wool Cloth]|h|r";
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -698,7 +698,7 @@ fn ctrl_and_shift_on_a_loot_row_preview_and_post_without_looting() {
 /// it is not decoration here — without one the menu has no rows at all and never opens.
 #[test]
 fn shipped_loot_frame_hands_a_master_row_to_a_candidate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{PartyMemberInfo, PartyState, UnitState};
 
     let mut s = UiScript::new().unwrap();
@@ -901,7 +901,7 @@ fn shipped_loot_frame_hands_a_master_row_to_a_candidate() {
 /// for the name and `UnitClass("raid"..i)` for the class, so both have to be seated.
 #[test]
 fn the_master_loot_menu_groups_raid_candidates_by_class() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::{PartyState, RaidMemberInfo, UnitState};
 
     let mut s = UiScript::new().unwrap();
@@ -1061,7 +1061,7 @@ fn the_master_loot_menu_groups_raid_candidates_by_class() {
 /// (StaticPopup.lua:601-611), and `LOOT_CLOSED` hides the dialog (LootFrame.lua:53-54).
 #[test]
 fn the_loot_bind_confirm_raises_the_dialog_and_okay_calls_loot_slot() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -1146,7 +1146,7 @@ fn the_loot_bind_confirm_raises_the_dialog_and_okay_calls_loot_slot() {
 /// A row click is a take; `LootSlot` is only the bind-confirm continuation.
 #[test]
 fn a_row_click_takes_rather_than_continues() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -1172,7 +1172,7 @@ fn a_row_click_takes_rather_than_continues() {
 /// `LootFrame_Update` indexes `ITEM_QUALITY_COLORS[quality]` unguarded (LootFrame.lua:82-85).
 #[test]
 fn loot_row_awaiting_its_template_opens_clean() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
@@ -1271,7 +1271,7 @@ fn loot_row_awaiting_its_template_opens_clean() {
 /// `0x7788c0`), so it wears `ItemButtonTemplate`'s state textures and lights under the cursor.
 #[test]
 fn stock_loot_rows_wear_the_item_button_art_and_light_under_the_cursor() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {

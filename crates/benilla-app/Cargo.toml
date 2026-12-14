@@ -14,7 +14,7 @@ default = ["dev"]
 # The asset, format and world crates default `dev` on, so they come in without it, forwarded here.
 dev = [
     "benilla-assets/dev",
-    "benilla-formats/dev",
+    "formats/dev",
     "benilla-world/dev",
     "benilla-water/dev",
     "dep:bevy_egui",
@@ -27,7 +27,7 @@ trace_chrome = ["bevy/trace_chrome"]
 anyhow.workspace = true
 # The EditBox clipboard, on the main thread as NSPasteboard requires; bevy_egui's 3.x.
 arboard = "3"
-benilla-render = { workspace = true }
+render-records = { workspace = true }
 benilla-ui = { workspace = true }
 # The chunk cache's key: a load hashes 70 MiB of addon Lua, so the hash has to be the cheap part.
 ahash = "0.8.12"
@@ -53,7 +53,7 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # Thread-to-ECS channels: crossbeam's `Receiver` is `Sync`, so it is a resource without a mutex.
 crossbeam-channel = "0.5"
 benilla-assets = { workspace = true }
-benilla-formats = { workspace = true }
+formats = { workspace = true }
 benilla-protocol = { workspace = true }
 benilla-world = { workspace = true }
 benilla-water = { workspace = true }
@@ -132,5 +132,5 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 
 # The login cycle's fake realmd runs the server half of SRP6 (`net::io::cycle_tests`).
 [dev-dependencies]
-benilla-srp = { workspace = true }
+srp = { workspace = true }
 num-bigint = "0.4.6"

@@ -14,8 +14,8 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::GameObjectSounds;
 use benilla_protocol::EntityKind;
+use formats::GameObjectSounds;
 
 use crate::go_anim::GoStateDispatch;
 use crate::net::NetEntity;
@@ -34,7 +34,7 @@ fn load_go_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_gameobject_sounds(&mut chain)
+        formats::load_gameobject_sounds(&mut chain)
     };
     match loaded {
         Ok(s) => {

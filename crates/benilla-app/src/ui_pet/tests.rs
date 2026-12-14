@@ -24,15 +24,15 @@ fn packed(action: u32, kind: u8) -> PetActionEntry {
 fn view(
     entry: PetActionEntry,
     bar: &PetSpells,
-    spell: Option<&benilla_formats::SpellDisplay>,
+    spell: Option<&formats::SpellDisplay>,
     cooldown: Option<(i64, u32, bool)>,
     pet_attacking: bool,
 ) -> PetActionView {
     slot_view(entry, bar, spell, cooldown, pet_attacking, false)
 }
 
-fn spell(name: &str, rank: Option<&str>) -> benilla_formats::SpellDisplay {
-    benilla_formats::SpellDisplay {
+fn spell(name: &str, rank: Option<&str>) -> formats::SpellDisplay {
+    formats::SpellDisplay {
         name: name.to_string(),
         rank: rank.map(str::to_string),
         icon: Some("Interface\\Icons\\Ability_Druid_Rake".into()),
@@ -649,8 +649,8 @@ fn pet_running(spell_id: u32, nibble: u32) -> ObjectStore {
 }
 
 /// A spell with an active icon, which the predicate requires.
-fn toggle_spell() -> benilla_formats::SpellDisplay {
-    benilla_formats::SpellDisplay {
+fn toggle_spell() -> formats::SpellDisplay {
+    formats::SpellDisplay {
         active_icon_id: 122,
         active_icon: Some("Interface\\Icons\\Ability_Druid_Cower".into()),
         ..spell("Cower", Some("Rank 1"))
@@ -712,7 +712,7 @@ fn an_active_pet_spell_draws_its_active_icon() {
 fn an_unresolvable_active_icon_hides_rather_than_falling_back() {
     let slot = packed(2645, benilla_protocol::messages::PET_TYPE_SPELL_FIRST);
     let bar = state(PET_COMMAND_FOLLOW, PET_REACT_DEFENSIVE);
-    let d = benilla_formats::SpellDisplay {
+    let d = formats::SpellDisplay {
         active_icon_id: 9999,
         active_icon: None,
         ..spell("Cower", None)
@@ -767,7 +767,7 @@ fn a_cooldown_alone_fires_the_cooldown_event_and_not_the_bar_update() {
     use bevy::prelude::*;
     use std::collections::HashMap;
     const CLAW: u32 = 3010;
-    let claw = || benilla_formats::SpellDisplay {
+    let claw = || formats::SpellDisplay {
         recovery_ms: 8_000,
         ..spell("Claw", None)
     };
@@ -780,7 +780,7 @@ fn a_cooldown_alone_fires_the_cooldown_event_and_not_the_bar_update() {
     app.init_resource::<crate::ui_script::UiClock>()
         .init_resource::<crate::net::GuidIndex>()
         .insert_resource(crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([(CLAW, claw())])),
+            catalog: formats::SpellCatalog::from_displays(HashMap::from([(CLAW, claw())])),
             ..crate::ui_action::Spells::empty_for_tests()
         })
         .insert_resource(bar)

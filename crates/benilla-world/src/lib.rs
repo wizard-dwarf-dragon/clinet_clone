@@ -1,8 +1,8 @@
 //! benilla-world: the world renderer, with no game attached. It puts things into a world and
 //! answers questions about it, and knows nothing of a session, the wire, an avatar or a UI. The
 //! dependency edge holds that line: this crate does not depend on `benilla-app`, and
-//! `benilla-worldview` links only this crate. Above it are `benilla-app` and the two binaries;
-//! below it, `benilla-assets` and `benilla-formats`.
+//! `world-viewer` links only this crate. Above it are `benilla-app` and the two binaries;
+//! below it, `benilla-assets` and `formats`.
 
 /// Re-exported so a shim binary needs no `bevy` dependency of its own.
 pub use bevy::app::AppExit;
@@ -10,7 +10,7 @@ pub use bevy::app::AppExit;
 /// Test fixtures shared with dependent crates: ordinary public code, since `#[cfg(test)]` code is
 /// not compiled for a downstream crate.
 pub mod testing {
-    use benilla_formats::{
+    use formats::{
         CellRamp, EmitParams, EmitTiming, OverLife, ParamsNow, ParticleBlend, ParticleEmitterDef,
         ParticleShape,
     };

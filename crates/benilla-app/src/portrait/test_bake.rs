@@ -75,7 +75,7 @@ fn bake_test(
     booth_light: &BoothLight,
     test_handle: &mut Option<Handle<M2Model>>,
     cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
-    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    catalog: Option<&formats::AnimDataCatalog>,
 ) -> bool {
     let handle = test_handle
         .get_or_insert_with(|| asset_server.load(m2_url(path)))

@@ -5,12 +5,12 @@
 use std::collections::HashMap;
 
 use benilla_assets::{M2Model, WmoModel};
-use benilla_formats::{
+use benilla_protocol::EntityKind;
+use bevy::prelude::*;
+use formats::{
     load_creature_catalog, load_gameobject_catalog, load_item_display_catalog, CharCreateCatalog,
     CharSections, CharacterGeosets, CreatureCatalog, GameObjectCatalog,
 };
-use benilla_protocol::EntityKind;
-use bevy::prelude::*;
 
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -247,7 +247,7 @@ pub(crate) struct Creatures {
 
 impl Creatures {
     /// Every drawable display id with its model path, for the UI's own panes
-    /// ([`benilla_formats::CreatureCatalog::display_model_paths`]).
+    /// ([`formats::CreatureCatalog::display_model_paths`]).
     pub(crate) fn display_model_paths(&self) -> HashMap<u32, (String, [Option<String>; 3])> {
         self.catalog.display_model_paths()
     }
@@ -263,7 +263,7 @@ impl Creatures {
     }
 
     /// A display's footprint-decal parameters (yards, pre-scale); `None` leaves no prints.
-    pub(crate) fn footprint(&self, display_id: u32) -> Option<benilla_formats::FootprintParams> {
+    pub(crate) fn footprint(&self, display_id: u32) -> Option<formats::FootprintParams> {
         self.catalog.footprint(display_id)
     }
 
@@ -299,7 +299,7 @@ impl Creatures {
     }
 
     /// `CreatureDisplayInfo.BloodLevel` and `CreatureModelData.BloodID`, the reference's blood
-    /// tiers 1 and 2; [`benilla_formats::BloodCatalog::level_key`] adds tier 3.
+    /// tiers 1 and 2; [`formats::BloodCatalog::level_key`] adds tier 3.
     pub(crate) fn blood_candidates(&self, display_id: u32) -> Option<(i32, i32)> {
         self.catalog
             .model(display_id)
@@ -417,7 +417,7 @@ pub(super) struct SkinKey {
     pub(super) hair_color: u8,
     pub(super) equip: [u32; 8],
     /// The guild emblem: two guilds' members wear one tabard display but must not share an atlas.
-    pub(super) emblem: Option<benilla_formats::GuildEmblem>,
+    pub(super) emblem: Option<formats::GuildEmblem>,
     /// The tabard designer's preview: the emblem paints over an empty tabard slot.
     pub(super) tabard_preview: bool,
 }
@@ -824,7 +824,7 @@ fn setup_entities(
         }
         Err(e) => warn!("gameobject catalog unavailable, GameObjects stay cubes: {e:#}"),
     }
-    match benilla_formats::load_lock_catalog(&mut chain) {
+    match formats::load_lock_catalog(&mut chain) {
         Ok(catalog) => {
             info!("lock catalog: {} locks", catalog.len());
             commands.insert_resource(crate::go_templates::Locks(catalog));
@@ -832,7 +832,7 @@ fn setup_entities(
         // Without lock data every GameObject reads as lockless: a right-click sends USE.
         Err(e) => warn!("lock catalog unavailable, GameObjects treated as lockless: {e:#}"),
     }
-    match benilla_formats::load_lock_type_catalog(&mut chain) {
+    match formats::load_lock_type_catalog(&mut chain) {
         Ok(catalog) => {
             info!(
                 "lock-type catalog: {} cursor-bearing lock kinds",
@@ -844,8 +844,8 @@ fn setup_entities(
         Err(e) => warn!("lock-type catalog unavailable, GO cursors fall back to Interact: {e:#}"),
     }
     match (
-        benilla_formats::load_pet_personalities(&mut chain),
-        benilla_formats::load_pet_loyalty_names(&mut chain),
+        formats::load_pet_personalities(&mut chain),
+        formats::load_pet_loyalty_names(&mut chain),
     ) {
         (Ok(personalities), Ok(loyalty)) => {
             info!(
@@ -866,8 +866,8 @@ fn setup_entities(
         ),
     }
     match (
-        benilla_formats::load_creature_families(&mut chain),
-        benilla_formats::load_pet_food_names(&mut chain),
+        formats::load_creature_families(&mut chain),
+        formats::load_pet_food_names(&mut chain),
     ) {
         (Ok(families), Ok(foods)) => {
             info!(
@@ -906,7 +906,7 @@ fn setup_entities(
         }
         Err(e) => warn!("item displays unavailable, units hold nothing: {e:#}"),
     }
-    match benilla_formats::load_item_visual_catalog(&mut chain) {
+    match formats::load_item_visual_catalog(&mut chain) {
         Ok(visuals) => {
             info!("item visual catalog: {} glow rows", visuals.len());
             commands.insert_resource(ItemGlows::new(visuals));
@@ -914,7 +914,7 @@ fn setup_entities(
         Err(e) => warn!("item visuals unavailable, weapons never glow: {e:#}"),
     }
     // `SpellItemEnchantment`: the enchant glow and the tooltip's enchant line.
-    match benilla_formats::load_enchant_catalog(&mut chain) {
+    match formats::load_enchant_catalog(&mut chain) {
         Ok(enchants) => {
             info!(
                 "enchant catalog: {} named, {} carrying a glow",
@@ -926,7 +926,7 @@ fn setup_entities(
         Err(e) => warn!("enchants unavailable: no enchant glow, no enchant line: {e:#}"),
     }
     // `ItemRandomProperties`: a random suffix's name and its enchant slots 2..6.
-    match benilla_formats::load_random_property_catalog(&mut chain) {
+    match formats::load_random_property_catalog(&mut chain) {
         Ok(props) => {
             info!("random-property catalog: {} suffix rows", props.len());
             commands.insert_resource(crate::items::RandomProperties(props));
@@ -935,23 +935,23 @@ fn setup_entities(
             warn!("random properties unavailable: no item name suffix, no suffix line: {e:#}")
         }
     }
-    match benilla_formats::load_durability_tables(&mut chain) {
+    match formats::load_durability_tables(&mut chain) {
         Ok(tables) => commands.insert_resource(crate::ui_merchant::RepairTables(tables)),
         Err(e) => warn!("durability tables unavailable, repair costs show 0: {e:#}"),
     }
-    match benilla_formats::load_bank_bag_slot_prices(&mut chain) {
+    match formats::load_bank_bag_slot_prices(&mut chain) {
         Ok(prices) => commands.insert_resource(crate::ui_bank::BankPrices(prices)),
         Err(e) => warn!("bank bag slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
-    match benilla_formats::load_stable_slot_prices(&mut chain) {
+    match formats::load_stable_slot_prices(&mut chain) {
         Ok(prices) => commands.insert_resource(crate::ui_stable::StableSlotPrices(prices)),
         Err(e) => warn!("stable slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
-    match benilla_formats::load_stationery_catalog(&mut chain) {
+    match formats::load_stationery_catalog(&mut chain) {
         Ok(catalog) => commands.insert_resource(crate::ui_mail::Stationery(catalog)),
         Err(e) => warn!("stationery catalog unavailable, mail uses the default backdrop: {e:#}"),
     }
-    match benilla_formats::load_page_text_material_catalog(&mut chain) {
+    match formats::load_page_text_material_catalog(&mut chain) {
         Ok(catalog) => commands.insert_resource(crate::ui_item_text::PageMaterials(catalog)),
         Err(e) => warn!("page text materials unavailable, books read on parchment: {e:#}"),
     }
@@ -1336,7 +1336,7 @@ mod display_mirror_tests {
     fn part(billboard: Option<u16>) -> crate::entities::display::EntityPart {
         crate::entities::display::EntityPart {
             mesh: Handle::default(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
+            geometry: std::sync::Arc::new(formats::RenderSubmesh::default()),
             aabb: None,
             skinned_mesh: Some(Handle::default()),
             welded_billboard: false,
@@ -1344,7 +1344,7 @@ mod display_mirror_tests {
             classified: true,
             fade_blend: None,
             zfill: None,
-            blend: benilla_formats::ModelBlend::Opaque,
+            blend: formats::ModelBlend::Opaque,
             additive: false,
             two_sided: false,
             geoset_id: 0,
@@ -1352,7 +1352,7 @@ mod display_mirror_tests {
             billboard: billboard.map(|bone| benilla_assets::BillboardInfo {
                 pivot: Vec3::ZERO,
                 bone,
-                kind: benilla_formats::BillboardKind::Spherical,
+                kind: formats::BillboardKind::Spherical,
                 scale_anim: None,
                 seq_translations: Vec::new(),
             }),

@@ -11,11 +11,11 @@ workspace = true
 [features]
 # The dev/player seam, forwarded as the engine crates do.
 default = ["dev"]
-dev = ["benilla-formats/dev", "benilla-assets/dev", "benilla-world/dev"]
+dev = ["formats/dev", "benilla-assets/dev", "benilla-world/dev"]
 
 [dependencies]
 benilla-assets = { workspace = true }
-benilla-formats = { workspace = true }
+formats = { workspace = true }
 benilla-world = { workspace = true }
 bevy.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
@@ -24,7 +24,7 @@ rustfft = "6"
 [dev-dependencies]
 # The whole-map dump example: zones and terrain heights beside the classification.
 anyhow.workspace = true
-benilla-adt = { workspace = true }
+adt = { workspace = true }
 # The WGSL tripwire (`tests/water_wgsl_compiles.rs`) composes and validates this crate's shaders
 # as Bevy does, with `benilla-assets`' versions and features of both.
 naga = { version = "27", features = ["wgsl-in"] }

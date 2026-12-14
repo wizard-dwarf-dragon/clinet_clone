@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use super::buffer::EffectVertex;
 use super::quads::{draw_gated, particle_center, particle_half, CamBasis, DrawFrame};
 use super::Particle;
-use benilla_formats::ParticleEmitterDef;
+use formats::ParticleEmitterDef;
 
 /// Parsed `$WOW_PARTICLE_DEPTHDUMP`: (start seconds, frame count).
 static WINDOW: std::sync::LazyLock<Option<(f32, u32)>> = std::sync::LazyLock::new(|| {

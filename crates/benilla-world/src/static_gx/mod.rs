@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
 use std::sync::Arc;
 
-use benilla_formats::{ModelBlend, RenderSubmesh};
+use formats::{ModelBlend, RenderSubmesh};
 
 mod bake;
 mod cull;
@@ -146,7 +146,7 @@ struct GxItem {
     normal_handle: Option<Handle<bevy::image::Image>>,
     cutout: bool,
     /// The batch's material in general terms (M3): the word's shared bits, the glow, the layer.
-    material: benilla_render::MaterialData,
+    material: render_records::MaterialData,
     wrap_x: bool,
     wrap_y: bool,
     wmo: Option<GxItemWmo>,
@@ -275,7 +275,7 @@ pub struct GxBatch<'a> {
     pub owner: (i32, i32),
     pub texture: Option<Handle<bevy::image::Image>>,
     /// The batch's material in general terms ([`crate::wow_material::describe`]).
-    pub material: benilla_render::MaterialData,
+    pub material: render_records::MaterialData,
     /// The WoW blend, only for the [`crate::model_render::ModelPart`] a fader exile spawns
     /// (entity-path code the Appearance step moves).
     pub blend: ModelBlend,
@@ -387,7 +387,7 @@ impl StaticGx {
 
     /// Take one batch instead of spawning or merging it; `false` sends it down the ordinary path.
     pub fn divert(&mut self, b: GxBatch<'_>) -> bool {
-        if b.material.uv_source != benilla_render::UvSource::Mesh {
+        if b.material.uv_source != render_records::UvSource::Mesh {
             self.declined[0] += 1;
             return false;
         }
@@ -404,7 +404,7 @@ impl StaticGx {
         let mut material = b.material;
         if foliage_wind_batch(&b.object.label, b.blend, b.wmo.is_some()) {
             log_foliage_classification(&b.object.label);
-            material.wind = benilla_render::Wind::Tree;
+            material.wind = render_records::Wind::Tree;
         }
         let wmo_key = b.wmo.as_ref().map(|w| w.instance);
         let wmo = b.wmo.map(|w| GxItemWmo { group: w.group });
@@ -500,7 +500,7 @@ impl StaticGx {
             texture_handle: b.texture,
             normal,
             normal_handle,
-            cutout: material.blend == benilla_render::Blend::Cutout
+            cutout: material.blend == render_records::Blend::Cutout
                 && !crate::model_render::alphatest_disabled(),
             material,
             wrap_x: b.geometry.wrap_x,
@@ -772,7 +772,7 @@ mod tests {
         let mut gx = StaticGx::default();
         let g = tri([0.0; 3]);
         let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        b.material.uv_source = benilla_render::UvSource::SphereReflection;
+        b.material.uv_source = render_records::UvSource::SphereReflection;
         assert!(!gx.divert(b));
         let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
         b.material.depth_write = false;

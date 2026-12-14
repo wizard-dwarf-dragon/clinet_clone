@@ -12,7 +12,7 @@ use super::event::{ChatEvent, ChatEventKind as K};
 use super::frames::{route, ChatWindows};
 
 /// The addon corpus, or a skip where it is absent.
-use benilla_formats::addon_corpus_or_skip as corpus_or_skip;
+use formats::addon_corpus_or_skip as corpus_or_skip;
 
 /// FuBar's `.toc` load order for the gate's four files (`FuBar/FuBar.toc:16-19`).
 const ACE_CHAIN: &[&str] = &[
@@ -54,7 +54,7 @@ fn gate_open(s: &UiScript) -> bool {
 /// A zone-channel join's `YOU_JOINED` notice, sent through the real router, opens Ace2's gate.
 #[test]
 fn a_you_joined_notice_opens_ace2s_initialisation_gate() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = ace_vm(&root);
     let mut windows = ChatWindows::default();
@@ -105,7 +105,7 @@ fn a_you_joined_notice_opens_ace2s_initialisation_gate() {
 /// The control for the test above: with no notice, nothing else arms the gate.
 #[test]
 fn without_the_notice_the_gate_stays_shut() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = ace_vm(&root);
     for _ in 0..40 {
@@ -120,12 +120,12 @@ fn without_the_notice_the_gate_stays_shut() {
 /// The auto-join's names for a zone and a capital, which the server matches to its channel rows.
 #[test]
 fn the_auto_join_walk_names_the_channels_the_server_resolves() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let cat = benilla_formats::load_chat_channels_catalog(&mut chain).expect("ChatChannels.dbc");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("open chain");
+    let cat = formats::load_chat_channels_catalog(&mut chain).expect("ChatChannels.dbc");
 
     // The city word: `AreaTable.dbc` row 3459, `Flags & 0x200`, cached at `0xb4e4f0`.
-    let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
+    let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
     let city = super::channels::city_word(&areas);
     assert_eq!(
         city,

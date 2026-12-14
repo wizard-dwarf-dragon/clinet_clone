@@ -6,7 +6,6 @@ use crate::{
     shadow_core::{ShadowSet, ShadowSun},
     video::VideoConfig,
 };
-use benilla_render::PointLight;
 use benilla_world::{
     lighting::{SceneLight, WorldTime, WowLighting},
     view::WorldCamera,
@@ -39,6 +38,7 @@ use bevy::{
     },
     shader::ShaderDefVal,
 };
+use render_records::PointLight;
 
 pub(crate) struct VolumetricFogPlugin;
 #[derive(Resource)]
@@ -920,7 +920,7 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_render::NO_SHADOW;
+    use render_records::NO_SHADOW;
     #[test]
     fn dawn_weather_and_rooms_control_density() {
         let noon = density(720.0, 0.0, false);

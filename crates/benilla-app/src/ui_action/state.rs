@@ -219,7 +219,7 @@ pub(super) fn feed_action_state(
                 }
                 // The range verdict against the target (`0x4e56f0`); nil without one.
                 let row = spells.as_ref().and_then(|s| s.ranges.get(d.range_index));
-                let resolved = benilla_formats::min_max_range(d, row, self_reach, target_reach);
+                let resolved = formats::min_max_range(d, row, self_reach, target_reach);
                 st.has_range = resolved
                     .is_some_and(|(min, max)| min.abs() > f32::EPSILON || max.abs() > f32::EPSILON);
                 st.in_range = match (resolved, dist_sq) {
@@ -368,7 +368,7 @@ pub(super) fn feed_action_state(
                     usable::spell_usable(spell_id, d, sp, &ctx, &objects, &items, &commands);
                 // The same range verdict the bar's own light uses, against the current target.
                 let row = sp.ranges.get(d.range_index);
-                let resolved = benilla_formats::min_max_range(d, row, self_reach, target_reach);
+                let resolved = formats::min_max_range(d, row, self_reach, target_reach);
                 let in_range = match (resolved, dist_sq) {
                     (Some((min, max)), Some(dsq))
                         if min.abs() > f32::EPSILON || max.abs() > f32::EPSILON =>
@@ -435,7 +435,7 @@ pub(super) fn feed_action_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
+    use formats::SpellDisplay;
 
     /// `[rec+0x564]`'s three values (`0x4e5a50`): a live spell, a bare macro, and grey.
     #[test]
@@ -587,7 +587,7 @@ mod tests {
             app.insert_resource(actions)
                 .insert_resource(crate::ui_macro::MacroBoundSpells::default())
                 .insert_resource(Spells {
-                    catalog: benilla_formats::SpellCatalog::from_displays(
+                    catalog: formats::SpellCatalog::from_displays(
                         [(FOOD_SPELL, food)].into_iter().collect(),
                     ),
                     forms: Default::default(),

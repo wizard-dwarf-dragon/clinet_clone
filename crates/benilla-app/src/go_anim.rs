@@ -797,7 +797,7 @@ mod tests {
         app.update();
     }
 
-    /// `G_Crate01`'s door family as the asset has it (`benilla-formats/tests/m2_go_crate_lid.rs`):
+    /// `G_Crate01`'s door family as the asset has it (`formats/tests/m2_go_crate_lid.rs`):
     /// all four `flags` bit 0 clear, empty replay range; blend zeroed so an arm is a cut.
     const CRATE_FAMILY: [(u16, f32, u16); 4] = [
         (0x94, 0.666, 0),     // 148 Open: the lid sweeps 0° → 75°

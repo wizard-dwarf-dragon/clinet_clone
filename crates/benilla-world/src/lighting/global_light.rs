@@ -4,13 +4,13 @@
 //! packs the resolved light each frame and [`upload_light`] writes it in place. Material assets
 //! are never mutated after creation, since Bevy rebuilds the bind group of a mutated material.
 
-use benilla_formats::LiquidKind;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Render, RenderApp, RenderSystems};
+use formats::LiquidKind;
 
 // MONKEY (flame flicker): the wobble's component + evaluator, folded into the packed colour below.
 use super::flicker::{FlameFlicker, FlickerMod};
@@ -18,7 +18,7 @@ use super::WowLighting;
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
-use benilla_render::{Fog, FrameLight, LightTable, PointLight, NO_SHADOW};
+use render_records::{Fog, FrameLight, LightTable, PointLight, NO_SHADOW};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
@@ -217,7 +217,7 @@ const POINT_PACK_RADIUS: f32 = 300.0;
 /// light, whose authored attenuation pair is demonstrably NOT a reach in this corpus — a Karazhan
 /// BONFIRE authors `end = 0.97` yd and the whole orc brazier/firepit family `0.33/0.97`, while
 /// `2.22/5.56` is a template default stamped on half the weapons and glue models.
-/// `benilla_formats::M2Light`'s own doc says it: "the GL curve is fixed and ignores these" — the
+/// `formats::M2Light`'s own doc says it: "the GL curve is fixed and ignores these" — the
 /// fields are parsed as a cull hint no consumer reads. So M2 sources get the bucketed
 /// [`m2_light_reach`] instead, derived in the packer from the intensity they already carry — which
 /// also means the app-side spawners (carried torches, transport props) need no change at all.
@@ -230,7 +230,7 @@ const POINT_PACK_RADIUS: f32 = 300.0;
 pub struct LightReach(pub f32);
 
 /// MONKEY (interior attenuation): the interior reach (yd) of an **M2** point light of committed
-/// intensity `i`, bucketed on the same ladder [`benilla_formats::fire_intensity`] buckets a
+/// intensity `i`, bucketed on the same ladder [`formats::fire_intensity`] buckets a
 /// synthesised flame onto (candle 0.6 · torch 1.5 · brazier 2.0 · bonfire 3.0), so a synthesised
 /// source lands on its own bucket exactly and an authored one is filed by how bright it is.
 ///
@@ -239,10 +239,10 @@ pub struct LightReach(pub f32);
 /// sized so the pool matches the flame you can see: a table candle lights its table, a wall torch
 /// its corner, a brazier the end of a hall, a bonfire the clearing around it.
 pub fn m2_light_reach(intensity: f32) -> f32 {
-    // MONKEY (portal claims): the ladder itself lives in `benilla_formats::room_claim` — the spawner
+    // MONKEY (portal claims): the ladder itself lives in `formats::room_claim` — the spawner
     // needs it to size a synthesised prop light's PORTAL HOP, and the offline `wmolamps` audit needs
     // the identical rungs to predict what the runtime will claim. One ladder, both readers.
-    benilla_formats::room_claim::m2_light_reach(intensity)
+    formats::room_claim::m2_light_reach(intensity)
 }
 
 /// MONKEY (soft falloff): the **effective radius** packed into an interior entry's lane — the
@@ -419,10 +419,10 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
-/// The frame's light as the renderer interface's records ([`benilla_render`]), described by
+/// The frame's light as the renderer interface's records ([`render_records`]), described by
 /// [`build_light_data`] and packed from these same values into the GPU rows, so every reader
 /// (the shaders through the rows, the fog lamps and the froxel volume through this resource)
-/// sees exactly the same lights. Design: `crates/view/visual/benilla-render/DESIGN.md`.
+/// sees exactly the same lights. Design: `crates/view/visual/render-records/DESIGN.md`.
 #[derive(Resource, Default)]
 pub struct SceneLight {
     /// Sun, sky, fog and the directional shadow's weight.

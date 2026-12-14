@@ -1,5 +1,5 @@
 //! The Bevy adapter's surface bits: how it marks a surface's facts for its GPU (step M3,
-//! `crates/view/visual/benilla-render/DESIGN.md`).
+//! `crates/view/visual/render-records/DESIGN.md`).
 //!
 //! The records describe a surface in general terms ([`MaterialData`]); this table is the
 //! adapter's own translation of those terms into bits, defined ONCE. The shader side is generated
@@ -12,10 +12,10 @@
 //! own, including its private engine tricks (the fade and depth-prime twins, the far-side copy,
 //! the opaque guard), which never appear in the records.
 
-use benilla_render::{
+use bevy::prelude::*;
+use render_records::{
     Blend, EmissionBloom, EmissionMask, FogColor, MaterialData, UvSource, VertexColors, Wind,
 };
-use bevy::prelude::*;
 
 // --- Model path only (bits 0..=15) -------------------------------------------------------------
 

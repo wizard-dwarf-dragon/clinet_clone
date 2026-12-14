@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::BloodCatalog;
+use formats::BloodCatalog;
 
 use crate::net::NetEntity;
 use benilla_assets::{LockRecover, WorldAssets};
@@ -33,7 +33,7 @@ pub(super) fn load_blood_tables(mut commands: Commands, assets: Option<Res<World
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_blood_catalog(&mut chain)
+        formats::load_blood_catalog(&mut chain)
     };
     match loaded {
         Ok(cat) => {

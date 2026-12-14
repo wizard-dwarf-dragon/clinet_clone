@@ -24,7 +24,7 @@ fn setup() -> UiScript {
 /// Expiry runs OnCancel with "timeout", then hides the dialog (`StaticPopup.lua:1716`).
 #[test]
 fn timeout_expires_into_a_timeout_cancel() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.run(
         r#"reason = "unset"
@@ -58,7 +58,7 @@ fn timeout_expires_into_a_timeout_cancel() {
 /// the kinds named at `StaticPopup.lua:1778`, RECOVER_CORPSE among them, render its countdown.
 #[test]
 fn start_delay_gates_button1_then_swaps_the_text_in() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.run(
         r#"StaticPopupDialogs["RECOVER_CORPSE"] = {
@@ -101,7 +101,7 @@ fn start_delay_gates_button1_then_swaps_the_text_in() {
 /// Showing a dialog cancels a visible `cancels` kind with "override" (`StaticPopup.lua:1475`).
 #[test]
 fn showing_a_dialog_cancels_its_named_victim_with_override() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = setup();
     s.run(
         r#"victim_reason = "unset"
@@ -133,7 +133,7 @@ fn showing_a_dialog_cancels_its_named_victim_with_override() {
 /// Escape closes only `hideOnEscape` dialogs (`StaticPopup.lua:1879`).
 #[test]
 fn escape_skips_dialogs_without_hide_on_escape() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = setup();
     s.run(
         r#"StaticPopupDialogs["TEST_STICKY"] = {
@@ -164,7 +164,7 @@ fn escape_skips_dialogs_without_hide_on_escape() {
 /// DEATH's text re-renders every tick, in minutes from 60 s up (`StaticPopup.lua:1727`).
 #[test]
 fn the_death_countdown_text_rerenders_each_tick() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = setup();
     s.run(
         r#"StaticPopupDialogs["DEATH"] = {
@@ -199,7 +199,7 @@ fn the_death_countdown_text_rerenders_each_tick() {
 /// `StaticPopup_Hide` given data hides only the instance carrying it (`StaticPopup.lua:1706`).
 #[test]
 fn hide_and_find_address_one_instance_by_data_only_for_a_multiple_dialog() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = setup();
     s.run(
         r#"
@@ -250,7 +250,7 @@ fn hide_and_find_address_one_instance_by_data_only_for_a_multiple_dialog() {
 /// Five stock `UIParent.lua` event arms raise their dialogs, which call engine verbs.
 #[test]
 fn the_verb_dialogs_open_from_their_events_and_call_their_verbs() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     use benilla_ui::script::ScriptValue;
     let mut s = setup();
     load_xml(&s, r"Interface\FrameXML\UIParent.xml"); // the arms

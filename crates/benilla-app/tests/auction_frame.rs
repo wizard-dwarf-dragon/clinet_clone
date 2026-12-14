@@ -123,7 +123,7 @@ fn seat_player(s: &mut UiScript, money: u64) {
 
 #[test]
 fn auction_frame_loads_and_key_regions_exist() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     for name in [
@@ -169,7 +169,7 @@ fn auction_frame_loads_and_key_regions_exist() {
 /// `doublewide` is the only such `UIPanelWindows` row in 1.12 (`Blizzard_AuctionUI.lua:14`).
 #[test]
 fn the_window_is_registered_doublewide() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     assert_eq!(
@@ -181,7 +181,7 @@ fn the_window_is_registered_doublewide() {
 
 #[test]
 fn auction_house_show_opens_the_window_on_the_browse_tab() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 500_000);
@@ -241,7 +241,7 @@ fn auction_house_show_opens_the_window_on_the_browse_tab() {
 /// The reference never sends it earlier: every `GetOwnerAuctionItems` caller lives in that pane.
 #[test]
 fn the_auctions_tab_cannot_repaint_before_it_has_been_shown() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 500_000);
@@ -284,7 +284,7 @@ fn the_auctions_tab_cannot_repaint_before_it_has_been_shown() {
 /// `AUCTION_HOUSE_SHOW` before tab 1 hides it; the Auctions pane has no `page` until tab 3.
 #[test]
 fn only_the_bids_pane_gets_its_page_without_being_opened() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
 
@@ -337,7 +337,7 @@ fn only_the_bids_pane_gets_its_page_without_being_opened() {
 /// same state.
 #[test]
 fn the_show_cascade_notifies_the_bids_pane_once_and_keeps_its_page() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 500_000);
@@ -403,7 +403,7 @@ fn the_show_cascade_notifies_the_bids_pane_once_and_keeps_its_page() {
 /// A fed snapshot paints the Browse rows.
 #[test]
 fn the_browse_list_populates_from_the_fed_snapshot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 500_000);
@@ -497,7 +497,7 @@ fn the_browse_list_populates_from_the_fed_snapshot() {
 /// The bid and buyout gates open only for the selected row, and only when the purse covers it.
 #[test]
 fn the_bid_and_buyout_gates_read_the_purse() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     // 2 gold. Row 1 costs 10s to bid and 50s to buy out; row 2 wants 5 gold.
@@ -580,7 +580,7 @@ fn the_bid_and_buyout_gates_read_the_purse() {
 /// The one leg of the Browse bid gate that is not about money.
 #[test]
 fn you_cannot_bid_on_your_own_auction() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 10_000_000);
@@ -610,7 +610,7 @@ fn you_cannot_bid_on_your_own_auction() {
 /// A search reads every filter at once; nothing before Search queues a query.
 #[test]
 fn search_reads_the_filters_and_nothing_queries_before_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 0);
@@ -665,7 +665,7 @@ fn search_reads_the_filters_and_nothing_queries_before_it() {
 /// value and the run time, never the asking price.
 #[test]
 fn the_create_gate_and_the_deposit() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 100_000);
@@ -823,7 +823,7 @@ fn the_create_gate_and_the_deposit() {
 /// Closing the window ends the session client-side and takes both confirmations with it.
 #[test]
 fn hiding_the_window_closes_the_session() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 0);
@@ -851,7 +851,7 @@ fn hiding_the_window_closes_the_session() {
 /// bottom; the list is fed one extra row so the bar can get there.
 #[test]
 fn paging_shows_the_turners_only_at_the_end_of_the_list() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     seat_player(&mut s, 0);
@@ -902,7 +902,7 @@ fn paging_shows_the_turners_only_at_the_end_of_the_list() {
 /// addon hooking either sees the call.
 #[test]
 fn a_row_hover_goes_through_the_reference_tooltip_verb() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui_with_classes(&mut s);
     s.set_auction(Some(state(vec![row("Copper Bar", 100, 500, 0, "Someone")])));

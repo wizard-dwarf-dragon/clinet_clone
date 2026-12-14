@@ -9,7 +9,7 @@
 //! - Case is the output switch: `$r` is `$R` through `_strlwr`, and likewise `$c` and `$t`.
 //!
 //! Spell descriptions use a separate expander in the reference, as here
-//! ([`benilla_formats::substitute`]).
+//! ([`formats::substitute`]).
 
 use bevy::prelude::*;
 

@@ -165,7 +165,7 @@ pub(crate) struct CreateScene {
     spawned: bool,
     /// The authored camera 0, captured at spawn.
     cam: Option<benilla_assets::PortraitCamera>,
-    /// The shipped scene's art extent ([`benilla_formats::shipped_glue_art_extent`]): caps how far
+    /// The shipped scene's art extent ([`formats::shipped_glue_art_extent`]): caps how far
     /// [`glue_scene_framing`] opens upward on a narrow window. `None` with no scene.
     art: Option<ArtExtent>,
     /// `Some(aspect)` while the window is wider than [`super::framing::GLUE_BOX_ASPECT`]: the
@@ -361,7 +361,7 @@ pub(crate) struct PreviewPart {
     pub(crate) skinned_mesh: Option<Handle<Mesh>>,
     pub(crate) material: Handle<WowModelMaterial>,
     /// The batch's animated material alpha: `None` from the character assembly, set for a pet.
-    pub(crate) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    pub(crate) alpha_anim: Option<std::sync::Arc<formats::AlphaAnim>>,
     /// Translucency twins ([`BoothTwins`]), drawn when the bake's instance alpha is below 1.
     pub(crate) twins: BoothTwins,
 }
@@ -390,7 +390,7 @@ pub(crate) struct PreviewBillboard {
     pub(crate) bone: u16,
     /// The card's pivot in that bone's joint frame (Bevy axes).
     pub(crate) offset: Vec3,
-    pub(crate) kind: benilla_formats::BillboardKind,
+    pub(crate) kind: formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
 }
@@ -452,7 +452,7 @@ pub(crate) struct GluePetBake {
     /// The pet model's own emitters (the imp's flame jets), riding its own joints.
     pub(crate) emitters: Vec<benilla_assets::ModelEmitter>,
     /// The render scale, the `CreatureFamily` level ramp
-    /// ([`benilla_formats::CreatureFamily::scale_at`]): the reference overwrites the display's
+    /// ([`formats::CreatureFamily::scale_at`]): the reference overwrites the display's
     /// scale product with it (`0x472e87`). The glue pet has no wire object to carry a scale.
     pub(crate) scale: f32,
     pub(crate) revision: u64,
@@ -912,9 +912,9 @@ pub(super) fn sync_glue_scene(
         scene_rig.finish(&mut commands);
         scene.spawned = true;
         scene.cam = model.camera0;
-        scene.art = benilla_formats::shipped_glue_art_extent(token);
+        scene.art = formats::shipped_glue_art_extent(token);
         if let (Some(art), Some(cam)) = (scene.art, model.camera0.as_ref()) {
-            let t0 = benilla_formats::authored_half_height(cam.fov);
+            let t0 = formats::authored_half_height(cam.fov);
             // Where the frame's edge lands on this stage's art.
             let frame = super::framing::GLUE_BOX_ASPECT * super::framing::glue_zoom_floor(cam.fov);
             info!(
@@ -1543,7 +1543,7 @@ pub(super) fn drive_create_test(
 mod tests {
     use super::*;
     use benilla_assets::ModelLight;
-    use benilla_formats::M2Light;
+    use formats::M2Light;
 
     /// `petDisplayId == 0` is the client's whole gate: the server zeroes the triple for all but a
     /// living hunter or warlock (vmangos `Player::BuildEnumData`).

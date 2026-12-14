@@ -87,7 +87,7 @@ pub(crate) struct ChannelState {
     pub joined: Vec<Option<ChannelSlot>>,
     /// `ChatChannels.dbc`: it composes the auto-join names and resolves a chat event's arg7 from a
     /// name, as the server does. Empty without an install.
-    pub channels: benilla_formats::ChatChannelsCatalog,
+    pub channels: formats::ChatChannelsCatalog,
     /// The `ZONECHANNELS` mask, the reference's `ds:0xb6e5e0`, bit `1 << (ChannelID - 1)`: seeded
     /// from the chat cache (`0x498d83`) or the `INITIAL` rows (`0x4997fc`), set by a confirmed join
     /// (`0x49bbaf`) and cleared only by an explicit leave (`0x49f10a`), never the walk's LEAVE.

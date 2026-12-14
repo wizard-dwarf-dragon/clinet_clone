@@ -73,7 +73,7 @@ fn integrate_particle(p: &mut Particle, env: &StepEnv) -> bool {
 /// per-frame translation added to every live particle, keyed on `speed` = |Δ|/dt in yd/s; zero
 /// when unauthored or degenerate. The ride-vs-trail baseline is the storage space, not this term,
 /// which applies whatever `0x10` says (`0x7b5303` builds `rt+0x26c`, `0x7b2744` adds `rt+0x278`).
-fn follow_fraction(def: &benilla_formats::ParticleEmitterDef, speed: f32) -> f32 {
+fn follow_fraction(def: &formats::ParticleEmitterDef, speed: f32) -> f32 {
     if !def.follow_emitter() {
         return 0.0;
     }
@@ -103,7 +103,7 @@ fn inherit_trigger(accum: &mut f32, held: &mut Vec3, dt: f32, delta: Vec3, live:
 /// velocity (`0x7b5b5e`). A child never emits on its own.
 fn drive_child(
     child: &mut ChildEmitter,
-    now: &benilla_formats::ParamsNow,
+    now: &formats::ParamsNow,
     parent: &[Particle],
     rate: f32,
     emitting: bool,
@@ -1254,7 +1254,7 @@ mod tests {
             "no 0x4000: no per-frame term at any speed — ride-vs-trail is the storage space, not \
              a correction"
         );
-        let riding = benilla_formats::ParticleEmitterDef {
+        let riding = formats::ParticleEmitterDef {
             flags: 0x0011, // the carried torch, Club_1H_Torch_A_01.m2
             ..crate::particles::tests::plain_def()
         };
@@ -1265,7 +1265,7 @@ mod tests {
              matrix, which is the whole 100% ride"
         );
         // ArcaneShot's authored pair: 0.1 at 2.5 yd/s, 0.9 at 16.667.
-        let following = benilla_formats::ParticleEmitterDef {
+        let following = formats::ParticleEmitterDef {
             flags: 0x4000,
             follow_speed1: 2.5,
             follow_scale1: 0.1,
@@ -1280,7 +1280,7 @@ mod tests {
             "clamped: on a fast missile the head glow rides its emitter exactly"
         );
         // Equal authored speeds: the reference zeroes both, so nothing is added.
-        let degenerate = benilla_formats::ParticleEmitterDef {
+        let degenerate = formats::ParticleEmitterDef {
             flags: 0x4000,
             follow_speed1: 4.0,
             follow_speed2: 4.0,
@@ -1430,13 +1430,13 @@ mod tests {
     /// `0x7b5b9f`: one `rate·dt` per live parent particle, born at it with its velocity (0x40).
     #[test]
     fn child_drive_scales_with_the_parent_pool() {
-        let mut child = ChildEmitter::bare(benilla_formats::ParticleEmitterDef {
+        let mut child = ChildEmitter::bare(formats::ParticleEmitterDef {
             flags: 0x40, // inherit the parent particle's velocity
             ..crate::particles::tests::plain_def()
         });
-        child.def.timing = benilla_formats::EmitTiming::constant(100.0);
+        child.def.timing = formats::EmitTiming::constant(100.0);
         // Point emitter, zero speed: births land on the parent with only the inherited velocity.
-        let c_now = benilla_formats::ParamsNow {
+        let c_now = formats::ParamsNow {
             emission_speed: 0.0,
             area_length: 0.0,
             area_width: 0.0,

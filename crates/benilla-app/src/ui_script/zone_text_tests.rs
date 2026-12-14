@@ -49,7 +49,7 @@ fn harness() -> UiScript {
 
 #[test]
 fn new_area_splashes_zone_pvp_and_subzone_then_fades_out() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
 
     // OnLoad hides both fading frames.
@@ -76,7 +76,7 @@ fn new_area_splashes_zone_pvp_and_subzone_then_fades_out() {
 
 #[test]
 fn subzone_hop_shows_only_the_small_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(&s, "Elwynn Forest", "", "friendly", "Alliance");
     s.fire_event("ZONE_CHANGED_NEW_AREA", vec![]);
@@ -95,7 +95,7 @@ fn subzone_hop_shows_only_the_small_line() {
 
 #[test]
 fn plain_zone_changed_recaches_silently_so_new_area_wont_resplash() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(&s, "Elwynn Forest", "", "friendly", "Alliance");
     s.fire_event("ZONE_CHANGED_NEW_AREA", vec![]);
@@ -124,7 +124,7 @@ fn plain_zone_changed_recaches_silently_so_new_area_wont_resplash() {
 /// it is a plain `ZONE_CHANGED`; the territory line is `ZoneTextFrame`'s child, which stays hidden.
 #[test]
 fn abbey_grounds_subzone_hop_shows_no_territory_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(
         &s,
@@ -156,7 +156,7 @@ fn abbey_grounds_subzone_hop_shows_no_territory_line() {
 /// so the zone stays and the group's name becomes the subzone: no big splash, no territory line.
 #[test]
 fn abbey_interior_shows_the_room_in_the_small_line_alone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(
         &s,
@@ -185,7 +185,7 @@ fn abbey_interior_shows_the_room_in_the_small_line_alone() {
 /// registration order (`0x702140` appends), so `SubZoneTextFrame`'s `SetZoneText(1)` writes last.
 #[test]
 fn inn_entry_splashes_the_inn_name_with_territory_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(&s, "Elwynn Forest", "Goldshire", "friendly", "Alliance");
     s.fire_event("ZONE_CHANGED_NEW_AREA", vec![]);
@@ -204,7 +204,7 @@ fn inn_entry_splashes_the_inn_name_with_territory_line() {
 
 #[test]
 fn indoor_exit_returns_the_subzone_line_alone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(
         &s,
@@ -236,7 +236,7 @@ fn indoor_exit_returns_the_subzone_line_alone() {
 
 #[test]
 fn room_to_room_hop_splashes_the_room_name_alone() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(&s, "Elwynn Forest", "Main Hall", "friendly", "Alliance");
     s.fire_event("ZONE_CHANGED_INDOORS", vec![]);
@@ -255,7 +255,7 @@ fn room_to_room_hop_splashes_the_room_name_alone() {
 /// An FFA pit: `GetZonePVPInfo`'s isArena, the leaf area's flag `0x80`.
 #[test]
 fn arena_pit_shows_the_ffa_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(&s, "Stranglethorn Vale", "", "contested", "");
     s.fire_event("ZONE_CHANGED_NEW_AREA", vec![]);
@@ -275,7 +275,7 @@ fn arena_pit_shows_the_ffa_line() {
 /// With PvP info showing, `SubZoneTextString`'s `TOP` anchors to `PVPInfoTextString`'s `BOTTOM`.
 #[test]
 fn subzone_seat_hangs_under_the_territory_line_on_new_area() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     set_area(
         &s,
@@ -303,7 +303,7 @@ fn subzone_seat_hangs_under_the_territory_line_on_new_area() {
 /// END with no argument.
 #[test]
 fn the_autofollow_status_line_names_the_followee_and_fades_on_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     assert!(
         !visible(&s, "AutoFollowStatus"),
@@ -346,7 +346,7 @@ fn the_autofollow_status_line_names_the_followee_and_fades_on_end() {
 /// alpha (`ZoneText.lua:11`).
 #[test]
 fn a_begin_during_the_end_fade_resets_the_line() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event(
         "AUTOFOLLOW_BEGIN",

@@ -8,8 +8,8 @@
 //! and one that matches nothing becomes a search term; the reference takes every name containing
 //! the word, and sends zone 0 or an empty mask for one that matches nothing.
 
-use benilla_formats::AreaTableCatalog;
 use benilla_protocol::messages::WhoRequest;
+use formats::AreaTableCatalog;
 
 use crate::ui_unit::{class_names, race_names};
 
@@ -216,9 +216,9 @@ mod tests {
 
     #[test]
     fn zone_names_resolve_against_real_area_data() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas = formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
 
         let q = parse("z-\"elwynn forest\" 1-10", Some(&areas));
         assert_eq!(q.zones.len(), 1, "one zone id, resolved case-insensitively");

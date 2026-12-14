@@ -436,7 +436,7 @@ fn main() -> Result<()> {
     println!("realmd at {host}:{AUTH_PORT}, account {user}");
     // `H(N)⊕H(g)` is hashed as a BigNumber too; it is constant, so a zero high byte would fail
     // every fixed-width login.
-    let xh = xor_hash(7, &benilla_srp::LARGE_SAFE_PRIME_LITTLE_ENDIAN);
+    let xh = xor_hash(7, &srp::LARGE_SAFE_PRIME_LITTLE_ENDIAN);
     println!(
         "H(N)^H(g) high byte = {:#04x} (non-zero, so the constant is unambiguous)",
         xh[19]

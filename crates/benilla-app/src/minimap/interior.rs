@@ -150,7 +150,7 @@ mod tests {
             ref_count,
             area_table_id: 0,
             fog_indices: [0; 4],
-            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            group_liquid: formats::NO_GROUP_LIQUID,
         };
         // A 1-yd square portal polygon centred at (x, 0, z), lying in the plane x = const.
         let poly = |x: f32, z: f32| {
@@ -252,7 +252,7 @@ mod tests {
             ref_count,
             area_table_id: 0,
             fog_indices: [0; 4],
-            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            group_liquid: formats::NO_GROUP_LIQUID,
         };
         // The connecting portal sits at z ≈ -300, far below the box floor (player.z - 1.5·25).
         let model = WmoModel {

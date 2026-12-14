@@ -327,7 +327,7 @@ fn install_live_asset_probes(
     tally: &'static std::sync::Mutex<ProbeTally>,
 ) {
     let chain = std::sync::Arc::new(std::sync::Mutex::new(
-        benilla_formats::open_chain(data).expect("patch chain"),
+        formats::open_chain(data).expect("patch chain"),
     ));
     // `Chain` does not publish its mount list, so count what `mount_order` would pick up: every
     // archive in the folder is one more `contains` a miss has to ask.
@@ -409,7 +409,7 @@ fn install_live_asset_probes(
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn tick_bench() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("tick_bench: no benilla-config/AddOns — nothing to measure");
         return;
@@ -1101,7 +1101,7 @@ fn tick_bench() {
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn a_resolved_item_load_leaves_no_poll_running_on_the_players_whole_interface() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("timer bench: no benilla-config/AddOns — nothing to measure");
         return;
@@ -1321,7 +1321,7 @@ fn hover_frame(s: &mut UiScript, company: Company, plates: &[PlateFeed], rebuild
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn a_mouseover_plate_rebuilt_every_frame() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("mouseover bench: no benilla-config/AddOns — nothing to measure");
         return;
@@ -1465,7 +1465,7 @@ fn sign_frame(s: &mut UiScript, company: Company, cursor: (f32, f32)) {
 /// price identically and this test would otherwise applaud it.
 #[test]
 fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
-    let data = benilla_formats::wow_data_or_skip!();
+    let data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("sign bench: no benilla-config/AddOns — nothing to measure");
         return;
@@ -1599,7 +1599,7 @@ fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
 /// pass half of this.
 #[test]
 fn the_whole_slam_macro_line_picks_slam_early_and_heroic_strike_late() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("slam-macro probe: no benilla-config/AddOns — nothing to ask");
         return;
@@ -1727,7 +1727,7 @@ fn the_whole_slam_macro_line_picks_slam_early_and_heroic_strike_late() {
 /// `isDualWield()`.
 #[test]
 fn the_slam_macro_line_holds_up_with_an_off_hand_weapon() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         return;
     };
@@ -1892,7 +1892,7 @@ fn seat_a_warrior_mid_fight(s: &mut UiScript, offhand: bool) {
 /// `UnitCombatStats::default()`, which is what the pre-push window reads.
 #[test]
 fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("slam-clip probe: no benilla-config/AddOns — nothing to ask");
         return;
@@ -2093,7 +2093,7 @@ fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn bag_hover_bench() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         eprintln!("hover bench: no benilla-config/AddOns — nothing to measure");
         return;
@@ -2220,7 +2220,7 @@ fn verb_reset() {
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn chat_text_set_bench() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let Some(root) = crate::ui_script::addons::root() else {
         return;
     };

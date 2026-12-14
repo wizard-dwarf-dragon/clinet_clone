@@ -86,7 +86,7 @@ impl ChatCtx<'_> {
     fn spell_harmful(&self, spell_id: u32) -> bool {
         self.spells
             .and_then(|s| s.catalog.get(spell_id))
-            .is_none_or(benilla_formats::SpellDisplay::is_harmful)
+            .is_none_or(formats::SpellDisplay::is_harmful)
     }
 }
 

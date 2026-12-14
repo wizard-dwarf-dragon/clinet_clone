@@ -73,7 +73,7 @@ pub(crate) fn push(s: &mut UiScript, rows: Vec<WorldStateUiView>) {
 
 #[test]
 fn the_tower_counters_draw_with_their_icons() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
     assert!(
@@ -113,7 +113,7 @@ fn the_tower_counters_draw_with_their_icons() {
 
 #[test]
 fn leaving_the_zone_clears_the_readout() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
     push(
@@ -142,7 +142,7 @@ fn leaving_the_zone_clears_the_readout() {
 /// only state 2, flag taken, lights the button (`WorldStateFrame.lua:86`).
 #[test]
 fn the_dynamic_icon_is_a_second_slot_lit_only_by_the_taken_state() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
 
@@ -227,7 +227,7 @@ fn the_dynamic_icon_is_a_second_slot_lit_only_by_the_taken_state() {
 
 #[test]
 fn a_row_without_an_icon_still_shows_its_text() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
     push(
@@ -245,7 +245,7 @@ fn a_row_without_an_icon_still_shows_its_text() {
 /// text (`WorldStateFrame.lua:44`).
 #[test]
 fn a_capture_point_row_is_a_bar_not_a_line_of_text() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
     push(
@@ -278,7 +278,7 @@ fn a_capture_point_row_is_a_bar_not_a_line_of_text() {
 /// [`crate::ui_battlefield_score::tests::leaving_the_battleground_stops_the_board_answering_a_winner`].
 #[test]
 fn the_panel_returns_whilever_the_board_answers_a_winner() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.fire_event("PLAYER_ENTERING_WORLD", vec![ScriptValue::Str("".into())]);
     let shown = |s: &mut UiScript| {
@@ -319,7 +319,7 @@ fn the_panel_returns_whilever_the_board_answers_a_winner() {
 /// (`0x4c5a40`, `0x4c5a70`).
 #[test]
 fn the_bindings_answer_the_reference_shape() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = harness();
     s.set_world_state_ui(vec![WorldStateUiView {
         ui_state: 7,
@@ -363,9 +363,9 @@ fn the_bindings_answer_the_reference_shape() {
 }
 
 /// The alpha bounding box of a shipped icon, in texel coordinates (`x0, y0, x1, y1`, y down).
-fn ink_box(chain: &mut benilla_formats::Chain, path: &str) -> (f32, f32, f32, f32, f32, f32) {
+fn ink_box(chain: &mut formats::Chain, path: &str) -> (f32, f32, f32, f32, f32, f32) {
     let bytes = chain.read_file(path).expect("read icon");
-    let (w, h, rgba) = benilla_formats::blp_to_rgba(&bytes).expect("decode icon");
+    let (w, h, rgba) = formats::blp_to_rgba(&bytes).expect("decode icon");
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
     for y in 0..h {
         for x in 0..w {
@@ -392,8 +392,8 @@ fn ink_box(chain: &mut benilla_formats::Chain, path: &str) -> (f32, f32, f32, f3
 /// left and the label 10 above its centreline. The test pins the outcome: ink beside its label.
 #[test]
 fn the_visible_ink_sits_beside_its_label_not_adrift_of_it() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let data = formats::wow_data_or_skip!();
+    let mut chain = formats::open_chain(&data).expect("chain");
 
     for (icon, label) in [
         (

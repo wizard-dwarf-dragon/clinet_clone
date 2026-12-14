@@ -41,7 +41,7 @@ pub(crate) struct DressUpLook {
     /// 15, off hand 16, ranged 17, tabard 18).
     pub(crate) equipment: [CharEnumItem; 19],
     /// The player's own guild crest, so a tried-on Guild Tabard shows it, not the blank default.
-    pub(crate) emblem: Option<benilla_formats::GuildEmblem>,
+    pub(crate) emblem: Option<formats::GuildEmblem>,
 }
 
 /// The dressing room's input: the look (`None` empties the booth) and the yaw in radians, the
@@ -304,7 +304,7 @@ pub(super) fn stage_assembled_bake(
     materials: &mut Assets<WowModelMaterial>,
     palettes: &mut benilla_world::rig_palette::RigPalettes,
     creatures: &Creatures,
-    anim_data: Option<&benilla_formats::AnimDataCatalog>,
+    anim_data: Option<&formats::AnimDataCatalog>,
 ) -> Option<Staged> {
     let Some(rig) = creatures.display_rig(bake.display_id) else {
         booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);

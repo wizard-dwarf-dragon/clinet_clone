@@ -12,8 +12,8 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::{ItemGesture, ItemGroupSoundsCatalog};
 use benilla_ui::script::{CursorPayload, SoundChannel, SoundRequest, UiScript};
+use formats::{ItemGesture, ItemGroupSoundsCatalog};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
@@ -190,7 +190,7 @@ fn load_item_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_item_group_sounds(&mut chain)
+        formats::load_item_group_sounds(&mut chain)
     };
     match loaded {
         Ok(catalog) => {

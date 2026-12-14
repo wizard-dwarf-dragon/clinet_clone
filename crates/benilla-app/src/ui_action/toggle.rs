@@ -5,7 +5,7 @@
 //! `CancelAura 0x6e7040`, the buff right-click's `CMSG_CANCEL_AURA`; its own guard
 //! (`AttributesEx & 0x2000` set, `& 0x4` clear) never fires for a shipped toggle and is not built.
 
-use benilla_formats::{ShapeshiftForm, SpellDisplay};
+use formats::{ShapeshiftForm, SpellDisplay};
 
 use crate::net::ObjectStore;
 

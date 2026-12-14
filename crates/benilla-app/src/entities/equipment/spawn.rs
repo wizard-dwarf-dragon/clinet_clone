@@ -635,7 +635,7 @@ mod tests {
     fn part(classified: bool) -> EntityPart {
         EntityPart {
             mesh: Handle::default(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
+            geometry: std::sync::Arc::new(formats::RenderSubmesh::default()),
             aabb: None,
             skinned_mesh: None,
             welded_billboard: false,
@@ -643,7 +643,7 @@ mod tests {
             classified,
             fade_blend: None,
             zfill: None,
-            blend: benilla_formats::ModelBlend::Opaque,
+            blend: formats::ModelBlend::Opaque,
             additive: false,
             two_sided: false,
             geoset_id: 0,
@@ -685,7 +685,7 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         let mut dm = empty_display();
         let mut p = part(false);
@@ -704,7 +704,7 @@ mod tests {
                 benilla_assets::ModelJoint {
                     parent: 0,
                     local_translation: Vec3::Y,
-                    billboard: Some(benilla_formats::BillboardKind::Spherical),
+                    billboard: Some(formats::BillboardKind::Spherical),
                     parent_arm: None,
                 },
             ],
@@ -796,7 +796,7 @@ mod tests {
         // `RigSkin`'s free hook frees the slot through this on teardown.
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         let mut dm = empty_display();
         dm.parts = Some(vec![part(interior)]);
@@ -936,7 +936,7 @@ mod tests {
             app.init_resource::<benilla_world::rig_palette::RigPalettes>();
             app.init_resource::<Assets<bevy::image::Image>>();
             let mut displays = ItemDisplays::icons_for_tests(
-                benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+                formats::ItemDisplayCatalog::from_displays(HashMap::new()),
             );
             let mut dm = empty_display();
             let mut p = part(false);
@@ -1091,7 +1091,7 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         let mut dm = empty_display();
         // An R14 pauldron's shape: a plain mesh batch, a camera-facing batch, and emitters.
@@ -1099,7 +1099,7 @@ mod tests {
         card.billboard = Some(benilla_assets::BillboardInfo {
             pivot: PIVOT,
             bone: 1,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             scale_anim: None,
             seq_translations: Vec::new(),
         });
@@ -1109,7 +1109,7 @@ mod tests {
             texture: None,
             bone_pivot: [0.0; 3],
             billboard: Some(benilla_assets::EmitterBillboard {
-                kind: benilla_formats::BillboardKind::Spherical,
+                kind: formats::BillboardKind::Spherical,
                 pivot: [0.0; 3],
                 bone: 1,
             }),
@@ -1182,14 +1182,14 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         let mut dm = empty_display();
         let mut card = part(false);
         card.fade_blend = Some(blend.clone());
-        card.alpha_anim = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+        card.alpha_anim = formats::AlphaAnim::new(vec![formats::AlphaSeq {
             color: None,
-            weight: Some(benilla_formats::ScalarAnim {
+            weight: Some(formats::ScalarAnim {
                 period: 0.0,
                 step: false,
                 wrap: true,
@@ -1201,7 +1201,7 @@ mod tests {
         card.billboard = Some(benilla_assets::BillboardInfo {
             pivot: Vec3::ZERO,
             bone: 1,
-            kind: benilla_formats::BillboardKind::Spherical,
+            kind: formats::BillboardKind::Spherical,
             scale_anim: None,
             seq_translations: Vec::new(),
         });
@@ -1286,11 +1286,11 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         let mut dm = empty_display();
         let mut sheen = part(false);
-        sheen.blend = benilla_formats::ModelBlend::Mod2x;
+        sheen.blend = formats::ModelBlend::Mod2x;
         sheen.material = steady.clone();
         // As `entities::display` builds a multiply batch: the steady self as the twin.
         sheen.fade_blend = Some(steady.clone());
@@ -1355,7 +1355,7 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         let mut displays = ItemDisplays::icons_for_tests(
-            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
         for (display, kind, effects) in [
             (7, ItemModelKind::Weapon, false),

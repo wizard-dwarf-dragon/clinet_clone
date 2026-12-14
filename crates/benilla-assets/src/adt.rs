@@ -8,15 +8,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use benilla_formats::{
-    adt_to_tile_mesh, blp_bytes_to_native_chain, ChunkMesh, Doodad, WaterClasses, WmoInstance,
-    ALPHA_MAP_SIZE,
-};
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use formats::{
+    adt_to_tile_mesh, blp_bytes_to_native_chain, ChunkMesh, Doodad, WaterClasses, WmoInstance,
+    ALPHA_MAP_SIZE,
+};
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{

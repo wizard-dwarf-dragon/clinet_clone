@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use benilla_formats::{SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages};
+use formats::{SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages};
 
 use super::super::{
     CastEvent, CastEventKind, CastHold, EmoteAnim, RangedHold, SheathRequest, WoundAnim,
@@ -1094,7 +1094,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
 /// a channelled beam is reached.
 #[test]
 fn a_kit_with_a_chain_char_proc_asks_for_a_beam_from_both_dispatcher_sites() {
-    use benilla_formats::{char_proc_type, CharProc};
+    use formats::{char_proc_type, CharProc};
 
     const BEAM_SPELL: u32 = 421; // Chain Lightning
     const BEAM_VISUAL: u32 = 36;
@@ -1277,13 +1277,12 @@ struct AskLog(crossbeam_channel::Receiver<crate::net::ClientCommand>);
 /// The cast router over the shipped tables, with a self-player wearing `weapon` in the ranged slot
 /// and its template landed, as it is by the time anything shoots; `None` without an install.
 fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
-    let data = benilla_formats::wow_data_or_skip!(None);
-    let mut chain = benilla_formats::open_chain(&data).expect("open the install's MPQ chain");
+    let data = formats::wow_data_or_skip!(None);
+    let mut chain = formats::open_chain(&data).expect("open the install's MPQ chain");
     let visuals =
-        benilla_formats::load_spell_visual_catalog(&mut chain).expect("SpellVisual/SpellVisualKit");
-    let spells = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
-    let displays =
-        benilla_formats::load_item_display_catalog(&mut chain).expect("ItemDisplayInfo.dbc");
+        formats::load_spell_visual_catalog(&mut chain).expect("SpellVisual/SpellVisualKit");
+    let spells = formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+    let displays = formats::load_item_display_catalog(&mut chain).expect("ItemDisplayInfo.dbc");
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
@@ -1586,7 +1585,7 @@ fn a_state_kits_anim_is_a_recompute_and_never_a_second_play() {
 }
 
 /// An anim-only state kit still arms, and its add edge owes a recompute: 15 shipped state kits are
-/// anim-only (`benilla-extract kitanim`), kit 586's Stun (14) among them.
+/// anim-only (`extract kitanim`), kit 586's Stun (14) among them.
 #[test]
 fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
     use benilla_protocol::messages::ObjectFields;

@@ -25,7 +25,7 @@ fn frame_rect(quads: &[ExtractedQuad], w: f32, h: f32) -> benilla_ui::layout::Re
 /// click queues its select, and the close button vacates the slot.
 #[test]
 fn shipped_gossip_frame_drives_end_to_end() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
@@ -197,7 +197,7 @@ fn shipped_gossip_frame_drives_end_to_end() {
 /// (`GossipFrame.lua:24-29`), all on one static anchor chain.
 #[test]
 fn shipped_gossip_frame_renders_quest_rows_above_options() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -316,7 +316,7 @@ fn shipped_gossip_frame_renders_quest_rows_above_options() {
 /// without overlapping. The checks pin that rule, not a glyph metric.
 #[test]
 fn shipped_gossip_rows_grow_to_their_wrapped_labels() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
@@ -420,7 +420,7 @@ fn shipped_gossip_rows_grow_to_their_wrapped_labels() {
 /// The window's OnShow and OnHide play the kits (`GossipFrame.xml:445`, `:454`).
 #[test]
 fn gossip_show_hide_plays_open_and_close_kits() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -464,7 +464,7 @@ fn gossip_show_hide_plays_open_and_close_kits() {
 
 #[test]
 fn shipped_panel_slot_replaces_gossip_with_merchant() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
@@ -546,7 +546,7 @@ fn shipped_panel_slot_replaces_gossip_with_merchant() {
 /// left open keeps its window from reopening.
 #[test]
 fn displacing_an_npc_window_ends_the_displaced_session() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
@@ -595,7 +595,7 @@ fn displacing_an_npc_window_ends_the_displaced_session() {
 /// window arrives (`UIParent.lua:734-741`); a bare 50x50 frame stands in for the loot window.
 #[test]
 fn shipped_panel_slot_pushable_promotes_to_center() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
@@ -680,10 +680,10 @@ fn shipped_panel_slot_pushable_promotes_to_center() {
 /// with the bank at left; opened first, it slides back when gossip hides (`UIParent.lua:772-783`).
 #[test]
 fn gossip_bank_option_hands_the_left_slot_to_the_bank() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     use benilla_ui::script::BankState;
 
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
 
     let order_first = |bank_first: bool| {
         let mut s = UiScript::new().unwrap();
@@ -756,7 +756,7 @@ fn gossip_bank_option_hands_the_left_slot_to_the_bank() {
 /// frame gets a scroll range and a bar, and every row clips to the frame.
 #[test]
 fn an_overflowing_gossip_menu_scrolls_instead_of_spilling() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
@@ -894,7 +894,7 @@ fn an_overflowing_gossip_menu_scrolls_instead_of_spilling() {
 /// window does.
 #[test]
 fn an_addons_own_frame_registered_in_uipanelwindows_takes_the_left_slot() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -962,7 +962,7 @@ fn an_addons_own_frame_registered_in_uipanelwindows_takes_the_left_slot() {
 /// `Show` and takes no slot (`:658-661`), so a missing row lets the next panel seat over it.
 #[test]
 fn the_panel_registry_rows_match_the_reference_bytes() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
@@ -1007,7 +1007,7 @@ fn the_panel_registry_rows_match_the_reference_bytes() {
 /// While dead, `ShowUIPanel` opens only a `whileDead` row (`UIParent.lua:663-666`).
 #[test]
 fn a_dead_player_opens_only_whiledead_windows() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -1083,7 +1083,7 @@ fn a_dead_player_opens_only_whiledead_windows() {
 /// not, which is why the second half of this test watches it go too.
 #[test]
 fn a_frame_arriving_at_any_slot_puts_the_child_windows_away() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");

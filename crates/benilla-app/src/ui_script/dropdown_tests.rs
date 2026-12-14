@@ -22,7 +22,7 @@ fn load_dropdown_kit(s: &UiScript) {
 /// The close lives on OnHide (`UIDropDownMenu.xml:15`), so every path that hides level 1 counts.
 #[test]
 fn hiding_the_parent_list_closes_an_open_submenu() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_dropdown_kit(&s);
 
@@ -44,7 +44,7 @@ fn hiding_the_parent_list_closes_an_open_submenu() {
 /// A unit menu writes its entry (`UnitPopup.lua:149`), and `UnitPopup_OnUpdate` walks the table.
 #[test]
 fn hiding_a_list_clears_its_open_menu_registry_entry() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_dropdown_kit(&s);
 
@@ -93,7 +93,7 @@ fn hiding_a_list_clears_its_open_menu_registry_entry() {
 /// (`UIDropDownMenu.xml:11`), so the test compares against that font, not a number.
 #[test]
 fn the_default_text_height_is_derived_from_button1_not_a_literal() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_dropdown_kit(&s);
 
@@ -117,7 +117,7 @@ fn the_default_text_height_is_derived_from_button1_not_a_literal() {
 /// `UIDropDownMenuButtonTemplate` gives its label `GameFontHighlightSmall` through `<NormalFont>`.
 #[test]
 fn a_button_label_reports_the_font_object_its_button_set() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_dropdown_kit(&s);
 

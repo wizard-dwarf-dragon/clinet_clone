@@ -310,11 +310,10 @@ mod tests {
     /// No parent-zone hop and no GlobalString tail, unlike [`crate::ui_binder`]'s chain.
     #[test]
     fn the_area_name_is_the_bare_row_with_no_fallback_chain() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let areas = AreaTableRes(
-            benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc"),
-        );
+        let data = formats::wow_data_or_skip!();
+        let mut chain = formats::open_chain(&data).expect("open chain");
+        let areas =
+            AreaTableRes(formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc"));
 
         assert_eq!(area_name(1519, Some(&areas)), "Stormwind City");
         // 186 is Dolanaar, a sub-area of Teldrassil: the row itself answers.

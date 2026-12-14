@@ -43,7 +43,7 @@ fn edges(s: &mut UiScript, name: &str) -> (f32, f32) {
 /// Label at the row's left edge, shortcut at its right, so "Macro" and "/macro" never meet.
 #[test]
 fn chat_menu_rows_left_align_their_label_and_right_align_their_shortcut() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_menu();
     s.run("ChatMenu:Show()").unwrap();
     assert!(s.errors().is_empty(), "opening it raises: {:?}", s.errors());
@@ -100,7 +100,7 @@ fn chat_menu_rows_left_align_their_label_and_right_align_their_shortcut() {
 /// A lazily created label answers the normal font's justify and object (`0x779810`).
 #[test]
 fn a_menu_rows_label_reports_the_normal_fonts_justify_and_object() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = chat_menu();
     s.run("ChatMenu:Show()").unwrap();
     assert_eq!(

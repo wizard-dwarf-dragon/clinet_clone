@@ -111,7 +111,7 @@ fn grab_grip(s: &mut UiScript, grip: &str) -> (f32, f32) {
 /// The stock chat cache carries `LOCKED 1` for both dock windows.
 #[test]
 fn both_dock_windows_ship_locked() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let s = chat_ui();
     for i in 1..=2 {
         assert_eq!(
@@ -137,7 +137,7 @@ fn both_dock_windows_ship_locked() {
 /// The lock verb is the menu's first row (`FloatingChatFrame.lua:239`).
 #[test]
 fn the_tab_menus_lock_row_toggles_the_window_and_flips_its_label() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     reveal(&mut s);
     right_click(&mut s, "ChatFrame1Tab");
@@ -178,7 +178,7 @@ fn the_tab_menus_lock_row_toggles_the_window_and_flips_its_label() {
 
 #[test]
 fn a_locked_window_refuses_a_grip_drag() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     let before = width(&mut s);
     assert_eq!(before, 430.0, "the authored width");
@@ -202,7 +202,7 @@ fn a_locked_window_refuses_a_grip_drag() {
 /// Authored 430x120; `<ResizeBounds>` 296x75 to 608x400 (`FloatingChatFrame.xml`).
 #[test]
 fn an_unlocked_bottom_right_grip_resizes_and_clamps_at_the_bounds() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
     assert!(
@@ -243,7 +243,7 @@ fn an_unlocked_bottom_right_grip_resizes_and_clamps_at_the_bounds() {
 /// `OnMouseUp` goes to the button that took the press, not to the frame under the cursor.
 #[test]
 fn the_release_ends_the_resize_from_anywhere_on_screen() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
     let (x, y) = grab_grip(&mut s, "ChatFrame1ResizeBottomRight");
@@ -271,7 +271,7 @@ fn the_release_ends_the_resize_from_anywhere_on_screen() {
 
 #[test]
 fn the_tab_drag_moves_an_unlocked_window_and_a_locked_one_stays_put() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     let start = left(&mut s);
     drag_tab(&mut s, 80.0, 0.0);
@@ -305,7 +305,7 @@ fn the_tab_drag_moves_an_unlocked_window_and_a_locked_one_stays_put() {
 /// chat (`UIParent.lua:1690-1692`).
 #[test]
 fn a_moved_window_is_user_placed_and_the_managed_pass_skips_it() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("UIParent_ManageFramePositions()").unwrap();
     let seated = left(&mut s);
@@ -336,7 +336,7 @@ fn a_moved_window_is_user_placed_and_the_managed_pass_skips_it() {
 
 #[test]
 fn the_geometry_round_trips_through_the_save_file() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
 
@@ -395,7 +395,7 @@ fn the_geometry_round_trips_through_the_save_file() {
 /// `CHAT_FRAME_TEXTURES` fades and tints the background and the eight grip pieces as one.
 #[test]
 fn the_grip_art_follows_the_windows_reveal_and_tint() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.mouse_move(1500.0, 850.0);
     for _ in 0..4 {
@@ -431,7 +431,7 @@ fn the_grip_art_follows_the_windows_reveal_and_tint() {
 /// `FCF_OnUpdate`'s `or chatFrame.resizing` clause keeps the box open with the cursor off it.
 #[test]
 fn a_drag_in_flight_holds_the_chrome_visible() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
     reveal(&mut s);
@@ -472,7 +472,7 @@ fn a_drag_in_flight_holds_the_chrome_visible() {
 /// `FCF_Get_ChatLocked()` is `FCF_Resize`'s first gate, ahead of the window's own lock.
 #[test]
 fn the_chat_locked_global_overrides_the_per_window_lock() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
     let before = width(&mut s);
@@ -498,7 +498,7 @@ fn the_chat_locked_global_overrides_the_per_window_lock() {
 /// (`isDocked and chatFrame ~= DEFAULT_CHAT_FRAME`) refuses it.
 #[test]
 fn the_docked_combat_log_cannot_be_moved_or_resized_on_its_own() {
-    let _data = benilla_formats::wow_data_or_skip!();
+    let _data = formats::wow_data_or_skip!();
     let mut s = chat_ui();
     s.run("FCF_SelectDockFrame(ChatFrame2) FCF_SetLocked(ChatFrame2, nil)")
         .unwrap();

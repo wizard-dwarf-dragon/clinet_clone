@@ -25,9 +25,9 @@ pub struct RigPose {
     pub model: Vec<Affine3A>,
     pub parents: Vec<i16>,
     /// The bone's billboard flag (`0x08/0x10/0x20/0x40`), faced to the camera by the world pass.
-    pub(crate) kinds: Vec<Option<benilla_formats::BillboardKind>>,
+    pub(crate) kinds: Vec<Option<formats::BillboardKind>>,
     /// Bone flags `0x1/0x2/0x4`: how the parent matrix is rebuilt from the model root.
-    pub(crate) arms: Vec<Option<benilla_formats::ParentArm>>,
+    pub(crate) arms: Vec<Option<formats::ParentArm>>,
     /// Bind-pose local translations, the pivots the arm preserves; `locals` hold the animated ones.
     pub(crate) binds: Vec<Vec3>,
     pub(crate) has_billboard: bool,

@@ -26,7 +26,7 @@ fn ui_parent() -> UiScript {
 /// nil `topOffset`, and tests strictly, so a cursor on an edge is outside.
 #[test]
 fn mouse_is_over_is_the_references_own_box_test() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_parent();
     // The box is x 200..300, y 300..350.
     s.mouse_move(250.0, 325.0);
@@ -80,7 +80,7 @@ fn mouse_is_over_is_the_references_own_box_test() {
 /// `RaiseFrameLevel` and `LowerFrameLevel` are FrameXML, not engine (`UIParent.lua:1890`).
 #[test]
 fn raise_and_lower_frame_level_step_the_frames_own_level() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = ui_parent();
     let base: i64 = s.eval("return Box:GetFrameLevel()").unwrap();
 
@@ -101,7 +101,7 @@ fn raise_and_lower_frame_level_step_the_frames_own_level() {
 /// `randomseed` is an engine global in 1.12 beside `random`.
 #[test]
 fn randomseed_is_a_bare_global_like_random() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let s = ui_parent();
     let a: i64 = s
         .eval("randomseed(12345) return random(1, 1000000)")
@@ -116,7 +116,7 @@ fn randomseed_is_a_bare_global_like_random() {
 /// `MouseIsOver` returns nil for a frame with no `GetLeft()` (`UIParent.lua:1405`).
 #[test]
 fn mouse_is_over_survives_a_frame_with_no_resolved_rect() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_parent();
     s.mouse_move(250.0, 325.0);
     s.run(r#"Floating = CreateFrame("Frame", "Floating", UIParent)"#)
@@ -136,7 +136,7 @@ fn mouse_is_over_survives_a_frame_with_no_resolved_rect() {
 /// token, `UnitClass`'s second return.
 #[test]
 fn raid_class_colors_is_the_references_own_nine() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     s.set_screen_size(1024.0, 768.0);
@@ -186,7 +186,7 @@ fn raid_class_colors_is_the_references_own_nine() {
 /// The four font-path globals (`Fonts.xml:4-7`) and every other global `Fonts.xml:4-20` assigns.
 #[test]
 fn the_font_path_globals_are_the_references_own_four() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     s.set_screen_size(1024.0, 768.0);
@@ -250,7 +250,7 @@ fn the_font_path_globals_are_the_references_own_four() {
 /// `MouseIsOver` divides the cursor by the frame's effective scale (`UIParent.lua:1389`).
 #[test]
 fn mouse_is_over_reads_a_scaled_frame_in_its_own_units() {
-    benilla_formats::wow_data_or_skip!();
+    formats::wow_data_or_skip!();
     let mut s = ui_parent();
     s.run(
         r#"Scaled = CreateFrame("Frame", "Scaled", UIParent) Scaled:SetWidth(200) Scaled:SetHeight(100)

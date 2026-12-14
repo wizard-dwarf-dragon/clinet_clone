@@ -4,7 +4,7 @@
 // point-light table, the light shadows, the fog and the rain shelter through these functions and
 // nothing else: no shader indexes a row or names a binding (`scene_layout.wgsl` holds both). When
 // a renderer changes how an input is answered (sun cascades in L3, ray-traced visibility later),
-// only this file changes. Design and diagrams: `crates/view/visual/benilla-render/DESIGN.md`.
+// only this file changes. Design and diagrams: `crates/view/visual/render-records/DESIGN.md`.
 //
 // Units are today's: colours are Light.dbc's gamma values (step M4 makes the sun and moon
 // physical, in linear units); positions and reaches are Bevy world space, yards.

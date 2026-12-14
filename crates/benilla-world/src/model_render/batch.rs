@@ -5,10 +5,10 @@
 
 use benilla_assets::materials::{TorchBinds, WowModelMaterial};
 use benilla_assets::ModelSubmesh;
-use benilla_formats::ModelBlend;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
+use formats::ModelBlend;
 
 use super::{model_material, zfill_material, BatchLoops, MaterialCache};
 use crate::lighting::SharedLightBuffer;
@@ -101,11 +101,11 @@ impl M2BatchMaterials<'_> {
     /// material's seed and identity; [`crate::skybox_anim`] drives their rows.
     pub fn skybox(
         &mut self,
-        sub: &benilla_formats::RenderSubmesh,
+        sub: &formats::RenderSubmesh,
         texture: Option<Handle<Image>>,
         order: u16,
-        uv: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
-        tint: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
+        uv: Option<&std::sync::Arc<formats::UvAnim>>,
+        tint: Option<&std::sync::Arc<formats::RgbAnim>>,
     ) -> Option<SkyboxBatch> {
         let light = self.light.as_ref()?.0.clone();
         let torch = self.torch.binds()?;
@@ -163,7 +163,7 @@ impl M2BatchMaterials<'_> {
             two_sided: true,
             emissive: true,       // unlit
             no_depth_write: true, // never writes depth, and always tests it
-            fog_policy: benilla_formats::FogPolicy::Off,
+            fog_policy: formats::FogPolicy::Off,
             batch_order: order,
             sky: true, // the sky lane
             ..Default::default()

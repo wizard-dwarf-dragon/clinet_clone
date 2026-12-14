@@ -67,7 +67,7 @@ mod tests {
 
     /// These run against the real `SkillLineAbility.dbc`: the chain is what is under test.
     fn client_data() -> Option<std::path::PathBuf> {
-        let data = benilla_formats::wow_data_or_skip!(None);
+        let data = formats::wow_data_or_skip!(None);
         Some(data)
     }
 
@@ -85,8 +85,8 @@ mod tests {
         buttons: &[ActionButton],
         spells: &[u32],
     ) -> (PlayerActions, Vec<(u8, u32)>) {
-        let mut chain = benilla_formats::open_chain(data).expect("open chain");
-        let catalog = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+        let mut chain = formats::open_chain(data).expect("open chain");
+        let catalog = formats::load_skill_line_catalog(&mut chain).expect("skill lines");
 
         let (tx, rx): (_, Receiver<ClientCommand>) = crossbeam_channel::unbounded();
         let mut app = App::new();
