@@ -18,8 +18,10 @@ would get wet. We also have **three suns** that disagree with each other. This d
 moving east to west with the server's clock. **One visibility system** in the renderer answers
 V(P, d) for every source out to the view distance. Near the camera it calculates everything every
 frame. Further out it sends a **rotating disc** of sparse rays from the source: a different few
-each frame, built up over time. That spreads the cost and gives the physically correct soft edge
-of a sun that is not a point. Real ray tracing can later answer the same question without
+each frame, refreshed over time, which spreads the cost. Shadow edges are as soft as the source's
+real size makes them. The moon follows every one of these rules. Wherever this work is the same
+for other lights (the torches' shadow cubes already do much of it), one shared piece of code does
+it for all of them. Real ray tracing can later answer the same question without
 anything else changing.
 
 ## 1. The problem
@@ -66,7 +68,9 @@ and the volumetric fog's light shafts stop with them.
 
 ## 2. Decisions
 
-1. **One sun and one moon, in the Model.** One `Sky` class owns them. Shading, shadows, the sky
+1. **One sun and one moon, in the Model, under the same rules.** One `Sky` class owns them. The
+   moon is a disc at infinity too (about half a degree wide), its direction is a function of the
+   server time, and it gets the same near map, far map and soft edges as the sun. Shading, shadows, the sky
    disc, fog shafts, rain and later GI all read the same sun. The three suns above go.
 2. **The sun is a disc at infinity.** It has a direction, not a position: its rays arrive
    parallel, which is exact for a sun this far away. It is about 0.5° wide, and that width is what
@@ -85,9 +89,20 @@ and the volumetric fog's light shafts stop with them.
    area around the camera and every moving thing.
 7. **Further out: the rotating disc.** Sparse rays land in a ring around the camera out to the view
    distance, denser where the camera looks and sparser further away. Each frame sends a different
-   subset, from a different point on the source's disc, turned by the golden angle (about 137.5°),
-   so the pattern never repeats. Results build up over frames and old ones fade. This holds the
-   static world only; far moving things cast shadows too small to matter.
+   subset of ray lanes, the disc turned by the golden angle (about 137.5°) so the pattern never
+   repeats, until every lane is fresh. This holds the static world only; far moving things cast
+   shadows too small to matter.
+   **The soft edge.** A shadow map stores distances (where each ray first hit something), and
+   distances sent from different points of the disc cannot be averaged into a soft edge. The
+   averaging has to happen on the answer (lit or not) for each pixel. Two ways:
+   (a) one map from the disc's centre, with the soft edge computed from the source's real size
+   and how far the shadow falls (the torches' contact-hardening filter, already in
+   `light_shadow.wgsl`, made physical: its tuned constants become the light's size);
+   (b) each lane sent from a different point of the disc and tagged with it, and each pixel's answer
+   averaged over frames on screen (as ray-traced soft shadows are), which needs the frames
+   re-projected onto each other (for the static world the previous camera is enough; the fog
+   volume already does this). We suggest (a) first: it reuses what exists and needs nothing new.
+   (b) can follow when temporal anti-aliasing or GI brings screen re-projection.
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
    use 7.5–11.5 ms of the GPU's 16.7). The first way of sending the rays is to draw the world
    from the source into a depth image, which every GPU does fast. Hardware ray queries replace it
@@ -105,7 +120,7 @@ and the volumetric fog's light shafts stop with them.
   cascades (tuned while building), but the outermost cascades become the **far map**, built up
   over frames from the rotating disc, instead of redrawn every frame. Why: redrawing the far
   world every frame costs draw commands on the CPU, our bottleneck. Building it up over frames
-  costs a fraction of that, and gives the soft edge as well.
+  costs a fraction of that.
 - **The "live terrain heightfield trace past the view distance"** (same decision, marked later)
   is not needed: the far map already reads the coarse distant terrain as a caster.
 - **The top-down sky-visibility view after L3** (agreed 2026-12-10, to be folded into GI later)
@@ -198,7 +213,7 @@ classDiagram
 - **SkySource** is one record for anything that arrives from the sky: the sun, the moon, rain,
   snow. Visibility treats them all the same way; only lights carry a colour.
 - **The moon** is a source with its own direction from the time, lit by the sun (its phase follows
-  from where the sun is). Whether it is drawn as a lit sphere is open (section 8).
+  from where the sun is). Whether it is drawn as a lit sphere is open (section 9).
 - **FrameLight's other fields** (sky colours, fog, exposure) are M4's and later steps' business.
   This design only replaces `sun_direction`, `directional_shadow` and `shadow_distance`.
 
@@ -210,20 +225,41 @@ flowchart TB
     B --> C[Pick this frame's subset<br/>of ray lanes in the ring]
     C --> D[Send them from this frame's point<br/>on the source's disc]
     D --> E[Keep each ray's first hit]
-    E --> F[Blend into the far map:<br/>new in, old fading out]
-    F --> G[Shaders read V from the<br/>near map close by,<br/>the far map beyond,<br/>blended at the seam]
+    E --> F[Write the first hits into<br/>the far map's lanes;<br/>the old map stays until<br/>its replacement is complete]
+    F --> G[Shaders read V from the<br/>near map close by,<br/>the far map beyond,<br/>soft edge from the source's size]
     H[Source moved, or<br/>geometry streamed in] -.-> F
 ```
 
-- **Over a few frames every lane is visited from many points of the disc.** Where an object
-  blocks only part of the disc, the average is a partial shadow: the real soft edge, wider the
-  further the shadow falls.
+- **Over a few frames every lane is refreshed.** The current map keeps serving until its
+  replacement is complete, then they cross-fade, the same rule the torch shadows follow (a light
+  never loses its shadow for a frame).
+- **The soft edge** comes from the source's size (way (a) in decision 7): where an object blocks
+  only part of the disc, the pixel is partly lit, wider the further the shadow falls.
 - **The sun's next direction is known** (it is a function of the time), so the map is always
   built for where the sun is going. A source that changes suddenly (a weather change) fades in
   over a few frames.
 - **Near and far use the same softening law,** so they meet at the seam without a line.
 
-## 6. What it replaces
+## 6. One piece of code for every light
+
+Our torch shadows (steps B1 and B2) already do much of this for point lights. Where the work is the
+same, the sun, the moon, rain and the torches share one piece of code:
+
+| The work | Already done for torches | Shared with the sun, moon and rain |
+|---|---|---|
+| Draw the GPU's own copy of the world into a depth view, picking regions and items on the GPU, matrices in double precision (`static_gx/torch_casters.rs`) | yes, cube faces | the same drawing with a parallel projection (L3 already planned to generalise it) |
+| Keep the static world cached and redraw only what moved (`static_gx/torch_depth.rs`) | static faces cached, moving things overlaid on the nearest lights | the far map is the cached static part; the near map adds moving things |
+| Keep the old map until the new one is complete (the B1 flicker lesson) | yes | the far map's background rebuild and cross-fade |
+| One atlas, each map sized by how much of the screen it serves (`static_gx/torch_atlas.rs`) | cube faces 64–1024 | sun and moon maps become larger entries of the same allocator |
+| Soft edges that grow with distance from the blocker (`light_shadow.wgsl`) | yes, with tuned constants | one physical law for every light: softness from the source's real size (a torch's flame, the sun's disc); the torches lose their tuned constants |
+| Re-project the last frames onto this one (`froxel.rs`, the fog volume's history) | (the fog volume) | the pattern for way (b) |
+| One question per light in `scene.wgsl` (`point_visibility`) | yes | becomes one visibility question for every source: torch, sun, moon, rain |
+
+New code is only what no light does yet: the parallel projection's ring of lanes and its refresh
+order. The step that adds the sun to a shared piece takes the torch-only version out in the same
+step, so no two copies exist.
+
+## 7. What it replaces
 
 | Today | After |
 |---|---|
@@ -238,7 +274,7 @@ Leftovers this closes or narrows: row 32 (visibility past the cached region), ro
 shadows, with L3), the sun half of row 13 (with M4), and it unblocks M3b (rows 17 and 30), whose
 rain rule then rests on real visibility everywhere.
 
-## 7. Order of work
+## 8. Order of work
 
 ```mermaid
 flowchart LR
@@ -252,23 +288,25 @@ flowchart LR
 Each step is a visible change, judged in game, with an FPS journal against the step before.
 M4 is the most visible: the shading sun starts to rise and set.
 
-## 8. Open questions
+## 9. Open questions
 
 1. **How high the sun climbs at noon.** One fixed arc (we suggest a peak of about 55°), or
    seasons from the server date later?
-2. **The moon's path and phase,** and whether it is drawn as a sphere lit by the sun.
-3. **Rays by drawing or by hardware ray queries first?** We suggest drawing (every GPU), with ray
+2. **The moon's path and phase,** and whether it is drawn as a sphere lit by the sun (its light and
+   shadows follow the sun's rules either way).
+3. **The soft edge: way (a) or (b) first?** We suggest (a) (decision 7).
+4. **Rays by drawing or by hardware ray queries first?** We suggest drawing (every GPU), with ray
    queries as a later upgrade behind the same question.
-4. **Does night come only from the sun setting?** M4 decides how the sky's colours and the moon
+5. **Does night come only from the sun setting?** M4 decides how the sky's colours and the moon
    take over once the sun is below the horizon.
 
-## 9. Tuned while building, not decided here
+## 10. Tuned while building, not decided here
 
 The ray spacing near and far, the ring's size and the view wedge, how many lanes each frame
 sends, how fast old samples fade, the seam width, the self-shadow margin (it grows as the source
 gets lower), and the rain's spread.
 
-## 10. Modding check
+## 11. Modding check
 
 - A mod changes the time of day or the sun's path: it changes the Model's `Sky` through a
   command; everything that reads the sun follows. **Yes.**
