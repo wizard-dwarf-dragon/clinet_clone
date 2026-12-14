@@ -3,6 +3,8 @@
 Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised four times on 2026-12-14 (see
 "Revision history" at the end). Nothing here is built yet. Step M is the first code built against it. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
+The packages as a whole, the View's Audio half and the folder layout are in
+[client-packages.md](client-packages.md).
 
 ## In one paragraph
 
