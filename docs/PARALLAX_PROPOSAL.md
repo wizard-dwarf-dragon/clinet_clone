@@ -47,7 +47,7 @@ Output: `DepthMaps/<same path>_d.png` beside `NormalMaps`, one per normal map, 8
 - **alpha = height-blend height**, centred on 128 with a common spread (what terrain height
   blending needs; the load-time normalisation in the game moves here too).
 
-`crates/benilla-depthgen/overrides.txt` lists textures whose height map reads inside out (gaps
+`crates/tools/benilla-depthgen/overrides.txt` lists textures whose height map reads inside out (gaps
 painted lighter than the stones) or should get less or no depth. Editing it, or bumping the
 format version, makes the next run rebuild everything; otherwise only maps whose sources changed
 are rebuilt. A `VERSION` file in `DepthMaps` records what built it.
@@ -179,7 +179,7 @@ as the renderScale numbers).
 ## Risks
 
 - **Brightness-derived heights:** de-lighting reduces the problem but can't remove it fully.
-  Some textures may need their depth turned down or off: `crates/benilla-depthgen/overrides.txt`
+  Some textures may need their depth turned down or off: `crates/tools/benilla-depthgen/overrides.txt`
   fixes those, one line each.
 - **Swimming at grazing angles:** handled by the step count (and, on terrain, the angle fade);
   tuned in-game.
