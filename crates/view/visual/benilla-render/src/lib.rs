@@ -5,7 +5,14 @@
 //! same bytes. The design and its diagram are in `DESIGN.md` next to this crate.
 //!
 //! Step M1 holds the frame's light: [`FrameLight`] (sun, sky, fog, shadow weights) and the
-//! [`LightTable`] of point lights. Later steps add the rest of the frame description.
+//! [`LightTable`] of point lights. Step M3 adds a surface's material in general terms,
+//! [`MaterialData`]. Later steps add the rest of the frame description.
+
+mod material;
+pub use material::{
+    Blend, EmissionMask, EmissionWhen, FogColor, MaterialData, SecondLayer, UvSource, VertexColors,
+    Wind,
+};
 
 /// One fog: a colour that fades in from `start` to `end` (yards from the eye).
 #[repr(C)]
