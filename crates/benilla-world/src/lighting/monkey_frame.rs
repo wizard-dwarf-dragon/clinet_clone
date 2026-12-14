@@ -4,8 +4,8 @@
 //! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 16 rows
 //! appended to the shared light buffer right after the point-light table, so the offsets of every
 //! row before it never move. The WGSL mirror is `benilla::monkey_frame::MonkeyFrame`
-//! (`benilla-assets/src/shaders/monkey_frame.wgsl`); every receiver's `WowLight` struct declares
-//! it as its `monkey` member.
+//! (`benilla-assets/src/shaders/monkey_frame.wgsl`); `scene_layout.wgsl` declares it once, as the
+//! frame's `settings` member, and shaders read it through `scene::settings()`.
 //!
 //! All zero (the default) is "every feature off": nothing reads a zero field as a change, so the
 //! image is the same as before the block existed.

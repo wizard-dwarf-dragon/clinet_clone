@@ -155,7 +155,7 @@ impl EffectLighting {
     }
 }
 
-/// A per-emitter `WowLight` buffer read in place of the world's; the glue-scene booths set it.
+/// A per-emitter scene light blob read in place of the world's; the glue-scene booths set it.
 #[derive(Component, Clone)]
 pub struct EffectLightOverride(pub Buffer);
 

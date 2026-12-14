@@ -799,13 +799,13 @@ fn stream_terrain(
                 alpha_array: adt.alpha_array.clone(),
                 normal_array: adt.normal_array.clone(),
                 params: Vec4::new(benilla_formats::TERRAIN_LAYER_TILES, 0.0, 0.0, 0.0),
-                light_buf: shared_light.0.clone(),
+                scene_light: shared_light.0.clone(),
                 // MONKEY (outdoor torch shadows: terrain): cloned per tile like the light buffer -
                 // a handle + a `Buffer` (an Arc), so the per-tile cost is two refcount bumps and
                 // every tile ends up pointing at the one image and the one table the depth node
                 // rewrites each frame.
-                torch_depth: torch.depth.clone(),
-                torch_buf: torch.table.clone(),
+                scene_shadow_atlas: torch.depth.clone(),
+                scene_shadow_table: torch.table.clone(),
             },
         });
         // One static trimesh per tile from the drawn chunks, built off-thread, riding the root.

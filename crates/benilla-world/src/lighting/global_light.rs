@@ -739,7 +739,7 @@ pub fn pack_shadow_lane(sun_w: f32, moon_w: f32) -> f32 {
 }
 
 /// MONKEY (moon shadows): the SHADER's two decodes, transcribed. Only exist for the round-trip test
-/// below; the real decodes live in `shadow_hook.wgsl`.
+/// below; the real decodes live in `scene.wgsl`.
 #[cfg(test)]
 fn unpack_shadow_lane(w: f32) -> (f32, f32) {
     (w.max(0.0), (-w).max(0.0))
@@ -2094,29 +2094,29 @@ mod tests {
         );
     }
 
-    /// MONKEY (moon shadows): the SHADER end of the signed lane, asserted against the shader TEXT.
-    ///
-    /// [`pack_shadow_lane`] and `shadow_hook.wgsl`'s `sun_shadow_w` / `moon_shadow_w` are two
-    /// declarations of ONE encoding, and the failure mode of a drift is not a build error: a
-    /// receiver that went back to reading `fog_params.z` raw would take a NEGATIVE sun weight at
-    /// night and BRIGHTEN every shadowed fragment (`1 − occ·negative > 1`), which reads as a
-    /// glowing patch under a tree, not as a broken decode. `static_gx.wgsl` is this crate's own
-    /// receiver, so it is the copy a `benilla-world` test can see; `terrain.wgsl` and
-    /// `wow_model.wgsl` are `benilla-assets`' and are covered by the naga probes.
+    /// MONKEY (moon shadows): the SIGNED shadow lane has ONE decode, `scene.wgsl`'s
+    /// `sun_shadow_weight` / `moon_shadow_weight` (M2), and every receiver asks it. The packer
+    /// ([`pack_shadow_lane`]) and that decode are two declarations of one encoding, and a drift is
+    /// not a build error: a raw read of the lane would take the MOON's negative weight as the sun's
+    /// at night and BRIGHTEN every shadowed fragment (`1 − occ·negative > 1`), a glowing patch
+    /// under a tree rather than a broken decode.
     #[test]
-    fn the_static_gx_receiver_decodes_the_signed_shadow_lane() {
-        let src = include_str!("../shaders/static_gx.wgsl");
-        for call in [
-            "shadow_hook::sun_shadow_w(wow_light.fog_params.z)",
-            "shadow_hook::moon_shadow_w(wow_light.fog_params.z)",
+    fn the_signed_shadow_lane_has_one_decode() {
+        let scene = include_str!("../../../benilla-assets/src/shaders/scene.wgsl");
+        for decode in [
+            "fn sun_shadow_weight() -> f32 {\n    return max(blob.frame.fog_params.z, 0.0);",
+            "fn moon_shadow_weight() -> f32 {\n    return max(-blob.frame.fog_params.z, 0.0);",
         ] {
             assert!(
-                src.contains(call),
-                "static_gx.wgsl no longer decodes the signed shadow lane through `{call}` — a raw \
-                 read of `fog_params.z` takes the MOON's negative weight as the sun's and brightens \
-                 what it should darken"
+                scene.contains(decode),
+                "scene.wgsl no longer decodes the signed shadow lane as `{decode}`"
             );
         }
+        let gx = include_str!("../shaders/static_gx.wgsl");
+        assert!(
+            !gx.contains("fog_params"),
+            "static_gx.wgsl reads the shadow lane itself: ask scene::sun_shadow_weight()"
+        );
     }
 
     /// GOLDEN — MONKEY (moon shadows): the SIGNED `fog_params.z` pack, both ends.
@@ -2124,7 +2124,7 @@ mod tests {
     /// The lane is one float carrying two mutually-exclusive weights by sign, so the round trip has
     /// to be exact in both directions — a lossy pack here is a shadow that is silently the wrong
     /// strength, or (worse) a moon weight leaking into the day arm. [`unpack_shadow_lane`] is the
-    /// transcription of `shadow_hook.wgsl`'s two decodes; if the WGSL and this drift, the assertion
+    /// transcription of `scene.wgsl`'s two decodes; if the WGSL and this drift, the assertion
     /// that a moon frame reads zero on the sun's decode is the one that fires.
     #[test]
     fn the_signed_shadow_lane_round_trips_both_weights() {

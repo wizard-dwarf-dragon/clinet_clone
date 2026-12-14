@@ -11,7 +11,7 @@ use benilla_assets::materials::WowModelMaterial;
 
 /// One booth light: its own copy of the shared-light storage buffer, written once at startup so a
 /// booth reads the same at noon, midnight or in fog. `variants` caches each world material's twin,
-/// an exact clone with only `light_buf` swapped.
+/// an exact clone with only `scene_light` swapped.
 #[derive(Default)]
 pub(super) struct BoothRig {
     pub(super) buffer: Option<bevy::render::render_resource::Buffer>,
@@ -116,7 +116,7 @@ pub(crate) fn material_variant(
     benilla_world::model_render::lazy::realize(materials, world.id());
     let mat = materials.get(world)?;
     let mut twin = mat.clone();
-    twin.extension.light_buf = buffer.clone();
+    twin.extension.scene_light = buffer.clone();
     if fog == VariantFog::Off {
         // Fog off, keeping every pipeline marker `specialize` keys on (bits 0-3 and the multiply
         // markers, bits 7-8); the mask belongs to `model_render`, next to the packer.

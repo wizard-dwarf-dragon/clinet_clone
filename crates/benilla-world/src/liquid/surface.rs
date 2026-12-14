@@ -1599,7 +1599,7 @@ pub(super) fn setup_liquid(
                             1.0
                         },
                     ),
-                    light_buf: world_assets.shared_light.clone(),
+                    scene_light: world_assets.shared_light.clone(),
                     // The per-building magma palette; `Vec4::ONE` for everything else.
                     tint: tone.tint(own_sheet.is_some()),
                 },

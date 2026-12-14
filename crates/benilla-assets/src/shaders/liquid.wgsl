@@ -18,14 +18,15 @@
     },
     mesh_view_bindings::{view, globals},
 }
-// MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
-#import benilla::monkey_frame
 // The sun's shadow map (the same fetch every surface reads).
 #import benilla::shadow_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission and magma fog resistance.
 #import benilla::emissive_hook
+// M2: the scene's shared inputs (frame light, the point table, fog, the water swatches); bound in
+// this material's own group.
+#import benilla::scene
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var frames: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var frames_samp: sampler;
@@ -355,7 +356,7 @@ struct WaterReflect {
     // no water is near, or the eye is under the surface); z = UV distortion; w = the plane
     // tolerance a surface must be within to take the image.
     params: vec4<f32>,
-    // The sun the PLAYER CAN SEE, which is not `wow_light.light_sun`: xyz = the celestial to-sun
+    // The sun the PLAYER CAN SEE, which is not `scene::sun_travel()`: xyz = the celestial to-sun
     // direction, w = how much of it gets through (horizon x clouds x terrain — the lens flare's own
     // envelope, republished as `benilla_world::sun::SunVisibility`). Written every frame, including
     // the frames the mirror above is off.
@@ -444,29 +445,6 @@ struct LiquidParams {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> w: LiquidParams;
 
-// The prefix of the shared global light (`lighting::global_light`); it must match row for row.
-struct WowLight {
-    light_ambient: vec4<f32>,      // 0  rgb = ambient; w = Mod2x scale
-    light_diffuse: vec4<f32>,      // 1  rgb = sun diffuse; w = clamp flag
-    light_sun: vec4<f32>,          // 2  xyz = sun travel direction (to-light = −xyz)
-    light_spec: vec4<f32>,         // 3  rgb = row-9 specular colour; w = terrain shininess, unread
-    fog_color: vec4<f32>,          // 4  rgb = scene fog (block 1, gamma 0..1); w = enable (>0.5)
-    fog_params: vec4<f32>,         // 5  x = start yd; y = end yd; w = the farclip wall
-    _reserved_6_12: array<vec4<f32>, 7>, // 6-12  reserved (the retired SH sun lobe)
-    water_river: array<vec4<f32>, 2>, // 13-14 river/lake shallow, deep (IntBand 16/17); w = alpha
-    water_ocean: array<vec4<f32>, 2>, // 15-16 ocean shallow, deep (IntBand 14/15); w = alpha
-    grade: vec4<f32>,              // 17 x = the SIDN night fraction (1 overnight, 0 by day)
-    wmo_fog_color: vec4<f32>,      // 18 rgb = interior fog (block 2); w = enable
-    wmo_fog_params: vec4<f32>,     // 19 x = start yd; y = end yd
-    // 20 x = the point table's live entries; then two rows per light, `[pos.xyz, range]` and
-    // `[rgb, 0]`, the lights within 300 yd of the camera, nearest first.
-    point_count: vec4<f32>,
-    points: array<vec4<f32>, 512>,
-    // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
-    monkey: monkey_frame::MonkeyFrame,
-};
-@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
-
 struct LiquidVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
@@ -518,18 +496,13 @@ fn apply_scroll(uv: vec2<f32>) -> vec2<f32> {
 // (`0x6b6323` to `0x6b6342`) submit block 2, under the room gate `[0xca7f00]`: `w.kind.z` is its
 // static half (`MOGI & 0x48`), `room_fog` the per-frame half.
 fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
-    var fog_color = wow_light.fog_color;
-    var fog_span = wow_light.fog_params.xy;
-    if (w.kind.z > 0.5 && room_fog != 0u) {
-        fog_color = wow_light.wmo_fog_color;
-        fog_span = wow_light.wmo_fog_params.xy;
-    }
-    if (fog_color.w <= 0.5) {
+    let fog = scene::fog_for(w.kind.z > 0.5 && room_fog != 0u);
+    if (!fog.on) {
         return rgb;
     }
     // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
-    return fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, world_pos, view.world_position,
-        true, wow_light.monkey);
+    return fog_hook::apply_fog(rgb, fog.color, fog.span, world_pos, view.world_position,
+        true, scene::settings());
 }
 
 // ── The water ──────────────────────────────────────────────────────────────────────────────────
@@ -4253,7 +4226,7 @@ fn water_surface_s2(
 // One normalised GGX lobe per body on the surface's roughness tensor, which already holds every
 // slope the pixel does not resolve, so the path is a crisp glitter near the eye and widens into a
 // sheen with distance, gusts and the wind. The bodies are the visible ones (`water_reflect.sun`,
-// `.moon`); their light is the celestial tint (`wow_light.light_spec`, IntBand row 9, which tints
+// `.moon`); their light is the celestial tint (`scene::sun_specular()`, IntBand row 9, which tints
 // both discs) times a radiance over the display's white and the disc's solid angle; each is
 // reached as its lane's `w` says and seen through the pixel's open reflected sky.
 
@@ -4380,7 +4353,7 @@ fn wg_glints_hdr(
         return vec3<f32>(0.0);
     }
     let weight = water_reflect.look.composite.y / WG_GLINT_WEIGHT_REF;
-    let tint = water_dec(wow_light.light_spec.rgb);
+    let tint = water_dec(scene::sun_specular());
     var c = vec3<f32>(0.0);
     let reach = pv_glint_reach();
     if (reach > 0.0) {
@@ -4518,7 +4491,7 @@ fn floor_occ_plane(uv_look: vec2<f32>) -> FloorOcc {
 /// fog span `fog_span`. The shared law (fog_hook.wgsl), so these terms and `apply_fog` cannot
 /// drift apart.
 fn fog_law(p: vec3<f32>, eye: vec3<f32>, fog_span: vec2<f32>) -> f32 {
-    return fog_hook::fog_modern_survival(fog_span, length(p - eye), p.y, wow_light.monkey.fog_a);
+    return fog_hook::fog_modern_survival(fog_span, length(p - eye), p.y, scene::settings().fog_a);
 }
 
 /// The fog on a surface point: `g` its colour (gamma), `f` the share of the surface that stays.
@@ -4533,17 +4506,12 @@ struct WaterFog {
 /// MONKEY (p0 fog hook): through `fog_sample`, the same call `apply_fog` makes, so the water's
 /// own terms fog by the law the rest of the scene uses — colour and survival both.
 fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
-    var colour = wow_light.fog_color;
-    var span = wow_light.fog_params.xy;
-    if (w.kind.z > 0.5 && room_fog != 0u) {
-        colour = wow_light.wmo_fog_color;
-        span = wow_light.wmo_fog_params.xy;
+    let fog = scene::fog_for(w.kind.z > 0.5 && room_fog != 0u);
+    if (!fog.on) {
+        return WaterFog(fog.color, 1.0);
     }
-    if (colour.w <= 0.5) {
-        return WaterFog(colour.rgb, 1.0);
-    }
-    let f = fog_hook::fog_sample(colour.rgb, span, world_pos, view.world_position.xyz, true,
-        wow_light.monkey);
+    let f = fog_hook::fog_sample(fog.color, fog.span, world_pos, view.world_position.xyz, true,
+        scene::settings());
     return WaterFog(f.rgb, f.w);
 }
 
@@ -4591,11 +4559,11 @@ fn fog_rebase(c_g: vec3<f32>, f_was: f32, f_now: f32, g: vec3<f32>) -> vec3<f32>
 /// and the eye: `x` 1, `y` the surface's. Both 1, which re-bases nothing, with the fog off, the eye
 /// below the surface (its fog is the water's, not the faces') or the lane off (`refr.z`).
 fn probe_fog_shares(dir: vec3<f32>, d_geom: f32, capture: vec3<f32>, p: vec3<f32>) -> vec2<f32> {
-    let fog = wow_light.fog_color;
-    if (fog.w <= 0.5 || water_reflect.look.body.refr.z < 0.5 || view.world_position.y <= p.y) {
+    let fog = scene::fog();
+    if (!fog.on || water_reflect.look.body.refr.z < 0.5 || view.world_position.y <= p.y) {
         return vec2<f32>(1.0);
     }
-    let span = wow_light.fog_params.xy;
+    let span = fog.span;
     if (d_geom > 9000.0) {
         return vec2<f32>(1.0, fog_law(p, view.world_position.xyz, span));
     }
@@ -4611,7 +4579,7 @@ fn probe_fog_shares(dir: vec3<f32>, d_geom: f32, capture: vec3<f32>, p: vec3<f32
 /// fog to the mirror's by their `shares` ([`probe_fog_shares`]), in the scene's fog, as the faces
 /// draw it.
 fn probe_refog(c_g: vec3<f32>, shares: vec2<f32>) -> vec3<f32> {
-    return fog_rebase(c_g, shares.x, shares.y, wow_light.fog_color.rgb);
+    return fog_rebase(c_g, shares.x, shares.y, scene::fog().color);
 }
 
 /// The mirror's colour `m_g` (gamma) in linear light, with the dome it drew fogged at the surface.
@@ -4658,16 +4626,15 @@ fn floor_tone(
     to_view: vec3<f32>,
 ) -> vec3<f32> {
     var lit = clamp(
-        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * (FLOOR_TONE_SUN * occ.v),
+        scene::ambient() + scene::sun_color() * (FLOOR_TONE_SUN * occ.v),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     ) * FLOOR_TONE_ALBEDO;
-    let fog = wow_light.fog_color;
-    if (fog.w > 0.5 && occ.rho_c < 0.999 && water_reflect.look.body.refr.w > 0.5) {
+    let fog = scene::fog();
+    if (fog.on && occ.rho_c < 0.999 && water_reflect.look.body.refr.w > 0.5) {
         let d = FLOOR_CONTACT_REACH * sqrt(max(occ.rho_c, 0.0) / (1.0 - occ.rho_c));
-        let f_image = fog_law(world_pos - to_view * d, view.world_position.xyz,
-            wow_light.fog_params.xy);
-        lit = mix(fog.rgb, lit, f_image);
+        let f_image = fog_law(world_pos - to_view * d, view.world_position.xyz, fog.span);
+        lit = mix(fog.color, lit, f_image);
     }
     return mix(water_dec(lit), probe_l, saturate(probe_k));
 }
@@ -5135,7 +5102,7 @@ fn body_lift(a_g: vec3<f32>, lift: f32) -> vec3<f32> {
 /// ray through the surface meets the column's floor (16 yd at most), faded at night and past the
 /// shadow range as every surface's sun shadow is.
 fn water_sun_vis(world_pos: vec3<f32>, column: f32) -> f32 {
-    let l = normalize(wow_light.light_sun.xyz);
+    let l = normalize(scene::sun_travel());
     let g = world_pos + l * (min(max(column, 0.0), 16.0) / max(-l.y, 0.2));
     let p = vec4<f32>(g, 1.0);
     return shadow_hook::realtime_shadow(
@@ -5143,8 +5110,8 @@ fn water_sun_vis(world_pos: vec3<f32>, column: f32) -> f32 {
         vec3<f32>(0.0, 1.0, 0.0),
         (view.view_from_world * p).z,
         distance(g, view.world_position),
-        wow_light.wmo_fog_params.z,
-        shadow_hook::sun_shadow_w(wow_light.fog_params.z),
+        scene::shadow_reach(),
+        scene::sun_shadow_weight(),
     );
 }
 
@@ -5208,7 +5175,7 @@ fn water_body_optics(
     // of the bed the bed's lookup reads: the straight ray's, and under `WATER_REFRACT` the
     // refracted lookup's by its weight. Where the bed drops away from the eye the path over-counts
     // the water, where it rises it under-counts.
-    let mu_s = max(-normalize(wow_light.light_sun.xyz).y, 0.0);
+    let mu_s = max(scene::to_sun().y, 0.0);
     let mu_d = max(sqrt(1.0 - (1.0 - mu_s * mu_s) * INV_IOR * INV_IOR), MU_D_MIN);
     let ci = saturate(dot(flat_n, to_view));
     let mu_v = max(sqrt(1.0 - (1.0 - ci * ci) * INV_IOR * INV_IOR), MU_D_MIN);
@@ -5374,7 +5341,7 @@ fn underside_out(
     let r_down = vec3<f32>(rd.x, -abs(rd.y), rd.z);
     let tir_base = wu_inscatter(
         r_down,
-        wu_palette(wow_light.fog_color.rgb),
+        wu_palette(scene::fog().color),
         u.sun_refr.xyz,
         u.sun_e.rgb,
         u.surface.y,
@@ -7592,7 +7559,7 @@ fn nwg_caustic_gain(
     if (!nwg_on(NWG_CAUSTICS) || !sb.known || bi.unlit || !nwg_above(world_pos)) {
         return 1.0;
     }
-    let travel = normalize(wow_light.light_sun.xyz);
+    let travel = normalize(scene::sun_travel());
     if (travel.y > -0.02) {
         return 1.0;
     }
@@ -7743,7 +7710,7 @@ fn nwg_weather_surface(s: WaterSurface, xz: vec2<f32>, fr: NwgFrame) -> WaterSur
 
 // ---- lights (SPEC-6) -----------------------------------------------------------------------------
 //
-// The packed point lights (`wow_light.points`, nearest the camera first) seen in the water: GGX on the
+// The packed point lights (`scene::point_position`/`point_color`, nearest the camera first) seen in the water: GGX on the
 // surface's roughness tensor and the lamp's own disc, so a lamp over rough water stretches into a
 // broken streak toward the eye and over calm water it is a spot. A wider, softer column on the
 // resolved low band carries the glow under the streak. A pixel considers the first
@@ -7800,7 +7767,7 @@ fn nwg_light_count(world_pos: vec3<f32>) -> u32 {
     if (!nwg_on(NWG_LIGHTS) || !nwg_above(world_pos)) {
         return 0u;
     }
-    return min(u32(max(wow_light.point_count.x, 0.0) + 0.5), NWG_LIGHTS_MAX);
+    return min(scene::point_count(), NWG_LIGHTS_MAX);
 }
 
 /// The lights' irradiance on the surface point, in terrain's units (gamma, as `point_light_sum`
@@ -7809,16 +7776,15 @@ fn nwg_pool(world_pos: vec3<f32>) -> vec3<f32> {
     let count = nwg_light_count(world_pos);
     var acc = vec3<f32>(0.0);
     for (var i = 0u; i < count; i = i + 1u) {
-        let pr = wow_light.points[2u * i];
-        let lv = pr.xyz - world_pos;
-        let range = max(pr.w, 1.0);
+        let lv = scene::point_position(i) - world_pos;
+        let range = max(scene::point_reach(i), 1.0);
         let d2 = dot(lv, lv);
         if (lv.y <= 0.0 || d2 >= range * range) {
             continue;
         }
         let d = sqrt(d2);
         let fade = 1.0 - smoothstep(0.75 * range, range, d);
-        acc += wow_light.points[2u * i + 1u].rgb * (nwg_light_atten(d) * (lv.y / d) * fade);
+        acc += scene::point_color(i) * (nwg_light_atten(d) * (lv.y / d) * fade);
     }
     return acc;
 }
@@ -7869,13 +7835,13 @@ fn nwg_lamps(
     let spread = sqrt(max(a2.x, a2.y) + ta.y);
     var acc = vec3<f32>(0.0);
     for (var i = 0u; i < count; i = i + 1u) {
-        let pr = wow_light.points[2u * i];
-        let lv = pr.xyz - world_pos;
+        let pos = scene::point_position(i);
+        let lv = pos - world_pos;
         if (lv.y < 0.05) {
             continue;
         }
         // Only between the eye and the lamp, near the vertical plane through both.
-        let el = pr.xz - eye.xz;
+        let el = pos.xz - eye.xz;
         let len_el = length(el);
         let u = el / max(len_el, 1e-4);
         let along = dot(ve, u);
@@ -7891,14 +7857,14 @@ fn nwg_lamps(
         }
         let d = length(lv);
         let l = lv / d;
-        let rgb = water_dec(min(wow_light.points[2u * i + 1u].rgb, vec3<f32>(4.0)));
+        let rgb = water_dec(min(scene::point_color(i), vec3<f32>(4.0)));
         let disc = 0.25 * (NWG_LAMP_RADIUS_YD / d) * (NWG_LAMP_RADIUS_YD / d);
         let a = a2 + vec3<f32>(disc, disc, 0.0);
         let lobe = nwg_ggx(ns, to_view, l, a) + NWG_LAMP_TAIL * nwg_ggx(ns_lo, to_view, l, a + tail);
         acc += rgb * (nwg_light_atten(d) * lobe);
     }
     // Indoors (a WMO interior pool) the room's lights are on whatever the hour.
-    let night = select(mix(NWG_LAMP_DAY, 1.0, saturate(wow_light.grade.x)), 1.0, w.path.x > 1.5);
+    let night = select(mix(NWG_LAMP_DAY, 1.0, saturate(scene::night())), 1.0, w.path.x > 1.5);
     return acc * (night * water_reflect.preview.gains.y);
 }
 
@@ -8034,7 +8000,7 @@ fn nwg_crest_glow(
     let zone = select(vec3<f32>(1.0), s / max(lum, 1e-4), lum > 1e-4);
     let teal = water_dec(NWG_SSS_TEAL);
     let hue = mix(vec3<f32>(1.0), mix(teal / luma709(teal), zone, 0.5), 0.5);
-    let spec = water_dec(wow_light.light_spec.rgb);
+    let spec = water_dec(scene::sun_specular());
     let sl = luma709(spec);
     let tint = mix(vec3<f32>(sl), spec, 0.55);
     return hue * tint * (0.24 * face * face * back * near * low * sun.w * vis_b);
@@ -8063,9 +8029,9 @@ fn nwg_mist(world_pos: vec3<f32>, to_view: vec3<f32>, to_shore: f32) -> vec4<f32
         return vec4<f32>(0.0);
     }
     let wx = nwg_wx();
-    let fog = wow_light.fog_color;
-    let thick = select(0.0, 1.0 - smoothstep(NWG_MIST_FOG_YD.x, NWG_MIST_FOG_YD.y, wow_light.fog_params.y),
-        fog.w > 0.5);
+    let fog = scene::fog();
+    let thick = select(0.0, 1.0 - smoothstep(NWG_MIST_FOG_YD.x, NWG_MIST_FOG_YD.y, fog.span.y),
+        fog.on);
     let sun = water_reflect.sun;
     let sun_l = sun.xyz / max(length(sun.xyz), 1e-4);
     let low = smoothstep(-0.12, 0.0, sun_l.y) * (1.0 - smoothstep(0.08, 0.3, sun_l.y));
@@ -8081,15 +8047,15 @@ fn nwg_mist(world_pos: vec3<f32>, to_view: vec3<f32>, to_shore: f32) -> vec4<f32
     let forward = pow(saturate(dot(-to_view, sun_l)), 6.0) * low * sun.w;
     let b = water_reflect.look.body;
     let lit = b.e_sky_foam.rgb + b.e_sun_foam.rgb;
-    var colour = water_dec(fog.rgb) * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
-        + water_dec(wow_light.light_spec.rgb) * (0.9 * forward);
+    var colour = water_dec(fog.color) * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
+        + water_dec(scene::sun_specular()) * (0.9 * forward);
     if (pv_grade()) {
         // Round 3: the veil is the horizon's air, the sky's colour low in the view's bearing
         // over the fog's, not grey (it greyed Menethil's sunset bay).
         let hz_dir = normalize(vec3<f32>(-to_view.x, 0.0, -to_view.z) + vec3<f32>(1e-5, 0.0, 0.0));
         let hz = sky_floor(normalize(hz_dir + vec3<f32>(0.0, 0.05, 0.0)), 0.2);
-        colour = mix(water_dec(fog.rgb), hz, 0.6) * 0.95
-            + water_dec(wow_light.light_spec.rgb) * (0.6 * forward);
+        colour = mix(water_dec(fog.color), hz, 0.6) * 0.95
+            + water_dec(scene::sun_specular()) * (0.6 * forward);
     }
     return vec4<f32>(colour, cover);
 }
@@ -8132,9 +8098,9 @@ fn nwg_spec_hdr(
 /// knee.
 fn nwg_glow_rel(spec_shown: vec3<f32>) -> f32 {
     let b = water_reflect.look.body;
-    let scene = luma709(b.e_sky_foam.rgb + b.e_sun_foam.rgb);
+    let foam_l = luma709(b.e_sky_foam.rgb + b.e_sun_foam.rgb);
     let night = 1.0 - saturate(water_reflect.sun.w);
-    return max(luma709(spec_shown) - 3.0 * scene, 0.0) * 0.6 * night;
+    return max(luma709(spec_shown) - 3.0 * foam_l, 0.0) * 0.6 * night;
 }
 
 /// The glow's excess for the pixel: the specular the knee removed `e_spec` (already scaled by the
@@ -9063,7 +9029,7 @@ fn stylised_water(
     if (pv_on(PV_GLINT)) {
         spec_glint = wg_glints_hdr(n, to_view, to_light, to_moon, surf, wg_open, wg_lit_sky(eye_above, room_fog));
     } else {
-        spec_glint = water_dec(wow_light.light_spec.rgb)
+        spec_glint = water_dec(scene::sun_specular())
             * glint_lobe_p1(n, to_light, to_view, SPEC_POWER, lost2)
             * (gw * sun_reach)
             + water_dec(MOON_SPEC_COLOR)
@@ -9081,7 +9047,7 @@ fn stylised_water(
     let spec_l = spec_shown
         + nwg_crest_glow(world_pos, n_slide, to_view, bi.s, pv_vis_b) * ((1.0 - f_surf) * fog.f);
 #else
-    let spec_l = (water_dec(wow_light.light_spec.rgb)
+    let spec_l = (water_dec(scene::sun_specular())
         * glint_lobe_p1(n, to_light, to_view, SPEC_POWER, lost2)
         * (gw * sun_reach)
         + water_dec(MOON_SPEC_COLOR)
@@ -9550,9 +9516,9 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
 #endif
 fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // The far-clip wall, as terrain and models: discard beyond `fog_params.w` (0 disables it).
-    if (wow_light.fog_params.w > 0.0) {
+    if (scene::far_clip() > 0.0) {
         let clip_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        if (clip_z > wow_light.fog_params.w) {
+        if (clip_z > scene::far_clip()) {
             discard;
         }
     }
@@ -9626,21 +9592,21 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // the same texture on an unboosted doodad — measures 0.93 of the sheet (grom's own
         // screenshot, luminance quantiles `(206, 92, 21)` .. `(233, 190, 65)`).
         let boosted = emissive_hook::emissive_boost(
-            full, emissive_hook::EMISSIVE_MAGMA, wow_light.light_diffuse.w, 1.0);
+            full, emissive_hook::EMISSIVE_MAGMA, scene::glow_marker(), 1.0);
         let hot = select(boosted, full, own);
         return vec4<f32>(mix(fogged, hot,
-            emissive_hook::magma_fog_resist(wow_light.light_diffuse.w)), 1.0);
+            emissive_hook::magma_fog_resist(scene::glow_marker())), 1.0);
     }
 
     // V, from the authored depth byte CPU-side: clamp(byte/42) on river/lake (LUT `0xc81768`,
     // `0x68d790`, saturating near 5 yd), clamp(byte/255) on ocean (LUT `0xc7fcd8`,
     // `0x68d690`), both built in `0x68c4c0`. One V indexes colour and alpha alike.
     let depth = clamp(in.depth, 0.0, 1.0);
-    var shallow = wow_light.water_river[0];
-    var deep = wow_light.water_river[1];
+    var shallow = scene::water_swatch(0u);
+    var deep = scene::water_swatch(1u);
     if (w.kind.y > 0.5) {
-        shallow = wow_light.water_ocean[0];
-        deep = wow_light.water_ocean[1];
+        shallow = scene::water_swatch(2u);
+        deep = scene::water_swatch(3u);
     }
 
     // ---- The water ------------------------------------------------------------------------

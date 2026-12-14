@@ -9,15 +9,15 @@
 //! **Phase 3A: the depth array is a shared `Image` ASSET**, not a render-world-owned texture. The
 //! entity receiver (`wow_model.wgsl`, every unit/NPC/GameObject/interior prop) has no spare bind
 //! group — a Bevy material draw sets groups 0/1/2 only — so its torch bindings ride the material's
-//! own group as `Handle<Image>` + raw `Buffer` fields (`WowModelExt::torch_depth`/`torch_buf`),
+//! own group as `Handle<Image>` + raw `Buffer` fields (`scene_shadow_atlas`/`scene_shadow_table`, `benilla_assets::scene_material!`),
 //! and `AsBindGroup` resolves a `Handle<Image>` through `RenderAssets<GpuImage>`. So the image
 //! ([`TorchDepthImage`]) is created ONCE at app startup in the main world (always — an absent image
 //! would stall every model material's bind group and blank every model), extracted here, and BOTH
 //! receivers read the same `GpuImage`: the depth node renders into per-layer views of its texture,
 //! static_gx binds its D2Array view, the material binds the same view + the image's comparison
-//! sampler. The 16-fixture table gets the same treatment ([`SharedTorchBuffer`]: one raw buffer,
-//! rewritten in place every frame from [`TorchShadowViews`] with the SAME [`TorchTableUniform`]
-//! bytes static_gx's group-3 uniform carries).
+//! sampler. The table gets the same treatment ([`SharedTorchBuffer`]: one raw storage buffer,
+//! rewritten in place every frame from [`TorchShadowViews`]), and every receiver binds that one
+//! buffer as the scene inputs' light-shadow table (`benilla_assets::scene_inputs`, binding 93).
 //!
 //! Reverse-Z throughout (the whole engine is — `capture::depth_probe`): the depth pass clears to 0.0
 //! (= far), keeps the nearest surface with `GreaterEqual`, and the comparison sampler is `GreaterEqual`
@@ -67,7 +67,7 @@ use bevy::math::Affine3A;
 const ATLAS_STATIC_PAGES: u32 = 4;
 const ATLAS_LAYERS: u32 = ATLAS_STATIC_PAGES + 1;
 /// The live page's layer, and its face edge: live rank r's six faces are a 3×2 block of
-/// [`LIVE_FACE`]² squares, two blocks per row (`shadow_hook::torch_face_rect` mirrors this).
+/// [`LIVE_FACE`]² squares, two blocks per row (`light_shadow::torch_face_rect` mirrors this).
 const LIVE_PAGE: u32 = ATLAS_STATIC_PAGES;
 const LIVE_FACE: u32 = 512;
 /// The array's edge while no light-shadow lane is switched on ([`TorchDepthWanted`]): every
@@ -88,14 +88,14 @@ pub(crate) const TORCH_MOVING_MAX: usize = 2;
 const STATIC_REBUILDS_PER_FRAME: usize = 4;
 pub(crate) const CUBE_FACES: usize = 6;
 /// MONKEY (torch caster reach): the cube's far plane and its caster gather radius (yd).
-/// `interior_reach` caps a light's reach at 48 yd. Mirrored in `shadow_hook::TORCH_FAR`.
+/// `interior_reach` caps a light's reach at 48 yd. Mirrored in `light_shadow::TORCH_FAR`.
 pub const TORCH_RANGE: f32 = 48.0;
 /// Each cube face's FOV: 90° plus a hair, so a direction exactly on a face border still lands
 /// inside the face the shader picks for it, and an atlas tap clamped to the face's edge texel
-/// still reads this face's own content. Mirrored in `shadow_hook::TORCH_FACE_FOV`.
+/// still reads this face's own content. Mirrored in `light_shadow::TORCH_FACE_FOV`.
 pub const TORCH_FACE_FOV: f32 = std::f32::consts::FRAC_PI_2 + 0.02;
-/// MODERN (lighting, step B2): count (16 B) + 128 × [`TorchLightRec`] (48 B). All three WGSL
-/// `TorchTable` copies and render.rs MUST agree with this.
+/// MODERN (lighting, step B2): count (16 B) + 128 × [`TorchLightRec`] (48 B). `light_shadow.wgsl`'s
+/// one `TorchTable` MUST agree with this.
 pub(crate) const TORCH_TABLE_BYTES: u64 = 16 + 48 * MAX_TORCH_MAPS as u64;
 
 /// MONKEY (torch owner exclusion): WHO a light belongs to — the identity a caster gather uses to
@@ -292,7 +292,7 @@ impl Default for TorchShadowViews {
 /// startup by [`new_torch_shared`] (always — regardless of the interior-shadow cvars — because
 /// every model material binds it; a missing image would stall every material's bind group),
 /// inserted in the main world so material construction can clone the handle, and cloned into the
-/// render world so the depth node and static_gx's group-3 prepare can look its `GpuImage` up. The
+/// render world so the depth node and static_gx's scene-group prepare can look its `GpuImage` up. The
 /// image under it is 1×1 a layer until a shadow lane is switched on ([`size_torch_depth`]).
 #[derive(Resource, Clone, ExtractResource)]
 pub struct TorchDepthImage(pub Handle<Image>);
@@ -304,7 +304,7 @@ pub struct TorchDepthImage(pub Handle<Image>);
 pub struct TorchDepthWanted(pub bool);
 
 /// MONKEY (torch shadows Phase 3A): the shared 16-fixture torch TABLE buffer — 6416 bytes of
-/// [`TorchTableUniform`] (`STORAGE | COPY_DST`), the entity receiver's `torch_table` at material
+/// [`TorchTable`] (`STORAGE | COPY_DST`), the entity receiver's `torch_table` at material
 /// binding 93. Created once beside [`TorchDepthImage`], cloned into every model material, and
 /// rewritten in place every frame by [`upload_torch_table`] (render world, `PrepareResources`) —
 /// the exact pattern of the shared light buffer (`lighting::global_light::upload_light`).
@@ -430,7 +430,7 @@ fn size_torch_depth(
 /// MODERN (lighting, step B2): one light's record in the receivers' table: its position and
 /// cross-fade weight, then its atlas record — `a` = faces 0..3, `b.xy` = faces 4..5 (each
 /// [`super::torch_atlas::FaceLoc::packed`]), `b.z` = face edge, `b.w` = live rank + 1 (0 = static).
-/// Decoded by `shadow_hook::torch_face_rect`.
+/// Decoded by `light_shadow::torch_face_rect`.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct TorchLightRec {
@@ -439,17 +439,17 @@ pub(crate) struct TorchLightRec {
     b: [u32; 4],
 }
 
-/// MODERN (lighting, step B2): the receivers' table, byte-identical in static_gx (uniform, std140)
-/// and wow_model/terrain (storage, std430): count (x high-water slot count, y soft × 100, z the
+/// MODERN (lighting, step B2): the light-shadow table every receiver reads
+/// (`light_shadow.wgsl`'s `TorchTable`, a storage binding): count (x high-water slot count, y soft × 100, z the
 /// live page, w reserved), then one [`TorchLightRec`] per slot. An unready slot has weight 0.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct TorchTableUniform {
+pub(crate) struct TorchTable {
     count: [u32; 4],
     cubes: [TorchLightRec; MAX_TORCH_MAPS],
 }
 
-const _: () = assert!(std::mem::size_of::<TorchTableUniform>() as u64 == TORCH_TABLE_BYTES);
+const _: () = assert!(std::mem::size_of::<TorchTable>() as u64 == TORCH_TABLE_BYTES);
 
 /// `soft × 100`, never 0 (a zero radius is four copies of one texel).
 fn pack_soft(soft: f32) -> u32 {
@@ -458,21 +458,20 @@ fn pack_soft(soft: f32) -> u32 {
 }
 
 /// The frame's packed table, written by [`prepare_torch_depth`] (which owns the atlas) and read by
-/// [`upload_torch_table`] and static_gx's group-3 bind.
+/// [`upload_torch_table`].
 #[derive(Resource)]
-pub(crate) struct TorchTablePacked(pub(crate) TorchTableUniform);
+pub(crate) struct TorchTablePacked(pub(crate) TorchTable);
 
 impl Default for TorchTablePacked {
     fn default() -> Self {
-        Self(TorchTableUniform::zeroed())
+        Self(TorchTable::zeroed())
     }
 }
 
 /// Render-world: rewrite the shared torch table in place every frame, before any draw reads it
 /// (`RenderSystems::PrepareResources` — the same stage `upload_light` writes the light blob). One
-/// MONKEY (static torch cache): 6416-byte upload per frame, independent of material count. static_gx's group-3 uniform is packed
-/// from the same [`TorchTableUniform::pack`] in `render.rs`, so the two receivers can never
-/// disagree on a fixture.
+/// upload per frame, independent of material count; every receiver (static_gx included) binds this
+/// one buffer, so they can never disagree on a light.
 fn upload_torch_table(
     queue: Res<RenderQueue>,
     buffer: Option<Res<SharedTorchBuffer>>,
@@ -480,13 +479,13 @@ fn upload_torch_table(
     // MONKEY (torch lane perf): the last bytes actually uploaded, keyed by the buffer they went to
     // (so a recreated buffer can never inherit another one's "already current" verdict), plus the
     // trace counters for the second in progress.
-    mut last: Local<Option<(BufferId, TorchTableUniform)>>,
+    mut last: Local<Option<(BufferId, TorchTable)>>,
     mut trace: Local<TorchUploadTrace>,
 ) {
     let Some(buffer) = buffer else {
         return;
     };
-    let table = packed.map_or_else(TorchTableUniform::zeroed, |p| p.0);
+    let table = packed.map_or_else(TorchTable::zeroed, |p| p.0);
     // MONKEY (torch lane perf): skip the upload when the packed bytes are identical to the ones
     // already in the buffer. A standing player in a lit room republishes the SAME 6416 bytes every
     // frame — the fixtures have not moved, the cross-fades have saturated at 1 and the projections
@@ -541,7 +540,7 @@ impl TorchUploadTrace {
 }
 
 /// The persistent render-world state that does NOT depend on the image: the comparison sampler
-/// static_gx's group 3 binds (kept as its own `GreaterEqual` sampler; the material binds the
+/// static_gx's scene group binds (kept as its own `GreaterEqual` sampler; the materials bind the
 /// image's, which is built from the same descriptor). Built once in [`RenderStartup`].
 #[derive(Resource)]
 pub(crate) struct TorchDepthTargets {
@@ -549,7 +548,7 @@ pub(crate) struct TorchDepthTargets {
 }
 
 impl TorchDepthTargets {
-    /// The `GreaterEqual` comparison sampler for the static_gx group-3 shadow lookup.
+    /// The `GreaterEqual` comparison sampler static_gx's scene group binds.
     pub(crate) fn sampler(&self) -> &Sampler {
         &self.sampler
     }
@@ -811,7 +810,7 @@ fn prepare_torch_depth(
             }
         }
     }
-    let mut table = TorchTableUniform::zeroed();
+    let mut table = TorchTable::zeroed();
     table.count[2] = LIVE_PAGE;
     // MONKEY (static torch cache): fail closed until every prerequisite for this frame exists.
     if let Some(views) = views.as_mut() {
@@ -1740,8 +1739,8 @@ mod tests {
     // MODERN (lighting, step B2): protect uniform/storage byte agreement with the receivers.
     #[test]
     fn torch_table_layout() {
-        assert_eq!(std::mem::size_of::<TorchTableUniform>(), 6160);
-        assert_eq!(std::mem::offset_of!(TorchTableUniform, cubes), 16);
+        assert_eq!(std::mem::size_of::<TorchTable>(), 6160);
+        assert_eq!(std::mem::offset_of!(TorchTable, cubes), 16);
         assert_eq!(std::mem::size_of::<TorchLightRec>(), 48);
         assert_eq!(std::mem::offset_of!(TorchLightRec, a), 16);
         assert_eq!(std::mem::offset_of!(TorchLightRec, b), 32);

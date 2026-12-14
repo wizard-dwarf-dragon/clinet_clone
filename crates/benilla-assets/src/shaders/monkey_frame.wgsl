@@ -2,9 +2,9 @@
 
 // MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 21 rows (336 B) appended to
 // the shared light buffer right after the point-light table (`lighting::global_light`, packed from
-// the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). Every receiver's `WowLight` mirror
-// declares it as `monkey: monkey_frame::MonkeyFrame` after `points`, so the offsets of everything
-// before it never move. All zero = no visual change: every reader treats zero as "feature off".
+// the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). `scene_layout.wgsl` declares it once,
+// as `settings` after the point table, so the offsets of everything before it never move; shaders
+// read it through `scene::settings()`. All zero = no visual change: every reader treats zero as "feature off".
 //
 // Coordinates are Bevy world space (Y up, 1 unit = 1 yd), the space of the receivers'
 // `world_position`: WoW `(x, y, z)` is Bevy `(-y, z, -x)` (`benilla_assets::coords::wow_to_bevy`).

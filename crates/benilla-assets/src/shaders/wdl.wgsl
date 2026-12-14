@@ -17,10 +17,10 @@
     mesh_view_bindings::view,
 }
 
-// MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
-#import benilla::monkey_frame
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
+// M2: the scene's shared inputs (the farclip wall, the fog); bound in this material's own group.
+#import benilla::scene
 
 /// How far the band reaches inside the far-clip wall: the reference's far-band near plane
 /// `farclip - 33.0` (`[0x8101b0]`, about one WDL outer cell).
@@ -29,23 +29,6 @@ const WDL_OVERLAP: f32 = 33.0;
 /// Keeps the band strictly behind a world fragment exactly at the wall (`GreaterEqual` passes a
 /// tie); multiplicative, so it never crosses zero into the sky.
 const WDL_DEPTH_PUSH: f32 = 0.999;
-
-// The shared global light (`lighting::global_light`), mirrored up to the rows WDL reads. Rows 4
-// and 5 are the scene fog block, right by construction: the horizon band is never inside a WMO.
-struct WowLight {
-    _light_ambient: vec4<f32>, // 0
-    _light_diffuse: vec4<f32>, // 1
-    _light_sun: vec4<f32>,     // 2
-    _light_spec: vec4<f32>,    // 3
-    fog_color: vec4<f32>,      // 4 rgb = Light.dbc row 7 (gamma 0..1); w = enable (>0.5 ⇒ blend)
-    fog_params: vec4<f32>,     // 5 x/y = the SCENE fog start/end yd (unread here — the hull has its own pair); z = the signed directional-shadow weight (MONKEY moon shadows: +sun / -moon; unread here); w = farclip wall (0 ⇒ off)
-    // MONKEY (p0 MonkeyFrame): rows 6-20 and the point table, unread here, so the block lines up.
-    _rows_6_20: array<vec4<f32>, 15>,
-    _points: array<vec4<f32>, 512>,
-    // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
-    monkey: monkey_frame::MonkeyFrame,
-};
-@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
 
 struct WdlVsOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -71,7 +54,7 @@ fn vertex(in: Vertex) -> WdlVsOut {
 fn fragment(in: WdlVsOut) -> WdlFsOut {
     // Planar eye-z, not radial: the band's near plane is a projection plane.
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-    let farclip = w.fog_params.w;
+    let farclip = scene::far_clip();
 
     // The near plane is `farclip - 33`, not the wall: the overlap closes the coarse-vs-fine seam.
     if (farclip > 0.0 && eye_z < farclip - WDL_OVERLAP) {
@@ -81,12 +64,13 @@ fn fragment(in: WdlVsOut) -> WdlFsOut {
     // White vertex diffuse under the hull's own fog pair, saturated beyond one yard: the flat fog
     // colour, never the scene fog distances. With fog off the reference shows the bare white hull.
     var rgb = vec3<f32>(1.0);
-    if (w.fog_color.w > 0.5) {
-        rgb = w.fog_color.xyz;
+    let fog = scene::fog();
+    if (fog.on) {
+        rgb = fog.color;
         // MONKEY (p0 fog hook): the hull's own pair (start 0, end 1 yd) through the shared law, so
         // a new fog model colours the horizon the way it colours the world; classic = the line above.
         rgb = fog_hook::apply_fog(vec3<f32>(1.0), rgb, vec2<f32>(0.0, 1.0),
-            in.world_position.xyz, view.world_position, true, w.monkey);
+            in.world_position.xyz, view.world_position, true, scene::settings());
     }
 
     var out: WdlFsOut;

@@ -48,11 +48,11 @@ pub struct WorldAssets {
     loose_root: Option<PathBuf>,
     /// Materials deduped by [`MaterialKey`].
     pub model_materials: SpatialCache<MaterialKey, Handle<WowModelMaterial>>,
-    /// The shared global-light buffer, cloned into every deduped model material's `light_buf`.
+    /// The shared global-light buffer, cloned into every deduped model material's `scene_light`.
     pub shared_light: Buffer,
     /// MONKEY (torch shadows Phase 3A): the shared torch depth image + torch table buffer, held
     /// beside `shared_light` for the same reason — cloned into every deduped model material's
-    /// `torch_depth`/`torch_buf` without threading them through the call sites.
+    /// `scene_shadow_atlas`/`scene_shadow_table` without threading them through the call sites.
     pub torch: TorchBinds,
 }
 
@@ -629,12 +629,12 @@ impl WorldAssets {
                 // MONKEY (skybox): no second stage.
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
-                light_buf: self.shared_light.clone(),
+                scene_light: self.shared_light.clone(),
                 normal_k: Vec4::ZERO,
                 normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
-                torch_depth: self.torch.depth.clone(),
-                torch_buf: self.torch.table.clone(),
+                scene_shadow_atlas: self.torch.depth.clone(),
+                scene_shadow_table: self.torch.table.clone(),
             },
         });
         self.model_materials.insert(key, handle.clone());

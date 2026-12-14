@@ -105,7 +105,7 @@ fn setup_wdl(
             ..default()
         },
         extension: WdlExt {
-            light_buf: world_assets.shared_light.clone(),
+            scene_light: world_assets.shared_light.clone(),
         },
     });
     commands.insert_resource(WdlStreamer {
@@ -250,12 +250,12 @@ fn the_far_band_stays_a_depth_pushed_backdrop() {
 fn the_far_band_is_a_fog_hull_not_a_fogged_surface() {
     let src = benilla_assets::materials::WDL_WGSL;
     assert!(
-        src.contains("rgb = w.fog_color.xyz;"),
+        src.contains("rgb = fog.color;"),
         "wdl.wgsl: the hull no longer paints the flat fog colour (the reference's own start-0 / \
          end-1.0 fog pair, saturated beyond one yard)"
     );
     assert!(
-        !src.contains("w.fog_params.x") && !src.contains("w.fog_params.y"),
+        !src.contains("fog.span"),
         "wdl.wgsl: the hull reads the SCENE fog distances again — the 33 yd overlap goes partly \
          white at low view distances"
     );

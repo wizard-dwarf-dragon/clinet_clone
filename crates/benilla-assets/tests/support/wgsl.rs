@@ -19,6 +19,8 @@ use naga_oil::compose::{
 pub const LIQUID_BASE: &[(&str, ShaderDefValue)] = &[
     ("IRRADIANCE_VOLUMES_ARE_USABLE", ShaderDefValue::Bool(true)),
     ("MATERIAL_BIND_GROUP", ShaderDefValue::UInt(3)),
+    // Ours: the scene inputs sit in the material's own group (`scene_inputs::set_scene_group`).
+    ("SCENE_GROUP", ShaderDefValue::UInt(3)),
     ("MESH_PIPELINE", ShaderDefValue::Bool(true)),
     ("MULTIPLE_LIGHTMAPS_IN_ARRAY", ShaderDefValue::Bool(true)),
     ("MULTIPLE_LIGHT_PROBES_IN_ARRAY", ShaderDefValue::Bool(true)),

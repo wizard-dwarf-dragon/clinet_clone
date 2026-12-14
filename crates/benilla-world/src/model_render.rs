@@ -430,7 +430,7 @@ fn model_material_impl(
                 // MONKEY (skybox): no second stage.
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
-                light_buf: light.clone(),
+                scene_light: light.clone(),
                 // x a normal map is bound; y GFX (parallax): the batch marches its alpha.
                 normal_k: Vec4::new(
                     if normal_tex.is_some() { 1.0 } else { 0.0 },
@@ -440,8 +440,8 @@ fn model_material_impl(
                 ),
                 normal_texture: normal_tex,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
-                torch_depth: torch.depth.clone(),
-                torch_buf: torch.table.clone(),
+                scene_shadow_atlas: torch.depth.clone(),
+                scene_shadow_table: torch.table.clone(),
             },
         },
     );
@@ -605,12 +605,12 @@ pub fn zfill_material(
                 // MONKEY (skybox): no second stage.
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
-                light_buf: light.clone(),
+                scene_light: light.clone(),
                 normal_k: Vec4::ZERO,
                 normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
-                torch_depth: torch.depth.clone(),
-                torch_buf: torch.table.clone(),
+                scene_shadow_atlas: torch.depth.clone(),
+                scene_shadow_table: torch.table.clone(),
             },
         },
     );

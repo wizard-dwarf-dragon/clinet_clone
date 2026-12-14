@@ -12,38 +12,17 @@
 // - BLEND_MOD2X:    (rgb, 1) under (Dst, Src) = `2·src·dst`, rain's state; reads no alpha.
 
 #import bevy_render::view::View
-// MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
-#import benilla::monkey_frame
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
 #import benilla::emissive_hook
-
-// Prefix of `lighting::global_light`'s buffer; keep in sync with wow_model.wgsl's copy.
-struct WowLight {
-    light_ambient: vec4<f32>,
-    light_diffuse: vec4<f32>,
-    light_sun: vec4<f32>,
-    light_spec: vec4<f32>,
-    fog_color: vec4<f32>,  // rgb row-7 fog (gamma); w = enable (>0.5)
-    // MONKEY (moon shadows): `.z` is the SIGNED directional-shadow weight (+sun / -moon, see
-    // `global_light::pack_shadow_lane`) - unread here, but the old "linear-lighting A/B flag"
-    // note was stale twice over and a lane this shader mirrors should not misname it.
-    fog_params: vec4<f32>, // x=start y=end z=signed shadow weight w=farclip wall
-    _reserved_6_12: array<vec4<f32>, 7>, // rows 6-12: reserved (the retired SH sun lobe)
-    _water: array<vec4<f32>, 4>,
-    grade: vec4<f32>,
-    // MONKEY (p0 MonkeyFrame): rows 18-20 and the point table, unread here, so the block lines up.
-    _rows_18_20: array<vec4<f32>, 3>,
-    _points: array<vec4<f32>, 512>,
-    // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
-    monkey: monkey_frame::MonkeyFrame,
-};
+// M2: the scene's shared inputs (sun, sky, fog, the farclip wall); the light blob is bound in this
+// pass's group 1 (`SCENE_GROUP`, particles/render.rs), beside the effect's own bindings.
+#import benilla::scene
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(1) @binding(0) var effect_texture: texture_2d<f32>;
 @group(1) @binding(1) var effect_sampler: sampler;
-@group(1) @binding(2) var<storage, read> wow_light: WowLight;
 // Per-draw params. `fog`: x the fog colour policy, `0x70baf0`'s per-blend table (0 off for file
 // flag 0x8, 1 scene, 2 black for Add, 3 white for Mod, 4 grey for Mod2x); y rain's forced fog, zw
 // its start and end. `clip`: the target rect in pixels (min.xy, max.xy), the whole target when
@@ -120,7 +99,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The hard farclip wall (the live `farclip`, 177 to 777 yd): the reference's far plane clips
     // effects and ours is farther, so every world shader discards. The fog ends by the farclip, so
     // this cuts only fog.
-    if (wow_light.fog_params.w > 0.0 && in.view_z > wow_light.fog_params.w) {
+    if (scene::far_clip() > 0.0 && in.view_z > scene::far_clip()) {
         discard;
     }
     // Texture bytes × authored vertex colour in gamma space; `view.mip_bias` is the render-scale
@@ -140,10 +119,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // its blend is not Mod or Mod2x (`0x70bb00`): the fixed-function matte with N = world up for
     // the whole draw, as `0x7b3fd0` takes the normal from view row 2 and `0x71bce0` moves the
     // light into that frame, so N·L holds as the camera orbits. Bevy +Y is WoW +Z.
-    let L = -normalize(wow_light.light_sun.xyz);
+    let L = scene::to_sun();
     let N = vec3<f32>(0.0, 1.0, 0.0);
     let lit = clamp(
-        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * max(dot(N, L), 0.0),
+        scene::ambient() + scene::sun_color() * max(dot(N, L), 0.0),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
@@ -151,13 +130,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 #endif
     // Scene fog: the world's fog (fog_hook.wgsl) before the blend; only its colour follows the
     // per-blend policy in `wow_params.fog.x`.
-    if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-        var fog_rgb = wow_light.fog_color.xyz;
+    let fog = scene::fog();
+    if (fog.on && wow_params.fog.x > 0.5) {
+        var fog_rgb = fog.color;
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
         else if (wow_params.fog.x > 3.5) { fog_rgb = RAIN_FOG_GREY; }
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, wow_light.fog_params.xy, in.world_pos,
-            view.world_position, wow_params.fog.x < 1.5, wow_light.monkey);
+        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_pos,
+            view.world_position, wow_params.fog.x < 1.5, scene::settings());
     }
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.
@@ -170,7 +150,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Premultiplied in gamma, so stacked quads sum like the reference's bytes.
     // MONKEY (post): boost before the additive framebuffer blend, never after the stack.
     return vec4<f32>(emissive_hook::emissive_boost(
-        rgb * c.a, emissive_hook::EMISSIVE_PARTICLE_ADD, wow_light.light_diffuse.w, 1.0), 0.0);
+        rgb * c.a, emissive_hook::EMISSIVE_PARTICLE_ADD, scene::glow_marker(), 1.0), 0.0);
 #else
 #ifdef BLEND_OPAQUE
     return vec4<f32>(rgb, 1.0);

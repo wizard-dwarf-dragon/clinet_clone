@@ -18,8 +18,6 @@
 #import benilla::shadow_hook
 // GFX (moonlight): the additive moon term.
 #import benilla::moonlight_hook
-// MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
-#import benilla::monkey_frame
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
@@ -32,6 +30,10 @@
 #import benilla::parallax_hook
 // MODERN (lighting): the shared linear light recipe.
 #import benilla::light_hook
+// M2: the scene's shared inputs (frame light, point lights and their shadows, fog, rain shelter)
+// and the per-model rows (rig tables, palettes, mat-anim, waterlines) on the same buffer.
+#import benilla::scene
+#import benilla::model_regions
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -55,7 +57,7 @@ struct ModelParams {
     tint: vec4<f32>,
     // WMO glass, 0 on M2: xyz = the MOMT SIDN (0x10) emissive (gamma /255), w reserved.
     sidn: vec4<f32>,
-    // Rows of `wow_light.matanim`, 0 = identity: x = UV scroll, y = tint, z = texture-transform
+    // Rows of `model_regions::mat_anim`, 0 = identity: x = UV scroll, y = tint, z = texture-transform
     // affine, w = the UI tile's cell clip.
     anim_slots: vec4<f32>,
     // MONKEY (skybox): stage 1 of a two-texture batch: x = 0 none / 1 Mod / 2 Mod2x, z/w = the
@@ -71,78 +73,6 @@ struct ModelParams {
 @group(#{MATERIAL_BIND_GROUP}) @binding(95) var stage1_sampler: sampler;
 // GFX (normal maps): green-down tangent-space normal map, sampled with the base colour sampler.
 @group(#{MATERIAL_BIND_GROUP}) @binding(96) var normal_texture: texture_2d<f32>;
-
-// The shared global light (lighting::global_light): ONE storage buffer every material reads,
-// updated once a frame in place. Shared with terrain.wgsl, static_gx.wgsl and the rest, which bind
-// the same buffer by its prefix.
-struct WowLight {
-    light_ambient: vec4<f32>, // rgb ambient; w = Mod2x scale
-    light_diffuse: vec4<f32>, // rgb sun diffuse; w = clamp-light flag (>0.5 ⇒ saturate)
-    light_sun: vec4<f32>,     // xyz sun travel dir (to-light = −xyz); w = directional enable
-    light_spec: vec4<f32>,    // terrain's specular (w = its shininess); unread here
-    fog_color: vec4<f32>,     // rgb row-7 fog (gamma); w = enable (>0.5)
-    fog_params: vec4<f32>,    // x=start y=end z=signed +sun / -moon shadow weight w=farclip wall
-    // Rows 6-12: reserved (the retired 1.12 SH sun lobe; M compacts the layout).
-    _reserved_6_12: array<vec4<f32>, 7>,
-    _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
-    // x = the SIDN night fraction (1 overnight, 0 by day); yzw reserved.
-    grade: vec4<f32>,
-    // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
-    wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
-    wmo_fog_params: vec4<f32>,   // x = start yd; y = end yd; zw = free lanes (retired A/B dials)
-    // The dynamic point-light table (decision 0278), packed by `global_light::build_light_data`:
-    // row 20 `.x` = live entry count; then TWO rows per light — `[pos.xyz, range]`, `[rgb, lane]`.
-    // Rides this buffer (not bevy's clusterables) because the view layout exposes those to the
-    // fragment stage only, and the Gouraud term is evaluated in the VERTEX stage.
-    //
-    // MODERN (lighting, step A): ONE light list, no lanes. `[pos.xyz, reach]`: the reach in yards
-    // where the light's window reaches 0 (an authored MOLT attenuation end scaled by
-    // `interiorAttenScale`, else the source's own range). `[rgb, 0]`: the colour row's `.w` is
-    // unused.
-    point_count: vec4<f32>,
-    points: array<vec4<f32>, 512>,
-    // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
-    monkey: monkey_frame::MonkeyFrame,
-    // MONKEY (rainshelter): the rain-occlusion grid (`weather/shelter.rs`): `[origin_x, origin_z,
-    // 1/cell, active]`, `[base_y, cells per side, 0, 0]`, then one packed word a cell (wet_hook.wgsl).
-    shelter_hdr: vec4<f32>,
-    shelter_cfg: vec4<f32>,
-    shelter: array<u32, 16384>,
-    // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes`, whose
-    // 3 rows per bone are `rig_from_joint × inverse_bindpose` from the rig's own origin.
-    rig_table: array<u32, 2048>,
-    // Per rig slot: the CM2 body tint (`model+0x184/188/18c`) packed `0xFFRRGGBB` like the
-    // reference's node value (`0x60d840`: `param | 0xff000000`); 0 is identity.
-    rig_tint: array<u32, 2048>,
-    // Per rig slot: the world origin its palette rows are measured from.
-    rig_origin: array<vec4<f32>, 2048>,
-    // The mat-anim rows (size mirrored in mat_anim_table.rs), row 0 zero: a UV-scroll delta (xy),
-    // a tint delta (xyz), a texture-transform affine `[cos − 1, sin, sx − 1, sy − 1]` or a UI cell.
-    matanim: array<vec4<f32>, 2048>,
-    // Per rig slot, the straddle waterline (size mirrored in straddle.rs): x = its world height
-    // (Bevy Y), y = the side the near copy keeps (+1 above, −1 below, 0 not straddling).
-    water_clip: array<vec2<f32>, 2048>,
-    palettes: array<vec4<f32>>,
-};
-@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
-
-// The light-shadow atlas and its table (`shadow_hook::TorchTable`) on this material's own group
-// (`WowModelExt` bindings 91/92/93): the same atlas static_gx's group 3 samples. Always bound.
-@group(#{MATERIAL_BIND_GROUP}) @binding(91) var torch_depth: texture_depth_2d_array;
-@group(#{MATERIAL_BIND_GROUP}) @binding(92) var torch_samp: sampler_comparison;
-@group(#{MATERIAL_BIND_GROUP}) @binding(93) var<storage, read> torch_table: shadow_hook::TorchTable;
-
-// MODERN (lighting, step B): how much of light `i` (its index in `wow_light.points`) reaches `P`:
-// its own shadow cube, found through the slot + 1 the packer wrote into its colour row's `.w`
-// (0 = none, visibility 1); a shadow ray later.
-fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
-    let slot_plus = u32(wow_light.points[2u * i + 1u].w + 0.5);
-    if (slot_plus == 0u || slot_plus > torch_table.count.x) {
-        return 1.0;
-    }
-    return shadow_hook::light_shadow(torch_table.cubes[slot_plus - 1u], torch_table.count, P, N,
-        torch_depth, torch_samp);
-}
 
 // Vanilla M2 cutout alpha-test reference (224/255 on ≤ WotLK) — kept in sync with
 // `debug_panel::VANILLA_ALPHA_KEY_REF`. Used to re-apply the hard cutout on the distance-fade blend
@@ -184,33 +114,6 @@ struct WowVsOut {
 fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     let l2 = dot(v, v);
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
-}
-
-// MODERN (lighting, step A): every light in the table on one fragment, MIRRORED from
-// static_gx.wgsl's `scene_points` (keep in sync until M's shared bindings): one light list, no
-// lanes, no pick, each light a real one with its visibility.
-fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    let gain = wow_light.monkey.modern.w;
-    if (gain <= 0.0) {
-        return sum;
-    }
-    let count = u32(wow_light.point_count.x);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let pos_range = wow_light.points[2u * i];
-        let to_light = pos_range.xyz - P;
-        let d2 = dot(to_light, to_light);
-        if (d2 >= pos_range.w * pos_range.w) {
-            continue;
-        }
-        let c = light_hook::point_color_linear(wow_light.points[2u * i + 1u].rgb) * gain;
-        var vis = 1.0;
-        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
-            vis = point_visibility(i, P, s.n);
-        }
-        sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
-    }
-    return sum;
 }
 
 // The vertex input — bevy 0.18's `forward_io::Vertex` fields at bevy's shader locations (the
@@ -279,23 +182,23 @@ fn wow_rig_slot(instance_index: u32) -> u32 {
 // Blends the four weighted bones' palette rows into `rig_from_local`, which replaces the mesh's
 // world matrix like Bevy's `skin_model`; its translation is relative to `rig_origin[slot]`.
 fn wow_skin_model(instance_index: u32, indices: vec4<u32>, weights: vec4<f32>) -> mat4x4<f32> {
-    let base = wow_light.rig_table[wow_rig_slot(instance_index)];
+    let base = model_regions::rig_base(wow_rig_slot(instance_index));
     let b0 = 3u * (base + indices.x);
     let b1 = 3u * (base + indices.y);
     let b2 = 3u * (base + indices.z);
     let b3 = 3u * (base + indices.w);
-    let r0 = weights.x * wow_light.palettes[b0]
-        + weights.y * wow_light.palettes[b1]
-        + weights.z * wow_light.palettes[b2]
-        + weights.w * wow_light.palettes[b3];
-    let r1 = weights.x * wow_light.palettes[b0 + 1u]
-        + weights.y * wow_light.palettes[b1 + 1u]
-        + weights.z * wow_light.palettes[b2 + 1u]
-        + weights.w * wow_light.palettes[b3 + 1u];
-    let r2 = weights.x * wow_light.palettes[b0 + 2u]
-        + weights.y * wow_light.palettes[b1 + 2u]
-        + weights.z * wow_light.palettes[b2 + 2u]
-        + weights.w * wow_light.palettes[b3 + 2u];
+    let r0 = weights.x * model_regions::palette_row(b0)
+        + weights.y * model_regions::palette_row(b1)
+        + weights.z * model_regions::palette_row(b2)
+        + weights.w * model_regions::palette_row(b3);
+    let r1 = weights.x * model_regions::palette_row(b0 + 1u)
+        + weights.y * model_regions::palette_row(b1 + 1u)
+        + weights.z * model_regions::palette_row(b2 + 1u)
+        + weights.w * model_regions::palette_row(b3 + 1u);
+    let r2 = weights.x * model_regions::palette_row(b0 + 2u)
+        + weights.y * model_regions::palette_row(b1 + 2u)
+        + weights.z * model_regions::palette_row(b2 + 2u)
+        + weights.w * model_regions::palette_row(b3 + 2u);
     // r0/r1/r2 are the affine's rows; a WGSL matrix is column-major.
     return mat4x4<f32>(
         vec4<f32>(r0.x, r1.x, r2.x, 0.0),
@@ -340,7 +243,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
         vertex.joint_indices,
         vertex.joint_weights
     );
-    let frame_origin = wow_light.rig_origin[wow_rig_slot(vertex.instance_index)].xyz;
+    let frame_origin = model_regions::rig_origin(wow_rig_slot(vertex.instance_index));
 #else
     var frame_from_local = mesh_world_from_local;
     let frame_origin = mesh_world_from_local[3].xyz;
@@ -370,7 +273,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     if (m.clutter_fade.w > 0.5) {
         let world = p_cam + view.world_position;
         p_cam += wind_hook::grass_offset(
-            world, vertex.uv_b.x, vertex.uv_b.y, view.world_position, wow_light.monkey
+            world, vertex.uv_b.x, vertex.uv_b.y, view.world_position, scene::settings()
         );
     }
 #endif
@@ -381,7 +284,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     if ((u32(m.clutter_fade.z) & 16384u) != 0u && m.clutter_fade.w <= 0.5) {
         let world = p_cam + view.world_position;
         p_cam += wind_hook::tree_offset(
-            world, frame_origin, view.world_position, wow_light.monkey
+            world, frame_origin, view.world_position, scene::settings()
         );
     }
     out.world_position = vec4<f32>(p_cam + view.world_position, 1.0);
@@ -462,7 +365,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // viewport; our panes share an atlas, so the tile passes its cell as a mat-anim row
     // (`anim_slots.w`, `[min.x, min.y, max.x, max.y]` in atlas texels) and this is the scissor.
     if (m.anim_slots.w > 0.5) {
-        let r = wow_light.matanim[u32(m.anim_slots.w)];
+        let r = model_regions::mat_anim(u32(m.anim_slots.w));
         if (in.position.x < r.x || in.position.y < r.y
             || in.position.x > r.z || in.position.y > r.w) {
             discard;
@@ -470,9 +373,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
     // The far-clip wall: discard past `farclip` (`fog_params.w`, 0 = off) by planar eye depth, as
     // terrain.wgsl does.
-    if (wow_light.fog_params.w > 0.0) {
+    if (scene::far_clip() > 0.0) {
         let clip_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        if (clip_z > wow_light.fog_params.w) {
+        if (clip_z > scene::far_clip()) {
             discard;
         }
     }
@@ -480,7 +383,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The straddle split: a translucent model crossing its water plane draws on each side of the
     // water pass (the far copy has `clutter_fade.z` bit 11) and each copy keeps its half, the
     // reference's `M2UseClipPlanes` plane at the waterline. In sync with `straddle::keeps`.
-    let water_clip = wow_light.water_clip[(mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu];
+    let water_clip = model_regions::water_clip((mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu);
     if (water_clip.y != 0.0) {
         let far_copy = (u32(m.clutter_fade.z) & 2048u) != 0u;
         let keep_side = select(water_clip.y, -water_clip.y, far_copy);
@@ -502,8 +405,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     if ((u32(m.clutter_fade.z) & 4096u) != 0u) {
         vo.uv = in.uv;
     } else {
-        let uv_t = in.uv + m.sun_scale.zw + wow_light.matanim[u32(m.anim_slots.x)].xy;
-        let affine = wow_light.matanim[u32(m.anim_slots.z)];
+        let uv_t = in.uv + m.sun_scale.zw + model_regions::mat_anim(u32(m.anim_slots.x)).xy;
+        let affine = model_regions::mat_anim(u32(m.anim_slots.z));
         let d = (uv_t - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0 + affine.z, 1.0 + affine.w);
         let c = 1.0 + affine.x;
         vo.uv = vec2<f32>(0.5 + d.x * c - d.y * affine.y, 0.5 + d.x * affine.y + d.y * c);
@@ -528,7 +431,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // uniform (a material flag and the frame's depth), so the colour and the normal map take
     // explicit gradients of the UNSHIFTED footprint inside it and keep Bevy's implicit sample
     // outside it: `parallax 0` and every unmarked batch draw exactly as before.
-    let par_on = m.normal_k.y > 0.5 && wow_light.monkey.relief.z > 0.0;
+    let par_on = m.normal_k.y > 0.5 && scene::settings().relief.z > 0.0;
     // The UV the normal map reads; the sun share and the crevice term (1 = none).
     var uv_n = vec2<f32>(0.0);
     var par_sun = 1.0;
@@ -556,8 +459,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             }
         }
         let ray = parallax_hook::parallax_ray(
-            cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
-            vec2<f32>(0.02, 0.05), 48.0, -normalize(wow_light.light_sun.xyz),
+            cam_off, dpx, dpy, duvx, duvy, n_face, scene::settings().relief,
+            vec2<f32>(0.02, 0.05), 48.0, scene::to_sun(),
         );
         let hit = parallax_hook::parallax_march_flat(
             normal_texture, pbr_bindings::base_color_sampler, vo.uv, gx, gy, ray,
@@ -579,12 +482,12 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         pbr_input.material.base_color = base_color;
         // The sun march runs outdoors only, and leaves with the sun at night like the realtime
         // shadow it joins.
-        let shade = wow_light.monkey.relief_b;
+        let shade = scene::settings().relief_b;
         if (shade.x > 0.0 && m.model_flags.z < 0.5) {
             let ps = parallax_hook::parallax_self_shadow_flat(
                 normal_texture, pbr_bindings::base_color_sampler, hit, gx, gy, ray, shade.x,
             );
-            par_sun = mix(1.0, ps, shadow_hook::sun_shadow_w(wow_light.fog_params.z));
+            par_sun = mix(1.0, ps, scene::sun_shadow_weight());
         }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth_flat(
@@ -648,8 +551,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #ifdef WOW_STAGE1
 #ifdef VERTEX_UVS_B
     {
-        let t1 = wow_light.matanim[u32(m.stage1.z)];
-        let a1 = wow_light.matanim[u32(m.stage1.w)];
+        let t1 = model_regions::mat_anim(u32(m.stage1.z));
+        let a1 = model_regions::mat_anim(u32(m.stage1.w));
         let d1 = (in.uv_b + t1.xy - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0 + a1.z, 1.0 + a1.w);
         let c1 = 1.0 + a1.x;
         let uv1 = vec2<f32>(0.5 + d1.x * c1 - d1.y * a1.y, 0.5 + d1.x * a1.y + d1.y * c1);
@@ -675,7 +578,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The body tint (an aura colouring the whole model), by rig slot, 0 = identity: the material
     // ambient+diffuse colour (gx SetState(1), GL_COLOR_MATERIAL), so it multiplies the light sum
     // inside the clamp, never the emission.
-    let tint_word = wow_light.rig_tint[(fade_tag >> 19u) & 0x7ffu];
+    let tint_word = model_regions::rig_tint((fade_tag >> 19u) & 0x7ffu);
     let inst_tint = select(
         vec3<f32>(
             f32((tint_word >> 16u) & 0xffu),
@@ -701,7 +604,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 
     // --- Lighting --------------------------------------------------------------------------------
     let is_clutter = m.clutter_fade.w > 0.5;
-    let L = -normalize(wow_light.light_sun.xyz);
+    let L = scene::to_sun();
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     let n_unbent = wow_normalize(pbr_input.world_normal);
     var n_m2 = n_unbent;
@@ -711,7 +614,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     var cavity = par_occ;
 #ifdef VERTEX_UVS_A
     // `surf.x` = 0 (the `normalMaps` cvar off) skips it entirely.
-    let surf = wow_light.monkey.surf;
+    let surf = scene::settings().surf;
     if (m.normal_k.x > 0.5 && surf.x > 0.0) {
         // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
         // tangent frame from screen derivatives, since no mesh carries tangents.
@@ -759,7 +662,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             // The crevice term where nothing marched (gear, unmarked batches): the depth in the
             // map's alpha against its surroundings, as the march's occlusion reads it. Alpha 0
             // (no depth map) is level everywhere: open.
-            let occ = wow_light.monkey.relief_b.y;
+            let occ = scene::settings().relief_b.y;
             if (!par_on && occ > 0.0) {
                 let local = parallax_hook::parallax_local_depth_flat(
                     normal_texture, pbr_bindings::base_color_sampler, vo.uv,
@@ -784,17 +687,17 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     var player_moon_lit = 1.0;
     let view_z = (view.view_from_world * in.world_position).z;
     let shadow_cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-    let sun_lane_w = shadow_hook::sun_shadow_w(wow_light.fog_params.z);
-    let moon_lane_w = shadow_hook::moon_shadow_w(wow_light.fog_params.z);
+    let sun_lane_w = scene::sun_shadow_weight();
+    let moon_lane_w = scene::moon_shadow_weight();
 #ifdef WOW_RIG_SKIN
     // A skinned UNIT samples the map ONCE at its rig origin (between the feet), nudged 2.5 units
     // TOWARD the sun, and dims uniformly: the caster proxy holds a CPU-skinned copy of this very
     // body, so a per-fragment sample reads its own limbs as occluders (self-shadow speckle). Goes
     // with the GPU sun cascades (LEFTOVERS row 6, L3).
-    if (wow_light.light_sun.w > 0.5) {
-        let sun_ray = normalize(wow_light.light_sun.xyz);
+    if (scene::sun_on()) {
+        let sun_ray = normalize(scene::sun_travel());
         let anchor = vec4<f32>(
-            wow_light.rig_origin[(fade_tag >> 19u) & 0x7ffu].xyz - 2.5 * sun_ray,
+            model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu) - 2.5 * sun_ray,
             1.0,
         );
         let terms_rig = shadow_hook::realtime_shadow_moonlit(
@@ -802,10 +705,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             vec3<f32>(0.0, 1.0, 0.0),
             view_z,
             shadow_cam_dist,
-            wow_light.wmo_fog_params.z,
+            scene::shadow_reach(),
             sun_lane_w,
             moon_lane_w,
-            wow_light.monkey.misc.w,
+            scene::settings().misc.w,
         );
         // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
         player_shadow = terms_rig.x * par_sun;
@@ -818,10 +721,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         wow_normalize(in.world_normal),
         view_z,
         shadow_cam_dist,
-        wow_light.wmo_fog_params.z,
+        scene::shadow_reach(),
         sun_lane_w,
         moon_lane_w,
-        wow_light.monkey.misc.w,
+        scene::settings().misc.w,
     );
     // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
     player_shadow = terms_frag.x * par_sun;
@@ -830,11 +733,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #endif
 
     // `m.tint` plus its mat-anim delta is the animated M2Color tint.
-    let anim_tint = m.tint.rgb + wow_light.matanim[u32(m.anim_slots.y)].xyz;
+    let anim_tint = m.tint.rgb + model_regions::mat_anim(u32(m.anim_slots.y)).xyz;
     let albedo = base.rgb * anim_tint;
     // The hover/target highlight (tag bit 31): the scene's ambient added as extra light, lit or
     // unlit. Sampled live: a unit's tag has no slot to hold a colour, and the ambient moves slowly.
-    let highlight = select(vec3<f32>(0.0), wow_light.light_ambient.rgb, highlighted);
+    let highlight = select(vec3<f32>(0.0), scene::ambient(), highlighted);
     var rgb: vec3<f32>;
     if (is_emissive) {
         // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
@@ -872,7 +775,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         if (is_interior && is_wmo && m.tint.w > 0.5 && m.tint.w < 1.5) {
             sidn_w = 0.0;
         }
-        let sidn_e = m.sidn.rgb * (wow_light.grade.x * sidn_w);
+        let sidn_e = m.sidn.rgb * (scene::night() * sidn_w);
         // How indoors this fragment is: 1 for an authored indoor surface (an interior WMO group,
         // an interior MODD prop); for an entity the classifier's verdict, tag bit 14 with the
         // crossfade weight it ramps over ~half a second as the anchor crosses a portal (bits
@@ -893,11 +796,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.night_vis = player_moon;
         e.moon_vis = player_moon_lit;
         e.extra_g = sidn_e + highlight;
-        e.points_l = scene_points(light_hook::exterior_surface(e), in.world_position.xyz);
-        let moon = wow_light.monkey.moon;
+        e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
+        let moon = scene::settings().moon;
         let lin = light_hook::exterior_light(
-            e, L, wow_light.light_ambient.rgb, wow_light.light_diffuse.rgb,
-            wow_light.monkey.modern, moon.xyz,
+            e, L, scene::ambient(), scene::sun_color(),
+            scene::settings().modern, moon.xyz,
             moonlight_hook::MOON_TINT * max(moon.w, 0.0),
         );
         rgb = light_hook::linear_to_srgb_ext(lin);
@@ -916,23 +819,14 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let wet_dry = is_interior || interior_fogged || is_emissive || is_mod || is_mod2x
         || (u32(m.clutter_fade.z) & 4u) != 0u;
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
-    var wet_open = 1.0;
-    if (wow_light.monkey.wet_a.y > 0.0) {
-        let wet_st = wet_hook::shelter_taps(in.world_position.xyz, wow_light.shelter_hdr,
-            wow_light.shelter_cfg);
-        if (wet_st.live > 0.0) {
-            wet_open = 1.0 - wet_hook::shelter_amount(wet_st, wow_light.shelter[wet_st.idx.x],
-                wow_light.shelter[wet_st.idx.y], wow_light.shelter[wet_st.idx.z],
-                wow_light.shelter[wet_st.idx.w], in.world_position.y, wow_light.shelter_cfg);
-        }
-    }
+    let wet_open = scene::rain_open(in.world_position.xyz);
     let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
-        select(1.0, 0.0, wet_dry) * wet_open, wow_light.monkey);
+        select(1.0, 0.0, wet_dry) * wet_open, scene::settings());
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, player_shadow);
+            L, scene::sun_color(), scene::fog().color, player_shadow);
     }
 
     // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`
@@ -940,21 +834,16 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // 3 grey (Mod2x), 4 unfogged (render flag 0x02). Tag bit 30, not the static `model_flags.z`,
     // selects the interior triple: WMO content by the per-group `[0xca7f00]` gate on the pushes
     // `0x6b5190`/`0x6b62e0`, an entity M2 by its node's classification (`0x71c110`, `[node+0xc]`).
-    var fog_color = wow_light.fog_color;
-    var fog_span = wow_light.fog_params.xy;
-    if (interior_fogged) {
-        fog_color = wow_light.wmo_fog_color;
-        fog_span = wow_light.wmo_fog_params.xy;
-    }
+    let fog = scene::fog_for(interior_fogged);
     let fog_policy = (u32(m.clutter_fade.z) >> 4u) & 7u;
-    if (fog_color.w > 0.5 && fog_policy != 4u) {
-        var fog_rgb = fog_color.xyz;
+    if (fog.on && fog_policy != 4u) {
+        var fog_rgb = fog.color;
         if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
         else if (fog_policy == 2u) { fog_rgb = vec3<f32>(1.0); }
         else if (fog_policy == 3u) { fog_rgb = vec3<f32>(0.50196078); }
         // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog_span, in.world_position.xyz,
-            view.world_position, fog_policy == 0u, wow_light.monkey);
+        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_position.xyz,
+            view.world_position, fog_policy == 0u, scene::settings());
     }
 
 
@@ -971,7 +860,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         out_rgb = out_rgb * faded_alpha;
         // MONKEY (post): additive M2 cards become HDR before their framebuffer blend stacks them.
         out_rgb = emissive_hook::emissive_boost(
-            out_rgb, emissive_hook::EMISSIVE_M2_ADD, wow_light.light_diffuse.w, 1.0);
+            out_rgb, emissive_hook::EMISSIVE_M2_ADD, scene::glow_marker(), 1.0);
     }
     // Mod (bit 7) and Mod2x (bit 8) read no source alpha, so the fade rides the colour as in the
     // reference: texenv preset 5, `mix(prev.rgb, tex.rgb, prev.a)`, with the primary colour forced

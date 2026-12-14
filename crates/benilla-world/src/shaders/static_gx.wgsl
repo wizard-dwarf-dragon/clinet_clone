@@ -11,8 +11,6 @@
 #import benilla::shadow_hook
 // GFX (moonlight): the additive moon term.
 #import benilla::moonlight_hook
-// MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
-#import benilla::monkey_frame
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
@@ -25,37 +23,13 @@
 #import benilla::parallax_hook
 // MODERN (lighting): the shared linear light recipe.
 #import benilla::light_hook
+// M2: the scene's shared inputs (frame light, point lights and their shadows, fog, rain shelter),
+// bound as this pass's group 2 (`SCENE_GROUP`; static_gx/render.rs `scene_layout`).
+#import benilla::scene
 
 // Group 0 is Bevy's standard mesh-view bind group (view matrices, directional-light records and
-// the shadow textures the retained pass reads).
+// the shadow textures the retained pass reads). Group 1 is the cell's own; group 2 the scene's.
 
-// Prefix of lighting::global_light's buffer; field order in sync with it and wow_model.wgsl.
-struct WowLight {
-    light_ambient: vec4<f32>,
-    light_diffuse: vec4<f32>,
-    light_sun: vec4<f32>,
-    light_spec: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_params: vec4<f32>,
-    _reserved_6_12: array<vec4<f32>, 7>, // rows 6-12: reserved (the retired SH sun lobe)
-    _water: array<vec4<f32>, 4>,
-    grade: vec4<f32>,
-    wmo_fog_color: vec4<f32>,
-    wmo_fog_params: vec4<f32>,
-    // One light list (step A): each light is TWO rows — `[pos.xyz, reach yd]`, `[rgb, 0]`. No
-    // lanes: every light may light every surface in reach. wow_model.wgsl owns the full note.
-    point_count: vec4<f32>,
-    points: array<vec4<f32>, 512>,
-    // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
-    monkey: monkey_frame::MonkeyFrame,
-    // MONKEY (rainshelter): the rain-occlusion grid (`weather/shelter.rs`): `[origin_x, origin_z,
-    // 1/cell, active]`, `[base_y, cells per side, 0, 0]`, then one packed word a cell (wet_hook.wgsl).
-    shelter_hdr: vec4<f32>,
-    shelter_cfg: vec4<f32>,
-    shelter: array<u32, 16384>,
-    // The buffer's later regions (rig tables, palettes) are not mirrored here.
-}
-@group(2) @binding(0) var<storage, read> wow_light: WowLight;
 // Per-cell state (static_gx/render.rs `cell_layout`).
 struct GxCell {
     // xyz = the bake's recentring origin (0974): world = vertex + origin.
@@ -103,61 +77,9 @@ const WORD_FOLIAGE_WIND: u32 = 536870912u; // 1 << 29
 // Vanilla cutout ref (224/255) — wow_model.wgsl's VANILLA_ALPHA_KEY.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
 
-// Group 3: the light-shadow atlas and its table (`shadow_hook::TorchTable`), bound under
-// TORCH_SHADOWS, which the static_gx pipeline always sets.
-#ifdef TORCH_SHADOWS
-@group(3) @binding(0) var torch_depth: texture_depth_2d_array;
-@group(3) @binding(1) var torch_samp: sampler_comparison;
-@group(3) @binding(2) var<uniform> torch_table: shadow_hook::TorchTable;
-#endif
-
 fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     let l2 = dot(v, v);
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
-}
-
-// MODERN (lighting, step B): THE visibility question — how much of light `i` (its index in
-// `wow_light.points`) reaches `P`. The packer writes each light's shadow slot + 1 into its colour
-// row's `.w` (0 = no map); a shadow cube answers today (1 where the light has none), a shadow ray
-// later. Shadows are full: no strength floor and no distance fade.
-fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
-#ifdef TORCH_SHADOWS
-    let slot_plus = u32(wow_light.points[2u * i + 1u].w + 0.5);
-    if (slot_plus == 0u || slot_plus > torch_table.count.x) {
-        return 1.0;
-    }
-    return shadow_hook::light_shadow(torch_table.cubes[slot_plus - 1u], torch_table.count, P, N,
-        torch_depth, torch_samp);
-#else
-    return 1.0;
-#endif
-}
-
-// MODERN (lighting): every light in the table on one surface, per fragment (one light list,
-// nothing picked per vertex): `light_hook::point_light` times the `modernPoint` gain and its
-// visibility. Linear radiance.
-fn scene_points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    let gain = wow_light.monkey.modern.w;
-    if (gain <= 0.0) {
-        return sum;
-    }
-    let count = u32(wow_light.point_count.x);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let pos_range = wow_light.points[2u * i];
-        let to_light = pos_range.xyz - P;
-        let d2 = dot(to_light, to_light);
-        if (d2 >= pos_range.w * pos_range.w) {
-            continue;
-        }
-        let c = light_hook::point_color_linear(wow_light.points[2u * i + 1u].rgb) * gain;
-        var vis = 1.0;
-        if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
-            vis = point_visibility(i, P, s.n);
-        }
-        sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
-    }
-    return sum;
 }
 
 // ---- the pass ----
@@ -212,7 +134,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // MONKEY (wind): placement anchor is already baked per vertex. Only classified leaf-card
     // batches carry the bit; animated doodads were rejected before this retained path.
     if ((v.word & WORD_FOLIAGE_WIND) != 0u) {
-        let offset = wind_hook::tree_offset(world, v.anchor, view.world_position, wow_light.monkey);
+        let offset = wind_hook::tree_offset(world, v.anchor, view.world_position, scene::settings());
         world += offset;
         p_cam += offset;
     }
@@ -256,7 +178,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
 fn fragment_prepass(in: GxVsOut) {
     // The hard farclip wall, verbatim from `fragment`.
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-    if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
+    if (scene::far_clip() > 0.0 && eye_z > scene::far_clip()) {
         discard;
     }
 #ifdef GX_CUTOUT
@@ -290,7 +212,7 @@ fn fragment_prepass(in: GxVsOut) {
     var a_repeat: f32;
     var a_clamp: f32;
     var a_mixed: f32;
-    if (wow_light.monkey.relief.z > 0.0) {
+    if (scene::settings().relief.z > 0.0) {
         a_repeat = textureSampleGrad(tex_array, samp_repeat, in.uv, layer, gx, gy).a;
         a_clamp = textureSampleGrad(tex_array, samp_clamp, in.uv, layer, gx, gy).a;
         a_mixed = textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, gx, gy).a;
@@ -360,14 +282,14 @@ fn gx_normal_mapped(
     out.n = n;
     out.alpha = light_hook::ROUGHNESS_BASE * light_hook::ROUGHNESS_BASE;
     out.cavity = 1.0;
-    let surf = wow_light.monkey.surf;
+    let surf = scene::settings().surf;
     if (surf.x <= 0.0) {
         return out;
     }
     let n_slot = recs[in.word & 0xffffu].x >> RECORD_NORMAL_SHIFT;
     let n_layer = i32(max(n_slot, 1u) - 1u);
     var m: vec4<f32>;
-    if (wow_light.monkey.relief.z > 0.0) {
+    if (scene::settings().relief.z > 0.0) {
         let gb = exp2(view.mip_bias);
         m = textureSampleGrad(normal_array, samp_repeat, uv, n_layer, duvx * gb, duvy * gb);
     } else {
@@ -397,7 +319,7 @@ fn gx_normal_mapped(
     }
     nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
     out.alpha = light_hook::surface_alpha(light_hook::ROUGHNESS_BASE, nt, nc);
-    let occ = wow_light.monkey.relief_b.y;
+    let occ = scene::settings().relief_b.y;
     if (cavity_on && occ > 0.0) {
         let local = parallax_hook::parallax_local_depth(
             normal_array, samp_repeat, uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
@@ -447,11 +369,11 @@ fn gx_lit(
     e.night_vis = night_vis;
     e.moon_vis = moon_vis;
     e.extra_g = extra_g;
-    e.points_l = scene_points(light_hook::exterior_surface(e), in.world_position.xyz);
-    let moon = wow_light.monkey.moon;
+    e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
+    let moon = scene::settings().moon;
     return light_hook::linear_to_srgb_ext(light_hook::exterior_light(
-        e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
-        wow_light.light_diffuse.rgb, wow_light.monkey.modern, moon.xyz,
+        e, scene::to_sun(), scene::ambient(),
+        scene::sun_color(), scene::settings().modern, moon.xyz,
         moonlight_hook::MOON_TINT * max(moon.w, 0.0),
     ));
 }
@@ -460,7 +382,7 @@ fn gx_lit(
 fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // The hard farclip wall: per-pixel planar eye-Z, the same plane as the entity path.
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-    if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
+    if (scene::far_clip() > 0.0 && eye_z > scene::far_clip()) {
         discard;
     }
     // GFX (normal maps) / (parallax): the screen-derivative frame's inputs, taken here in uniform
@@ -484,7 +406,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // fetch is then the old `textureSampleBias`, bit for bit. With it on, every fetch is
     // `textureSampleGrad` on the UNSHIFTED footprint (render-scale bias folded in), so mip
     // selection does not jump at the relief's edges.
-    let par_on = wow_light.monkey.relief.z > 0.0;
+    let par_on = scene::settings().relief.z > 0.0;
     let gb = exp2(view.mip_bias);
     let gx = duvx * gb;
     let gy = duvy * gb;
@@ -520,8 +442,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // slide grows without bound) fade it. Up to 48 steps there: a ray along the surface
         // crosses the most texture.
         let ray = parallax_hook::parallax_ray(
-            cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
-            vec2<f32>(0.02, 0.05), 48.0, -normalize(wow_light.light_sun.xyz),
+            cam_off, dpx, dpy, duvx, duvy, n_face, scene::settings().relief,
+            vec2<f32>(0.02, 0.05), 48.0, scene::to_sun(),
         );
         let n_layer = i32(n_slot - 1u);
         let hit = parallax_hook::parallax_march(
@@ -532,13 +454,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         marched = true;
         // The sun-facing march runs wherever the sun can land (indoors too, through an opening),
         // and its shade leaves with the sun at night as the realtime shadow does.
-        let shade = wow_light.monkey.relief_b;
+        let shade = scene::settings().relief_b;
         if (shade.x > 0.0) {
             let ps = parallax_hook::parallax_self_shadow(
                 normal_array, samp_repeat, hit, n_layer, n_layer, vec2<f32>(1.0, 0.0),
                 vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray, shade.x,
             );
-            par_sun = mix(1.0, ps, shadow_hook::sun_shadow_w(wow_light.fog_params.z));
+            par_sun = mix(1.0, ps, scene::sun_shadow_weight());
         }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth(
@@ -595,7 +517,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let gn = gx_normal_mapped(in, n_geo, uv_p, dpx, dpy, duvx, duvy, !marched);
     let n_lit = gn.n;
     let cavity = select(gn.cavity, par_occ, marched);
-    let L = -normalize(wow_light.light_sun.xyz);
+    let L = scene::to_sun();
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
@@ -614,10 +536,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             n_geo,
             view_z,
             cam_dist,
-            wow_light.wmo_fog_params.z,
-            shadow_hook::sun_shadow_w(wow_light.fog_params.z),
-            shadow_hook::moon_shadow_w(wow_light.fog_params.z),
-            wow_light.monkey.misc.w,
+            scene::shadow_reach(),
+            scene::sun_shadow_weight(),
+            scene::moon_shadow_weight(),
+            scene::settings().misc.w,
         );
         // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
         world_shadow = terms.x * par_sun;
@@ -643,49 +565,35 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                     sidn_w = 0.0;
                 }
             }
-            sidn_e = sidn_rgb * (wow_light.grade.x * sidn_w);
+            sidn_e = sidn_rgb * (scene::night() * sidn_w);
             // The bloom window gain lifts only this light term, before fog.
             if ((in.word & WORD_WINDOW) != 0u) {
                 sidn_e = emissive_hook::emissive_boost(
-                    sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, wow_light.light_diffuse.w, 1.0);
+                    sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_marker(), 1.0);
             }
         }
         rgb = gx_lit(albedo, in, n_lit, gn.alpha, cavity, world_shadow, terms.y, terms.z, sidn_e);
     }
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
-    var wet_open = 1.0;
-    if (wow_light.monkey.wet_a.y > 0.0) {
-        let wet_st = wet_hook::shelter_taps(in.world_position.xyz, wow_light.shelter_hdr,
-            wow_light.shelter_cfg);
-        if (wet_st.live > 0.0) {
-            wet_open = 1.0 - wet_hook::shelter_amount(wet_st, wow_light.shelter[wet_st.idx.x],
-                wow_light.shelter[wet_st.idx.y], wow_light.shelter[wet_st.idx.z],
-                wow_light.shelter[wet_st.idx.w], in.world_position.y, wow_light.shelter_cfg);
-        }
-    }
+    let wet_open = scene::rain_open(in.world_position.xyz);
     // MONKEY (wet): rain on sky-exposed surfaces (wet_hook.wgsl); interior, unlit and dry = untouched.
     let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
         // MONKEY (fix-wet): lit WMO windows (WORD_WINDOW) are not darkened by rain either.
         select(1.0, 0.0, (in.word & (WORD_INTERIOR | WORD_UNLIT | WORD_WINDOW)) != 0u) * wet_open,
-        wow_light.monkey);
+        scene::settings());
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, world_shadow);
+            L, scene::sun_color(), scene::fog().color, world_shadow);
     }
     // The scene fog (fog_hook.wgsl); other fog modes belong to blends never admitted here. The interior triple
     // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under
     // `[0xca7f00]` (`0x6b5190` for surfaces, `0x6b62e0` for the group's doodads).
-    var fog_color = wow_light.fog_color;
-    var fog_span = wow_light.fog_params.xy;
-    if ((recs[in.word & 0xffffu].w & 16384u) != 0u) {
-        fog_color = wow_light.wmo_fog_color;
-        fog_span = wow_light.wmo_fog_params.xy;
-    }
-    if (fog_color.w > 0.5 && (in.word & WORD_FOG_OFF) == 0u) {
-        rgb = fog_hook::apply_fog(rgb, fog_color.xyz, fog_span, in.world_position.xyz,
-            view.world_position, true, wow_light.monkey);
+    let fog = scene::fog_for((recs[in.word & 0xffffu].w & 16384u) != 0u);
+    if (fog.on && (in.word & WORD_FOG_OFF) == 0u) {
+        rgb = fog_hook::apply_fog(rgb, fog.color, fog.span, in.world_position.xyz,
+            view.world_position, true, scene::settings());
     }
     // MONKEY (post): SIDN/window light crosses 1.0 only at night and when bloom is armed; the
     // gain is applied to `sidn_e` above (MONKEY fix-post).

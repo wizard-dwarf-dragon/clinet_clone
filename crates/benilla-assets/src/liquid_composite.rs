@@ -758,7 +758,7 @@ fn the_shaders_refog_is_the_mirrors() {
         "let clear = clamp(\n        (c_g - (1.0 - f_was) * g) / max(f_was, 0.2),\n        \
          vec3<f32>(0.0),\n        max(c_g, g) + vec3<f32>(0.25),\n    );",
         "return mix(c_g, mix(g, clear, f_now), smoothstep(0.2, 0.35, f_was));",
-        "return fog_rebase(c_g, shares.x, shares.y, wow_light.fog_color.rgb);",
+        "return fog_rebase(c_g, shares.x, shares.y, scene::fog().color);",
         "const FLOOR_CONTACT_REACH: f32 = 64.0;",
         "return d2 / (d2 + FLOOR_CONTACT_REACH * FLOOR_CONTACT_REACH);",
         "let d = FLOOR_CONTACT_REACH * sqrt(max(occ.rho_c, 0.0) / (1.0 - occ.rho_c));",

@@ -42,8 +42,16 @@ pub fn register_shaders(app: &mut App) {
     // (loaded eagerly so `#import benilla::shadow_hook` resolves in terrain/model/static_gx). This is
     // the ONE place the realtime directional-shadow term lives; the receivers just call into it.
     load_shader_library!(app, "shaders/shadow_hook.wgsl");
-    // MONKEY (p0 MonkeyFrame): `benilla::monkey_frame`, the struct every `WowLight` mirror declares
-    // after its point table.
+    // M2: the scene inputs, declared once. `benilla::scene` is what every shader asks (the frame's
+    // light, point lights and their shadows, fog, rain shelter); `benilla::model_regions` the
+    // per-model rows on the same buffer; `benilla::scene_layout` holds the layout and bindings
+    // both read; `benilla::light_shadow` samples the light-shadow cubes.
+    load_shader_library!(app, "shaders/light_shadow.wgsl");
+    load_shader_library!(app, "shaders/scene_layout.wgsl");
+    load_shader_library!(app, "shaders/scene.wgsl");
+    load_shader_library!(app, "shaders/model_regions.wgsl");
+    // MONKEY (p0 MonkeyFrame): `benilla::monkey_frame`, the frame settings block `scene_layout`
+    // declares after the point table.
     load_shader_library!(app, "shaders/monkey_frame.wgsl");
     // MONKEY (p0 fog hook): `benilla::fog_hook`, the one distance-fog law all seven receivers call.
     load_shader_library!(app, "shaders/fog_hook.wgsl");
@@ -125,6 +133,7 @@ impl From<&WowModelExt> for WowModelKey {
     }
 }
 
+crate::scene_material! { full:
 /// The model material's extension. Every `Vec4` uniform packs into binding 100, one buffer entry,
 /// to stay under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
 /// `ModelParams` in `wow_model.wgsl` must match the field order.
@@ -170,38 +179,7 @@ pub struct WowModelExt {
     #[texture(94)]
     #[sampler(95)]
     pub stage1_texture: Option<Handle<Image>>,
-    /// The shared global light (`lighting::global_light`), updated in place once a frame; the
-    /// vertex stage reads its point-light table, since Bevy's clusterable lights are fragment-only.
-    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
-    pub light_buf: Buffer,
-    /// MONKEY (torch shadows Phase 3A): the interior torch depth-map ARRAY — the one shared
-    /// `Depth32Float` 512×512×24 `Image` (4 fixtures × 6 cube faces) the torch depth node renders
-    /// into each frame (`benilla_world::static_gx::torch_depth`, `TorchDepthImage`). Bound as a
-    /// depth 2D-array + the image's own `GreaterEqual` comparison sampler (the `Image`'s
-    /// `ImageSamplerDescriptor { compare: Some(GreaterEqual) }` — bevy builds a real comparison
-    /// sampler from it; the derive's prepare-time check requires the format's sample type to be
-    /// `Depth`, which `Depth32Float` is). The image is created ONCE at app startup regardless of
-    /// the cvars — an absent image would stall every model material's bind group on
-    /// `RetryNextUpdate` and blank every model. Fragment-only, like static_gx's group 3.
-    #[texture(
-        91,
-        dimension = "2d_array",
-        sample_type = "depth",
-        visibility(fragment)
-    )]
-    #[sampler(92, sampler_type = "comparison", visibility(fragment))]
-    pub torch_depth: Handle<Image>,
-    /// MODERN (lighting, step B2): the ≤128-light shadow TABLE — the same 6160-byte
-    /// `TorchTableUniform` bytes static_gx's group-3 uniform carries (count / cubes[128], each a
-    /// position and an atlas record), as a SEPARATE shared raw buffer (`SharedTorchBuffer`) rewritten in place
-    /// every frame from `TorchShadowViews`. A raw `Buffer` like `light_buf`, deliberately NOT a
-    /// `#[uniform]` field (a per-frame-mutated uniform re-prepares every material every frame)
-    /// and NOT a region of the shared light blob (whose `LightStd430` mirror + the booth packer
-    /// would all have to grow in lock-step). `wow_model.wgsl` reads it as
-    /// `var<storage, read> torch_table` (std430 of this struct == the std140 6416 bytes: every
-    /// member is 16-aligned). Set once, never mutated.
-    #[storage(93, read_only, buffer, visibility(fragment))]
-    pub torch_buf: Buffer,
+}
 }
 
 /// MONKEY (torch shadows Phase 3A): the two torch-receiver bindings every [`WowModelExt`] shares —
@@ -212,9 +190,9 @@ pub struct WowModelExt {
 /// severing `WorldAssets::open` does for the light buffer, decision 1164).
 #[derive(Clone)]
 pub struct TorchBinds {
-    /// The shared torch depth array image (→ `WowModelExt::torch_depth`).
+    /// The shared torch depth array image (→ `scene_shadow_atlas`).
     pub depth: Handle<Image>,
-    /// The shared 6416-byte torch table buffer (→ `WowModelExt::torch_buf`).
+    /// The shared light-shadow table buffer (→ `scene_shadow_table`).
     pub table: Buffer,
 }
 
@@ -242,6 +220,7 @@ impl MaterialExtension for WowModelExt {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::scene_inputs::set_material_scene_group(descriptor);
         // `WOW_RIG_SKIN` skins from the shared buffer's palette. The base layout lacks our joint
         // attributes: rebuild it with Bevy's conditionals (mesh.rs, locations 0-5) plus 10/11.
         if layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
@@ -423,12 +402,11 @@ impl MaterialExtension for WowModelExt {
 /// geometry under the scene fog colour at the hull pass's own start 0 and end 1.0.
 pub type WdlMaterial = ExtendedMaterial<StandardMaterial, WdlExt>;
 
+crate::scene_material! { light:
 /// WDL has no per-material input: its whole colour is the scene fog, off the shared global light.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 pub struct WdlExt {
-    /// The shared global light, rows 4/5 only (scene fog colour, farclip wall).
-    #[storage(90, read_only, buffer)]
-    pub light_buf: Buffer,
+}
 }
 
 impl MaterialExtension for WdlExt {
@@ -454,6 +432,16 @@ impl MaterialExtension for WdlExt {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/wdl.wgsl".into()
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::scene_inputs::set_material_scene_group(descriptor);
+        Ok(())
     }
 }
 
@@ -697,6 +685,7 @@ impl StageCount {
     }
 }
 
+crate::scene_material! { light:
 /// Liquid inputs: the animated frames and the per-material lanes; all light comes off the shared
 /// global light. The `Vec4` uniforms pack into binding 102, in the WGSL struct's field order.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
@@ -803,9 +792,7 @@ pub struct LiquidExt {
     /// one deliberate departure from the shipped palette.
     #[uniform(102)]
     pub tint: Vec4,
-    /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
-    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
-    pub light_buf: Buffer,
+}
 }
 
 /// A liquid vertex's **offset to the nearest point on the waterline**, in world XZ yards
@@ -901,6 +888,7 @@ impl MaterialExtension for LiquidExt {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::scene_inputs::set_material_scene_group(descriptor);
         // Clear the depth bias that StandardMaterial would have added
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.bias.constant = 0;
@@ -959,6 +947,7 @@ impl MaterialExtension for LiquidExt {
     }
 }
 
+crate::scene_material! { full:
 /// Per-tile terrain splat, one material per ADT tile: each merged-mesh vertex carries its chunk's
 /// four layer indices (`COLOR`) and alpha layer (`UV1.x`), so a tile is one draw.
 ///
@@ -980,33 +969,7 @@ pub struct TerrainExtension {
     /// `x` = texture tiling factor (repeats per chunk); other lanes unused.
     #[uniform(106)]
     pub params: Vec4,
-
-    /// The shared global light, rows 0-5 (light, fog, farclip).
-    #[storage(90, read_only, buffer)]
-    pub light_buf: Buffer,
-    /// MONKEY (outdoor torch shadows: terrain): the torch receiver's three bindings, at the SAME
-    /// numbers [`WowModelExt`] uses (91 depth array / 92 comparison sampler / 93 table) and for the
-    /// same reason - a Bevy material draw sets groups 0/1/2 only, so a receiver's shadow inputs have
-    /// to ride its own material group. Both resources are created ONCE at startup
-    /// (`benilla_world::assets`, beside the shared light buffer) and are ALWAYS bound: a missing
-    /// image would stall the tile's bind group on `RetryNextUpdate` and blank the GROUND, so the
-    /// spawn site idles until `TorchShared::binds()` is `Some` rather than baking a default.
-    ///
-    /// Fragment-only, like the splat/alpha/shadow arrays above (Bevy 0.18 narrows textures and
-    /// samplers but not uniforms) - the vertex stage only picks WHICH lights, it never samples.
-    #[texture(
-        91,
-        dimension = "2d_array",
-        sample_type = "depth",
-        visibility(fragment)
-    )]
-    #[sampler(92, sampler_type = "comparison", visibility(fragment))]
-    pub torch_depth: Handle<Image>,
-    /// The 6160-byte `TorchTableUniform` bytes (count / cubes[128]) as the same
-    /// shared raw storage buffer the model lane binds, rewritten in place each frame - read by
-    /// `terrain.wgsl` as the byte-identical `var<storage, read> torch_table: TorchTable`.
-    #[storage(93, read_only, buffer, visibility(fragment))]
-    pub torch_buf: Buffer,
+}
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -1017,46 +980,79 @@ impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/terrain.wgsl".into()
     }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::scene_inputs::set_material_scene_group(descriptor);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    /// Light shadows on the ground and on models: the receivers' contracts with the shared
-    /// light-shadow table, which fail SILENTLY at runtime rather than at compile time.
-    ///
-    /// 1. **The bindings.** `TerrainExtension` and [`WowModelExt`] must claim the SAME numbers
-    ///    (91 depth / 92 comparison sampler / 93 table). The Rust attributes and the WGSL `@binding`
-    ///    lines are two independent declarations of one layout, and a mismatch is not a build error
-    ///    — it is a bind-group validation failure at first tile spawn, i.e. no ground.
-    /// 2. **One table type.** Every receiver binds `shadow_hook::TorchTable` (mirrored by
-    ///    `TorchTableUniform`) and declares no copy of its own, so no copy can drift.
+    /// M2: the scene inputs are declared ONCE (`scene_layout.wgsl`) and every receiver asks
+    /// `benilla::scene` / `benilla::model_regions`. A receiver that declares its own light struct,
+    /// shadow table or scene binding again is a second copy of the layout that can drift, and a
+    /// drift is not a build error: it is a bind-group failure (a blank ground) or a silently wrong
+    /// row at runtime.
     #[test]
-    fn the_receivers_share_one_light_shadow_table() {
-        let terrain = include_str!("shaders/terrain.wgsl");
-        let model = include_str!("shaders/wow_model.wgsl");
-        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
-
-        for binding in [
-            "@binding(91) var torch_depth: texture_depth_2d_array;",
-            "@binding(92) var torch_samp: sampler_comparison;",
-            "@binding(93) var<storage, read> torch_table: shadow_hook::TorchTable;",
+    fn every_receiver_reads_the_one_scene_layout() {
+        use crate::scene_inputs::*;
+        let layout = include_str!("shaders/scene_layout.wgsl");
+        for (binding, decl) in [
+            (SCENE_LIGHT_BINDING, "var<storage, read> blob: LightBlob;"),
+            (
+                SCENE_SHADOW_ATLAS_BINDING,
+                "var shadow_atlas: texture_depth_2d_array;",
+            ),
+            (
+                SCENE_SHADOW_SAMPLER_BINDING,
+                "var shadow_sampler: sampler_comparison;",
+            ),
+            (
+                SCENE_SHADOW_TABLE_BINDING,
+                "var<storage, read> shadow_table: TorchTable;",
+            ),
         ] {
-            assert!(
-                terrain.contains(binding) && model.contains(binding),
-                "the terrain and model light-shadow receivers disagree on `{binding}` — the WGSL \
-                 and the AsBindGroup attributes are two declarations of one layout, and this one \
-                 blanks the ground at the first tile spawn"
-            );
+            let line = format!("@group(#{{{SCENE_GROUP_DEF}}}) @binding({binding}) {decl}");
+            assert!(layout.contains(&line), "scene_layout.wgsl lost `{line}`");
         }
-        assert!(gx.contains("var<uniform> torch_table: shadow_hook::TorchTable;"));
         for (name, src) in [
-            ("terrain", terrain),
-            ("wow_model", model),
-            ("static_gx", gx),
+            ("terrain", include_str!("shaders/terrain.wgsl")),
+            ("wow_model", include_str!("shaders/wow_model.wgsl")),
+            ("wdl", include_str!("shaders/wdl.wgsl")),
+            ("liquid", include_str!("shaders/liquid.wgsl")),
+            (
+                "static_gx",
+                include_str!("../../benilla-world/src/shaders/static_gx.wgsl"),
+            ),
+            (
+                "wow_effect",
+                include_str!("../../benilla-world/src/shaders/wow_effect.wgsl"),
+            ),
         ] {
+            for copy in [
+                "struct WowLight",
+                "struct TorchTable",
+                "struct TorchLight",
+                "wow_light",
+                "@binding(90)",
+                "@binding(91)",
+                "@binding(92)",
+                "@binding(93)",
+            ] {
+                assert!(
+                    !src.contains(copy),
+                    "{name}.wgsl declares `{copy}` itself: ask benilla::scene instead"
+                );
+            }
             assert!(
-                !src.contains("struct TorchTable") && !src.contains("struct TorchLight"),
-                "{name}.wgsl declares its own light-shadow table: use shadow_hook::TorchTable"
+                src.contains("#import benilla::scene"),
+                "{name}.wgsl no longer imports benilla::scene"
             );
         }
     }
@@ -1526,28 +1522,12 @@ mod tests {
         );
         // The same colour, span and WMO room gate as `apply_fog`.
         let fog = liquid_function("fn water_fog(");
-        for (a, b, what) in [
-            (
-                "if (w.kind.z > 0.5 && room_fog != 0u) {",
-                (&fog, "if (w.kind.z > 0.5 && room_fog != 0u) {"),
-                "the room gate",
-            ),
-            (
-                "fog_span = wow_light.wmo_fog_params.xy;",
-                (&fog, "span = wow_light.wmo_fog_params.xy;"),
-                "the room's span",
-            ),
-            (
-                "fog_color = wow_light.wmo_fog_color;",
-                (&fog, "colour = wow_light.wmo_fog_color;"),
-                "the room's colour",
-            ),
-        ] {
-            assert!(
-                apply.contains(a) && b.0.contains(b.1),
-                "{what} differs from apply_fog's"
-            );
-        }
+        // Both ask `scene::fog_for` with the same room gate, so they take one colour and span.
+        let gate = "let fog = scene::fog_for(w.kind.z > 0.5 && room_fog != 0u);";
+        assert!(
+            apply.contains(gate) && fog.contains(gate),
+            "water_fog's room gate differs from apply_fog's"
+        );
         let start = src.find("#ifdef WATER_STYLISED\n").expect("the region");
         let end = src
             .find("#endif // WATER_STYLISED")

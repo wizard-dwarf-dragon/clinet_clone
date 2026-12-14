@@ -355,10 +355,10 @@ struct GxPipelineSet<Id = CachedRenderPipelineId> {
 struct GxPipelines {
     view_layout: BindGroupLayoutDescriptor,
     cell_layout: BindGroupLayoutDescriptor,
-    light_layout: BindGroupLayoutDescriptor,
-    /// MONKEY (torch shadows Phase 1): group 3 — the torch depth array + comparison sampler + the
-    /// ≤16-entry `TorchTable` uniform. Present on every static_gx pipeline (`TORCH_SHADOWS` def).
-    torch_layout: BindGroupLayoutDescriptor,
+    /// Group 2: the scene inputs (`benilla_assets::scene_inputs`), the same four bindings every
+    /// material carries in its own group: the light blob, the light-shadow atlas, its comparison
+    /// sampler and its table.
+    scene_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     sampler_clamp: Sampler,
     /// One set per view key the pass has drawn into — the world camera's, and the water's mirror
@@ -388,13 +388,10 @@ fn init_pipelines(
         .get_view_layout(MeshPipelineViewLayoutKey::empty())
         .main_layout
         .clone();
-    // The pass's own extra (group 2): the shared light storage.
-    let light_layout = BindGroupLayoutDescriptor::new(
-        "static_gx_light_layout",
-        &BindGroupLayoutEntries::single(
-            ShaderStages::VERTEX_FRAGMENT,
-            storage_buffer_read_only_sized(false, None),
-        ),
+    // Group 2: the scene inputs, laid out once for every pipeline that reads them.
+    let scene_layout = BindGroupLayoutDescriptor::new(
+        "static_gx_scene_layout",
+        &benilla_assets::scene_inputs::scene_layout_entries(),
     );
     let cell_layout = BindGroupLayoutDescriptor::new(
         "static_gx_cell_layout",
@@ -424,38 +421,11 @@ fn init_pipelines(
     // MIXED-wrap batch (repeat one axis, clamp the other) keeps the repeat sampler plus the
     // shader's half-texel inset clamp on its clamped axis — an approximation confined to that
     // class (decision 0763's silhouette concern, honoured per axis).
-    // MONKEY (torch shadows Phase 1): group 3 — the interior torch depth map (a Depth32Float
-    // 2D-array sampled through a `GreaterEqual` comparison sampler) + the ≤16-entry `TorchTable`
-    // uniform (count/positions/view_projs). Fragment-only; declared behind the shader's
-    // `TORCH_SHADOWS` def, which the specialization below always sets for this pipeline family.
-    let torch_layout = BindGroupLayoutDescriptor::new(
-        "static_gx_torch_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                // A depth 2D-array (= WGSL `texture_depth_2d_array`): no dedicated helper, so a
-                // `texture_2d_array` with the Depth sample type.
-                texture_2d_array(TextureSampleType::Depth),
-                sampler(SamplerBindingType::Comparison),
-                // MONKEY (static torch cache): count@0 (16), positions[16]@16 (256),
-                // view_projs[96]@272 (6144) = 6416 bytes. Both shader copies and the shared
-                // material storage buffer use these same bytes; a drift hides every building.
-                uniform_buffer_sized(
-                    false,
-                    Some(
-                        std::num::NonZero::new(super::torch_depth::TORCH_TABLE_BYTES)
-                            .expect("TORCH_TABLE_BYTES is non-zero"),
-                    ),
-                ),
-            ),
-        ),
-    );
     let make = |label: &'static str, mode: AddressMode| gx_sampler(&render_device, label, mode);
     commands.insert_resource(GxPipelines {
         view_layout,
         cell_layout,
-        light_layout,
-        torch_layout,
+        scene_layout,
         sampler: make(GX_SAMPLER_REPEAT, AddressMode::Repeat),
         sampler_clamp: make(GX_SAMPLER_CLAMP, AddressMode::ClampToEdge),
         sets: HashMap::default(),
@@ -652,10 +622,11 @@ fn prepare_static_gx(
                     } else {
                         "SHADOW_FILTER_METHOD_HARDWARE_2X2"
                     }));
-                    // MONKEY (torch shadows Phase 1): arm the shader's group-3 torch-map code. Set
-                    // on EVERY static_gx pipeline so the group-3 bindings (always bound by the
-                    // node) match.
-                    defs.push(ShaderDefVal::from("TORCH_SHADOWS"));
+                    // The scene inputs are this pass's group 2.
+                    defs.push(ShaderDefVal::UInt(
+                        benilla_assets::scene_inputs::SCENE_GROUP_DEF.into(),
+                        2,
+                    ));
                     if cutout {
                         defs.push(ShaderDefVal::from("GX_CUTOUT"));
                     }
@@ -679,8 +650,7 @@ fn prepare_static_gx(
                             layout: vec![
                                 pipes.view_layout.clone(),
                                 pipes.cell_layout.clone(),
-                                pipes.light_layout.clone(),
-                                pipes.torch_layout.clone(),
+                                pipes.scene_layout.clone(),
                             ],
                             vertex: VertexState {
                                 shader: shader.clone(),
@@ -1106,139 +1076,65 @@ fn kill_bit(killed: &[u64], i: usize) -> u32 {
     )
 }
 
-/// The retained pass's extra bind group (group 2): the shared light buffer — the SAME
-/// `wow_shared_light` storage every material binds (1429: identical lighting by construction) —
-/// Group 0 is Bevy's standard mesh-view bind group, which supplies the view matrices,
-/// directional-light records, and shadow textures.
+/// The retained pass's group 2: the scene inputs, the SAME light blob, light-shadow atlas and
+/// table every material binds (identical lighting by construction), with static_gx's own
+/// `GreaterEqual` comparison sampler ([`super::torch_depth::TorchDepthTargets`]). The blob and the
+/// table are rewritten in place each frame (`upload_light`, `upload_torch_table`), so the group is
+/// rebuilt only when one of the three resources it names is recreated: the key is their ids.
+/// Missing while the shared atlas image is not yet resident; the nodes skip the frame then.
 #[derive(Resource)]
-struct GxLightBind(BindGroup);
+struct GxSceneBind {
+    group: BindGroup,
+    key: (BufferId, BufferId, TextureId),
+}
 
-fn prepare_view_bind(
+fn prepare_scene_bind(
     mut commands: Commands,
     pipes: Res<GxPipelines>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     light: Option<Res<crate::lighting::SharedLightBuffer>>,
-) {
-    let Some(light) = light else {
-        return;
-    };
-    let layout = pipeline_cache.get_bind_group_layout(&pipes.light_layout);
-    commands.insert_resource(GxLightBind(render_device.create_bind_group(
-        "static_gx_light",
-        &layout,
-        &BindGroupEntries::single(light.0.as_entire_binding()),
-    )));
-}
-
-/// The retained pass's group-3 bind group (MONKEY, torch shadows Phase 1): the interior torch depth
-/// array (Phase 3A: the shared [`super::torch_depth::TorchDepthImage`]'s `GpuImage` D2Array view —
-/// the same texture the entity receiver binds through its material) + static_gx's own comparison
-/// sampler (from [`super::torch_depth::TorchDepthTargets`]) and the `TorchTable` uniform packed from
-/// the atlas plan ([`super::torch_depth::TorchTablePacked`]). ALWAYS built (with `count = 0` and a zero table
-/// when the lane is off or absent) so the pipeline's group 3 is never left unbound — except while the
-/// shared image is not yet resident, when static_gx skips the frame (the node early-outs on a
-/// missing `GxTorchBind`).
-/// MONKEY (torch lane perf): the bind group is CACHED with the exact table bytes and the depth
-/// texture it was built over. Both used to be rebuilt from scratch every frame — a fresh 6416-byte
-/// uniform buffer plus a fresh `BindGroup` object, for contents that are identical on every frame
-/// the player stands still. Nothing else about the group can change while those two match: the
-/// sampler and the layout are `RenderStartup` singletons, and the texture id covers the one case
-/// where the shared image is ever re-prepared.
-#[derive(Resource)]
-struct GxTorchBind {
-    group: BindGroup,
-    table: super::torch_depth::TorchTableUniform,
-    texture: TextureId,
-}
-
-fn prepare_torch_bind(
-    mut commands: Commands,
-    pipes: Res<GxPipelines>,
-    pipeline_cache: Res<PipelineCache>,
-    render_device: Res<RenderDevice>,
+    table: Option<Res<super::torch_depth::SharedTorchBuffer>>,
     targets: Option<Res<super::torch_depth::TorchDepthTargets>>,
-    packed: Option<Res<super::torch_depth::TorchTablePacked>>,
     image: Option<Res<super::torch_depth::TorchDepthImage>>,
     images: Res<RenderAssets<GpuImage>>,
-    cached: Option<ResMut<GxTorchBind>>,
+    cached: Option<Res<GxSceneBind>>,
 ) {
-    // The sampler/pipeline are created in RenderStartup; the shared image is prepared by the
-    // render-asset pass (before this set). Without either, group 3 has nothing to bind this frame.
-    let Some(targets) = targets else {
+    let (Some(light), Some(table), Some(targets)) = (light, table, targets) else {
         return;
     };
     let Some(gpu_image) = image.as_ref().and_then(|h| images.get(&h.0)) else {
         return;
     };
-    // MODERN (lighting, step B2): the table `prepare_torch_depth` packed with the atlas squares.
-    let table = packed.map_or_else(bytemuck::Zeroable::zeroed, |p| p.0);
-    let texture = gpu_image.texture.id();
-    // The compare is on the BYTES, not on the source resource's change tick: `TorchShadowViews` is
-    // republished every frame by the app lane whether or not anything in it moved, so a change
-    // detector here would never fire negative.
-    if let Some(mut cached) = cached {
-        if cached.texture == texture
-            && bytemuck::bytes_of(&cached.table) == bytemuck::bytes_of(&table)
-        {
-            return;
-        }
-        // Rebuild in place — one `Res` write instead of a deferred `insert_resource` per frame.
-        *cached = GxTorchBind {
-            group: build_torch_bind(
-                &pipes,
-                &pipeline_cache,
-                &render_device,
-                gpu_image,
-                targets.sampler(),
-                &table,
-            ),
-            table,
-            texture,
-        };
+    let key = (light.0.id(), table.0.id(), gpu_image.texture.id());
+    if cached.is_some_and(|c| c.key == key) {
         return;
     }
-    commands.insert_resource(GxTorchBind {
-        group: build_torch_bind(
-            &pipes,
-            &pipeline_cache,
-            &render_device,
-            gpu_image,
-            targets.sampler(),
-            &table,
-        ),
-        table,
-        texture,
-    });
-}
-
-/// The group-3 bind group itself (see [`GxTorchBind`]) — the uniform buffer is created here because
-/// its contents ARE the cache key, so a new buffer is only ever made on a frame the table moved.
-fn build_torch_bind(
-    pipes: &GxPipelines,
-    pipeline_cache: &PipelineCache,
-    render_device: &RenderDevice,
-    gpu_image: &GpuImage,
-    sampler: &Sampler,
-    table: &super::torch_depth::TorchTableUniform,
-) -> BindGroup {
-    let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("static_gx_torch_table"),
-        contents: bytemuck::bytes_of(table),
-        usage: BufferUsages::UNIFORM,
-    });
-    let layout = pipeline_cache.get_bind_group_layout(&pipes.torch_layout);
-    render_device.create_bind_group(
-        "static_gx_torch",
+    let layout = pipeline_cache.get_bind_group_layout(&pipes.scene_layout);
+    let group = render_device.create_bind_group(
+        "static_gx_scene",
         &layout,
-        &BindGroupEntries::sequential((
-            // MODERN (lighting, step B2): the image's default D2Array view spans every atlas
-            // page: the static pages and the live page (`count.z`).
-            &gpu_image.texture_view,
-            sampler,
-            buffer.as_entire_binding(),
+        &BindGroupEntries::with_indices((
+            (
+                benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
+                light.0.as_entire_binding(),
+            ),
+            // The image's default D2Array view spans every atlas page, static and live.
+            (
+                benilla_assets::scene_inputs::SCENE_SHADOW_ATLAS_BINDING,
+                &gpu_image.texture_view,
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_SHADOW_SAMPLER_BINDING,
+                targets.sampler(),
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_SHADOW_TABLE_BINDING,
+                table.0.as_entire_binding(),
+            ),
         )),
-    )
+    );
+    commands.insert_resource(GxSceneBind { group, key });
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
@@ -1285,8 +1181,7 @@ fn record_static_gx<'w>(
     resolved: &[(&'w GxCellGpu, &'w GxCellDraw, Option<&'w GxSel>)],
     meshes: &'w RenderAssets<RenderMesh>,
     allocator: &'w MeshAllocator,
-    light_bind: &'w GxLightBind,
-    torch_bind: &'w GxTorchBind,
+    scene_bind: &'w GxSceneBind,
     ready: &HashMap<(bool, bool), &'w RenderPipeline>,
 ) {
     for (gpu, draw, sel) in resolved {
@@ -1315,8 +1210,7 @@ fn record_static_gx<'w>(
             }
             pass.set_render_pipeline(ready[&(run.cutout, run.two_sided)]);
             pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
-            pass.set_bind_group(2, &light_bind.0, &[]);
-            pass.set_bind_group(3, &torch_bind.group, &[]);
+            pass.set_bind_group(2, &scene_bind.group, &[]);
             pass.draw_indexed(
                 (islice.range.start + run.index_range.start)
                     ..(islice.range.start + run.index_range.end),
@@ -1419,10 +1313,7 @@ impl ViewNode for StaticGxPrepassNode {
         let cache = world.resource::<GxGpuCache>();
         let pipes = world.resource::<GxPipelines>();
         let pipeline_cache = world.resource::<PipelineCache>();
-        let (Some(light_bind), Some(torch_bind)) = (
-            world.get_resource::<GxLightBind>(),
-            world.get_resource::<GxTorchBind>(),
-        ) else {
+        let Some(scene_bind) = world.get_resource::<GxSceneBind>() else {
             return Ok(());
         };
         let meshes = world.resource::<RenderAssets<RenderMesh>>();
@@ -1470,9 +1361,7 @@ impl ViewNode for StaticGxPrepassNode {
             view_offsets.push(oit.offset);
         }
         pass.set_bind_group(0, &view_bind.main, &view_offsets);
-        record_static_gx(
-            &mut pass, &resolved, meshes, allocator, light_bind, torch_bind, &ready,
-        );
+        record_static_gx(&mut pass, &resolved, meshes, allocator, scene_bind, &ready);
         span.end(&mut pass);
         Ok(())
     }
@@ -1526,13 +1415,9 @@ impl ViewNode for StaticGxNode {
         let cache = world.resource::<GxGpuCache>();
         let pipes = world.resource::<GxPipelines>();
         let pipeline_cache = world.resource::<PipelineCache>();
-        let Some(light_bind) = world.get_resource::<GxLightBind>() else {
-            return Ok(());
-        };
-        // MONKEY (torch shadows Phase 1): group 3 is part of every static_gx pipeline now, so it
-        // must be bound before any draw. `prepare_torch_bind` always builds it (count 0 when the
-        // lane is off); a missing one means the depth targets weren't ready — skip the frame.
-        let Some(torch_bind) = world.get_resource::<GxTorchBind>() else {
+        // Group 2 (the scene inputs) is part of every static_gx pipeline, so it must be bound
+        // before any draw; without it (the shared atlas not yet resident) the frame is skipped.
+        let Some(scene_bind) = world.get_resource::<GxSceneBind>() else {
             return Ok(());
         };
         let meshes = world.resource::<RenderAssets<RenderMesh>>();
@@ -1609,8 +1494,7 @@ impl ViewNode for StaticGxNode {
                 }
                 pass.set_render_pipeline(ready[&(run.cutout, run.two_sided)]);
                 pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
-                pass.set_bind_group(2, &light_bind.0, &[]);
-                pass.set_bind_group(3, &torch_bind.group, &[]);
+                pass.set_bind_group(2, &scene_bind.group, &[]);
                 pass.draw_indexed(
                     (islice.range.start + run.index_range.start)
                         ..(islice.range.start + run.index_range.end),
@@ -1662,8 +1546,7 @@ pub(super) fn build(app: &mut App) {
             (
                 adopt_pool_textures.in_set(GxPoolAdopt),
                 prepare_static_gx.in_set(RenderSystems::PrepareResources),
-                prepare_view_bind.in_set(RenderSystems::PrepareBindGroups),
-                prepare_torch_bind.in_set(RenderSystems::PrepareBindGroups),
+                prepare_scene_bind.in_set(RenderSystems::PrepareBindGroups),
             ),
         )
         .add_render_graph_node::<ViewNodeRunner<StaticGxPrepassNode>>(Core3d, StaticGxPrepassLabel)

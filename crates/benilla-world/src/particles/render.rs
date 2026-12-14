@@ -195,15 +195,19 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
     );
     let image_layout = BindGroupLayoutDescriptor::new(
         "effect_image_layout",
-        &BindGroupLayoutEntries::sequential(
+        &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                // The shared light and fog blob, sized at bind time; the WGSL struct pins it.
-                storage_buffer_read_only_sized(false, None),
+                (0, texture_2d(TextureSampleType::Float { filterable: true })),
+                (1, sampler(SamplerBindingType::Filtering)),
+                // The scene inputs' light blob (`benilla::scene`), at its shared number in this
+                // pass's group 1 (`SCENE_GROUP`); the effects read no light shadows.
+                (
+                    benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
+                    storage_buffer_read_only_sized(false, None),
+                ),
                 // The per-draw params row, by dynamic offset.
-                uniform_buffer::<EffectParams>(true),
+                (3, uniform_buffer::<EffectParams>(true)),
             ),
         ),
     );
@@ -293,6 +297,11 @@ impl SpecializedRenderPipeline for EffectPipeline {
         if key.lit {
             shader_defs.push("EFFECT_LIT".into());
         }
+        // The scene inputs sit in group 1, beside the effect's texture and params.
+        shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+            benilla_assets::scene_inputs::SCENE_GROUP_DEF.into(),
+            1,
+        ));
         // `$WOW_PARTICLE_FLAT`: solid magenta, no fragment inputs.
         if std::env::var_os("WOW_PARTICLE_FLAT").is_some() {
             shader_defs.push("WOW_PARTICLE_FLAT".into());
@@ -694,11 +703,14 @@ fn prepare_effect_bind_groups(
             device.create_bind_group(
                 "effect_image_bind_group",
                 &pipeline_cache.get_bind_group_layout(&pipeline.image_layout),
-                &BindGroupEntries::sequential((
-                    &image.texture_view,
-                    &image.sampler,
-                    light_buf.as_entire_binding(),
-                    params_binding.clone(),
+                &BindGroupEntries::with_indices((
+                    (0, &image.texture_view),
+                    (1, &image.sampler),
+                    (
+                        benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
+                        light_buf.as_entire_binding(),
+                    ),
+                    (3, params_binding.clone()),
                 )),
             ),
         );
