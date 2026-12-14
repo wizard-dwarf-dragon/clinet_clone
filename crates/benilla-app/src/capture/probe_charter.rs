@@ -18,7 +18,7 @@
 //! (`0x4f3f60`).
 //!
 //! Non-combat; GM mode is left as found, every wait is bounded and the probe exits once done. How
-//! to run it is `docs/CONTRIBUTING.md`, "Running it unattended".
+//! to run it is `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

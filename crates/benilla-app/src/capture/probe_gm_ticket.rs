@@ -3,7 +3,7 @@
 //! `UpdateGMTicket`) and observes each answer as the Help window does, as an `UPDATE_TICKET` or
 //! `UPDATE_GM_STATUS` event. Logs one `PROBE_GMTICKET: <step> PASS/FAIL/SKIP <detail>` line per
 //! step, then `PROBE_GMTICKET: DONE pass=<n> fail=<m>`, and exits. Non-combat and sends no GM
-//! command; the switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! command; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 //!
 //! vmangos answers several refusals with silence (`GMTicketHandler.cpp:88-113`): no packet for a
 //! create when the queue is off, the player is under `GMTickets.MinLevel` or the category is

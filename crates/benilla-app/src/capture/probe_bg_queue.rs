@@ -11,7 +11,7 @@
 //! The bodyless `CMSG_BATTLEFIELD_JOIN` cannot queue: vmangos passes an empty battlemaster guid
 //! (`BattleGroundHandler.cpp:78`), which the NPC interaction check never resolves.
 //!
-//! Non-combat; the switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! Non-combat; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

@@ -28,7 +28,7 @@
 //! Run it with `WOW_GM=off` (GM mode re-templates the body's faction to 35, and a battleground
 //! reads every reaction and the team assignment off it) under a `timeout` of about 5 min, or 10
 //! for a run sized by `WOW_PROBE_BG_SAMPLES` to reach a match's end; the rest is
-//! `docs/CONTRIBUTING.md`, "Running it unattended". Non-combat: the probe never attacks.
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended". Non-combat: the probe never attacks.
 
 use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;

@@ -1,7 +1,7 @@
-# Renderer interface and the Model–View rule (DESIGN, APPROVED)
+# Renderer interface and the Model–View rules (design)
 
-Status: **APPROVED by the user on 2026-12-14** and merged to `main`. First draft 2026-12-13; revised four times on 2026-12-14 (see "What
-changed" at the end). Nothing here is built yet. Step M is the first code built against it. Every
+Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised four times on 2026-12-14 (see
+"Revision history" at the end). Nothing here is built yet. Step M is the first code built against it. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
 ## In one paragraph
@@ -516,7 +516,7 @@ No arrow from the rendering side reaches the Model or the Controller.
 
 ```mermaid
 flowchart LR
-    D[THIS DESIGN<br/>approved] --> M[M: benilla-render is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
+    D[THIS DESIGN<br/>accepted] --> M[M: benilla-render is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
     M --> L3[L3 / L4: sun cascades and<br/>light cubes as engine internals]
     L3 --> H[H: linear HDR frame,<br/>tone + exposure for every View]
     H --> B[Option B: terrain + models<br/>drawn by our engine like static_gx]
@@ -541,7 +541,7 @@ runs alongside the lighting plan, area by area (equipment, spells, portraits, UI
 camera, input and UI state moving into the Model, and the splits of section 1b), each one deleting
 its old reach-in code in the same step. As each area moves, the Bevy adapter gets simpler.
 
-## 7. Decisions (the user, 2026-12-14)
+## 7. Decisions (2026-12-14)
 
 1. **Name of the interface crate:** `benilla-render`.
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
@@ -549,18 +549,18 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
    gets its own diagram file next to its code (like `crates/benilla-world/src/lighting/off_world.md`).
 4. **Instances are handles** (registered once, then only changes sent) and **FrameResults are
-   labelled with their frame**: approved.
-5. **The fresh review's findings are all taken** (third revision, below).
+   labelled with their frame**.
+5. **Every finding of the independent review is taken** (third revision, below).
 6. **The Model decides what is seen** (scene snapshot in the Model; a thin renderer feeder in the
-   Controller delivers it): the user's idea, fourth revision.
+   Controller delivers it): fourth revision.
 
-## What changed
+## Revision history
 
-### Fourth revision, correction (2026-12-14, the user's review)
+### Fourth revision, correction (2026-12-14)
 - Sequence diagram: `results()` now goes through the interface **to the adapter**, which returns
   the copy. The interface never answers by itself; every call reaches the adapter.
 
-### Fourth revision (2026-12-14, the user's idea)
+### Fourth revision (2026-12-14): the Model decides what is seen
 - **The Model decides what is seen.** The frame builder is gone. In its place: a **scene
   snapshot** built by the Model (what is visible, by game id and asset name, with position, pose,
   appearance, lights, camera, UI layout and what changed; no handles, no renderer types), and a
@@ -569,7 +569,7 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
   leak into the Controller.
 - **Build check tightened:** the Model does not depend on `benilla-render`; only the feeder does.
 
-### Third revision (2026-12-14, after a fresh independent review; the user asked for all of it)
+### Third revision (2026-12-14): findings of an independent review
 - **New section 1b:** the Model lives in Bevy's ECS; a table placing every crate of today; the build
   check (game side may use `bevy_ecs`/`bevy_app`, never `bevy_render`/`bevy_pbr`/wgpu;
   `benilla-render` uses neither Bevy nor wgpu).
@@ -591,7 +591,7 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 - Also taken: **visual facts** (fade, tint, highlight) are allowed in the Model, engine data is not;
   **mods read the Model and change it only through commands**.
 
-### Second revision (2026-12-14, the user's decisions on the packages)
+### Second revision (2026-12-14): ground truths in the Model
 - **Physics is in the Model.** Rules live with the state they change.
 - **Every ground truth is in the Model; Controller classes do the work.** Input, camera control,
   server messages and UI scripts are Controller classes; their state (key bindings, cursor, what
@@ -604,7 +604,7 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
   UI scripts and mods.
 - The sequence diagram gained a step where the Model steps its own rules.
 
-### First revision (2026-12-14, from the user's review of the sequence diagram)
+### First revision (2026-12-14): the interface is the only door
 - **Controller and Model are packages** of classes, not single classes, in every diagram.
 - **The Renderer interface is the only door** between the system and rendering. Adapters moved
   *behind* it: one per engine (the Adapter pattern). The first draft had one "Bevy adapter" between
@@ -613,6 +613,6 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
   Controller reads them at the end of the frame and updates the Model. The first draft's arrow
   "adapter publishes facts into the Model" is deleted.
 - **The frame builder** is a read-only class in the Controller package.
-- Added by Claude, approved by the user 2026-12-14: **instances are handles** (created once, then only
+- Also decided: **instances are handles** (created once, then only
   changes sent) instead of resending every instance each frame; FrameResults **labelled with their
   frame**, since GPU results arrive one or two frames late.

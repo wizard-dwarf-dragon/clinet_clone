@@ -6,7 +6,7 @@
 //!
 //! The object is Stormwind Old Town's Alliance Military Ranks plaque (`gameobject_template` 2857,
 //! `GAMEOBJECT_TYPE_TEXT`), whose `data[0]` is `page_text` 2676, a 647-byte HTML body. The
-//! switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

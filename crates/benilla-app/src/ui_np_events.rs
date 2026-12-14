@@ -1138,7 +1138,7 @@ impl Plugin for NpEventsPlugin {
                     (watch_fields, watch_unit_combat),
                     // After the unit feed and the aura events, so a handler asking about the unit
                     // it was just told about reads this tick's health, power and auras rather
-                    // than last tick's — the rule `docs/METHOD.md` states for every VM feed, and
+                    // than last tick's — the rule `docs/upstream/METHOD.md` states for every VM feed, and
                     // the one an addon can actually catch us breaking.
                     fire_np_events
                         .after(crate::ui_unit::UnitFeedDispatch)

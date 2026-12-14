@@ -5,7 +5,7 @@
 //! in-flight anims and the flying pitch and bank; then it holds `W` and logs when movement starts.
 //!
 //! Non-combat. `.taxicheat on` lets a fresh character fly to an unvisited node; the ~110-copper
-//! fare comes from the character's own purse. The switches are `docs/CONTRIBUTING.md`, "Running
+//! fare comes from the character's own purse. The switches are `docs/upstream/CONTRIBUTING.md`, "Running
 //! it unattended".
 
 use benilla_assets::coords::bevy_to_wow;

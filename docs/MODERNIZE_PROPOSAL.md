@@ -1,7 +1,9 @@
 # Proposal: modernize the client's graphics
 
-Status: **Phase 1, step 1 done** (2026-12-10: the pipe and models, checked in game; tone curve AgX).
-Next: step 2, static scenery. Phase 1 revised with you: no Classic switch, the maps drive every light.
+Status: **Phase 1 in progress** (2026-12-14). Steps 1 to 4, A, B1 to B2b and the leftover removals L0
+to L2b are done; next is step M, built against the
+[renderer interface design](architecture/renderer-interface.md). Phase 1 revised: no Classic switch,
+the maps drive every light.
 
 ## Goal
 
@@ -72,12 +74,12 @@ first**, because it returns the most on the work already done.
 | 3 | **Reflections and global illumination**: the sky and surroundings in metal, water and wet stone (a sky environment map first, screen-space reflections after); real-time bounced light (irradiance probes for sky blocked by trees and roofs and for interiors, screen-space GI for contact bounce and colour bleed) | Shiny surfaces look like plastic without something to reflect, and shade looks flat without bounced light; both need Phase 1's correct direct light first |
 | 4 | **Higher-resolution textures**: AI-upscaled, then normal, depth and material maps regenerated from them | Fixes soft maps at the source (the 128×64 armour pieces) |
 
-Each phase is a separate proposal section, approved by you before it starts and checked in game.
+Each phase is a separate proposal section, agreed before it starts and checked in game.
 Phase 1 is designed in detail below; 2 to 4 get their own write-ups when we reach them.
 
 ## Phase 1 design: the modern lighting model
 
-Revised 2026-12-10 with you: **no Classic switch** (the old recipe is replaced, not kept beside the
+Revised 2026-12-10: **no Classic switch** (the old recipe is replaced, not kept beside the
 new one; progress is judged against screenshots of the previous build), **no pipe-only step**, and
 the surface maps drive every light, not only the sun.
 
@@ -131,14 +133,14 @@ real light, a sunlit surface is brighter than 1.0 and must not glow for that rea
 - **Auto-exposure:** meters linear light without the 1.0 clamp, and applies a plain multiply.
 - **Bloom:** physically shaped, in linear: a small share of every bright pixel's energy spreads,
   so the sun on armour blooms slightly and a fire strongly, as with a camera lens.
-- **Tone curve** (new, after bloom): AgX or ACES, picked by you by eye, then sRGB encode.
+- **Tone curve** (new, after bloom): AgX or ACES, picked by eye, then sRGB encode.
 - **Grading, FFX glow (death and haze), sharpening, interface:** unchanged, they now receive the
   toned 0..1 image. The 1.12 zone glow is a candidate to retire at the tuning step.
 
-### Steps (each a commit, each checked in game by you against the previous build)
+### Steps (each a commit, each checked in game against the previous build)
 
 1. **The pipe and models:** linear post chain, tone curve, and the new recipe on models (characters,
-   gear, game objects, fading doodads). Judged on your armour first. Until steps 2-5 land, the
+   gear, game objects, fading doodads). Judged on a player's armour first. Until steps 2-5 land, the
    unconverted surfaces pass through the tone curve unchanged in their maths.
    *Done 2026-12-10.* In game (Ashenvale): ACES crushed the shadows and oversaturated the greens,
    AgX did not (the same view 26 % brighter on average): **AgX chosen**, the default. A plain
@@ -187,7 +189,7 @@ real light, a sunlit surface is brighter than 1.0 and must not glow for that rea
 
 ## Realistic interiors and global illumination (decided 2026-12-10)
 
-You looked at Phase 1 step 4 part 3 in game and set the direction: **realistic light, Path of Exile
+After looking at Phase 1 step 4 part 3 in game, we set the direction: **realistic light, Path of Exile
 or better, with no baked lighting**. The inherited interior system fakes light transport with
 patches: the artists' MOCV vertex bake, rooms that claim their lights (a light "stays in its room"),
 fixtures planted in doorways to stand in for daylight and for light from the next room, and five

@@ -2,7 +2,7 @@
 //! face,hair,haircolor,facial]]"`), inert without the env. At character select it sends
 //! [`CharRequest::Create`], logs the `SMSG_CHAR_CREATE` result byte, then deletes the new
 //! character and logs that result too, unless `WOW_PROBE_CHARCREATE_KEEP=1`. Run it without
-//! `WOW_CHAR`, which would enter the world; the switches are `docs/CONTRIBUTING.md`, "Running it
+//! `WOW_CHAR`, which would enter the world; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it
 //! unattended".
 
 use benilla_protocol::{messages, CharAction, CharCreateReq};

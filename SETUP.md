@@ -1,4 +1,4 @@
-# Setting up benilla (Everwood graphics)
+# Setting up modernclient
 
 How to build this repository on Linux or macOS, point it at your game files, and add the normal
 maps. No programming is needed: an install script does the work.
@@ -81,4 +81,5 @@ Environment variables override the search: `WOW_DATA` (the `Data` folder), `WOW_
 `DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p benilla-depthgen`,
 which writes it next to `NormalMaps`. Players get it ready-made; the tool is for tuning the maps.
 
-`README.md` and `docs/CONTRIBUTING.md` have the rest.
+[`README.md`](README.md) has the rest. Developer instructions inherited from upstream (the test
+probes, running unattended) are in [`docs/upstream/CONTRIBUTING.md`](docs/upstream/CONTRIBUTING.md).

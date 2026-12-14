@@ -22,7 +22,7 @@
 //! `QuestLevel` 11), a single unpooled spawn, with questgiver creatures nearby for the control.
 //! Each window sets the level and bumps the re-ask epoch to force a sweep, the only way a
 //! GameObject guid reaches the wire; the starting level is restored on exit. It logs
-//! `PROBE_GOQUEST:` lines and exits; the switches are `docs/CONTRIBUTING.md`, "Running it
+//! `PROBE_GOQUEST:` lines and exits; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it
 //! unattended".
 //!
 //! vmangos ORs `IsGameMaster()` into a GameObject's `IsActivateToQuest` (`Object.cpp:652`), so in

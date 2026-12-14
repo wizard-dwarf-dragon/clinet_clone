@@ -1,7 +1,7 @@
 //! The bank live probe (`WOW_PROBE_BANK=1`): hops to a pure banker, drives the six bank opcodes
 //! (activate, deposit, withdraw, buy a slot and its out-of-range refusal) and logs one
 //! `PROBE_BANK: <step> PASS/FAIL/SKIP <detail>` line per step, then `PROBE_BANK: DONE pass=<n>
-//! fail=<m>`, and exits. Non-combat; the switches are `docs/CONTRIBUTING.md`, "Running it
+//! fail=<m>`, and exits. Non-combat; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it
 //! unattended".
 //!
 //! The banker is Soleil Stonemantle (entry 5099, Ironforge), whose `npc_flags` is 256, banker

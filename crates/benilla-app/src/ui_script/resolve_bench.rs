@@ -258,7 +258,7 @@ const POLLS_ON_A_TIMER: &[(&str, &str)] = &[(
 
 /// With nothing happening, the settled shipped UI costs zero gate walks per frame: this catches a
 /// shipped handler writing a layout input every frame. `WOW_LAYOUT_TOUCH_TRACE=<secs>:<n>` names
-/// the writer on a live run (`docs/CONTRIBUTING.md`, "Running it unattended").
+/// the writer on a live run (`docs/upstream/CONTRIBUTING.md`, "Running it unattended").
 #[test]
 fn the_settled_shipped_ui_costs_no_gate_walk_on_a_quiet_frame() {
     benilla_formats::wow_data_or_skip!();

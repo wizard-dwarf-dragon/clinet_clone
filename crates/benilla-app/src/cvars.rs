@@ -2940,7 +2940,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             // — the tiers are inside the run-to-run noise. What it buys is not subtle: the far
             // bank and the mountains appear in the water, which is 18.5% of the frame on the lake
             // and 35.1% on the ocean. The GPU is the resource this client has in surplus
-            // (`docs/GRAPHICS.md`), so High takes it; Ultra already did.
+            // (`docs/upstream/GRAPHICS.md`), so High takes it; Ultra already did.
             ("waterQuality", "2"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
             ("volumetricFog", "1"),
@@ -3089,7 +3089,7 @@ pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[
 /// lighting ladder owns is governed here without a second copy. The other rows are disjoint from
 /// that ladder, which is what lets both labels be right at once.
 ///
-/// High is each lane's documented High (LIGHTING.md, WATER.md); Ultra is High at every maximum,
+/// High is each lane's High (water: docs/upstream/WATER.md); Ultra is High at every maximum,
 /// and the only rung past the reference's 777 yd (`FARCLIP_RANGE`); Low and Medium keep the
 /// practically free lanes (sky, dither, wet surfaces) and leave the costly ones to High. Every
 /// rung draws the same modern paths: a rung only scales what they cost.
@@ -3139,10 +3139,10 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
     // GFX (anisotropic): the registered "1" is the reference's, and it is *off* — ground texture
     // at a grazing angle smears to mush a few yards out, which is most of the screen in an
     // outdoor scene. Measured on an Elwynn vista (`WOW_CAPTURE=vista`, the harness
-    // `docs/GRAPHICS.md` describes): 1 -> 16 moves **34.1% of the frame**, peaking at 66.5% of the
+    // `docs/upstream/GRAPHICS.md` describes): 1 -> 16 moves **34.1% of the frame**, peaking at 66.5% of the
     // band where the ground recedes, for **+1.0 ms of GPU and no main thread at all** (gpu 0.8 ->
     // 1.8 ms, main unchanged). This client is main-thread bound with the GPU about two thirds idle
-    // (`docs/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Low keeps
+    // (`docs/upstream/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Low keeps
     // the reference's value. A rung change lands at once, like every other row here:
     // `benilla_world::tex_filter_live` re-samples the resident textures rather than waiting for
     // a relaunch, which is what the reference's "enabled upon restart" was about.
@@ -3150,7 +3150,7 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
     // GFX (auto-exposure): off below Medium, the 2x ceiling from there up — one pass over the
     // finished frame, measured at **+0.08 ms of GPU** on the Elwynn vista and nothing on the main
     // thread. The daylight exterior does NOT move — the lane only brightens, and it aims at the
-    // exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/GRAPHICS.md`).
+    // exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/upstream/GRAPHICS.md`).
     //
     // The owner's running configuration is a light touch (the 2x ceiling at
     // `autoExposureStrength` 0.2), and that is what the rungs and the registered defaults are

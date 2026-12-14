@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate docs/MAP.md, the map of what is built, from what is on disk.
+# Generate docs/upstream/MAP.md, the map of what is built, from what is on disk.
 #
 # Regenerated and committed at every land; run it by hand only to look, never edit the output. No
 # timestamps, so an identical tree gives an identical map. No `pipefail`/`-e`: a grep that finds
@@ -120,6 +120,6 @@ field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]
   done
   echo
 
-} > docs/MAP.md
+} > docs/upstream/MAP.md
 
-echo "genmap: wrote docs/MAP.md"
+echo "genmap: wrote docs/upstream/MAP.md"

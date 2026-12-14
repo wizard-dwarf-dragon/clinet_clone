@@ -4,7 +4,7 @@
 //! `ConfirmBinder()`, and checks the hearthstone moved and the bind announced itself. One
 //! `PROBE_BINDER: <step> PASS/FAIL/SKIP <detail>` line per step, then `PROBE_BINDER: DONE
 //! pass=<n> fail=<m>`, and it exits. An environmental problem SKIPs; a wrong value FAILs.
-//! Non-combat; the switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! Non-combat; the switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 //!
 //! - `UNIT_NPC_FLAG_INNKEEPER` is `0x80` (vmangos `UnitDefines.h:664`); the `(65536)` beside
 //!   `GOSSIP_OPTION_INNKEEPER` in `GossipDef.h:45` is a later client's value.

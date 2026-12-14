@@ -2025,7 +2025,7 @@ fn assets_ui_does_not_grow() {
     shipped.sort();
     assert_eq!(
         found, shipped,
-        "assets/ui changed. It does not grow: a window is migrated, not authored (docs/METHOD.md). \
+        "assets/ui changed. It does not grow: a window is migrated, not authored (docs/upstream/METHOD.md). \
          A file that retired comes off this list; a new one needs a reason this list can name."
     );
 }

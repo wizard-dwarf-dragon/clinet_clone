@@ -31,7 +31,7 @@ probe_identity() {
             echo "$tag: REFUSING — no account to log in as. A scripted run takes WOW_USER, WOW_PASS"
             echo "       and WOW_CHAR from the environment, all three, or from a .probe-identity file"
             echo "       at the tree root, naming a test account on your server whose login kicks"
-            echo "       nobody (docs/CONTRIBUTING.md, \"Setting up\")."
+            echo "       nobody (docs/upstream/CONTRIBUTING.md, \"Setting up\")."
             return 1
         fi
         PROBE_USER="$WOW_USER"

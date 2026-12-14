@@ -21,7 +21,7 @@
 //! 5. Left: `CancelMeetingStoneRequest()` through the VM: back to `nil`, icon hidden.
 //!
 //! `WOW_PROBE_STONE=<x>,<y>,<z>[,<map>]` aims it elsewhere. It leaves the body at the stone's
-//! minimum level. Grep `PROBE_STONE:` for the verdict; the switches are `docs/CONTRIBUTING.md`,
+//! minimum level. Grep `PROBE_STONE:` for the verdict; the switches are `docs/upstream/CONTRIBUTING.md`,
 //! "Running it unattended".
 
 use bevy::prelude::*;

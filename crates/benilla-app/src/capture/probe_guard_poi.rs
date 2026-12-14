@@ -3,7 +3,7 @@
 //! "Weapons Trainer" option and checks the `SMSG_GOSSIP_POI` marker field by field against
 //! `points_of_interest` row 808, then logs which minimap draw it gets from here.
 //!
-//! Non-combat; grep `PROBE guardpoi:`. The switches are `docs/CONTRIBUTING.md`, "Running it
+//! Non-combat; grep `PROBE guardpoi:`. The switches are `docs/upstream/CONTRIBUTING.md`, "Running it
 //! unattended".
 
 use bevy::prelude::*;

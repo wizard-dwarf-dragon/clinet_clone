@@ -35,7 +35,7 @@ const BG_ENV_PREFIXES: &[&str] = &[
     "WOW_PROBE",
     "WOW_RIG",
     "WOW_SCHED_CENSUS",
-    // Set by every unattended run (docs/METHOD.md): the one env that says nobody is at the desk.
+    // Set by every unattended run (docs/upstream/METHOD.md): the one env that says nobody is at the desk.
     "WOW_UNATTENDED",
     "WOW_WORLDVIEW_",
 ];

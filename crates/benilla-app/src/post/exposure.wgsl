@@ -36,7 +36,7 @@ const MAX_LOG_LUM: f32 = 4.0;
 const LOG_LUM_RANGE: f32 = MAX_LOG_LUM - MIN_LOG_LUM;
 
 // The level the gain aims at: the log-average linear luminance of a correct daylight exterior,
-// measured on the Elwynn vista this feature was built against (`docs/GRAPHICS.md`). Aiming here is
+// measured on the Elwynn vista this feature was built against (`docs/upstream/GRAPHICS.md`). Aiming here is
 // what makes the gain land at 1.0 outdoors, so daylight is left exactly as the reference draws it
 // and only the dark scenes move.
 //

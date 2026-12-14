@@ -10,7 +10,7 @@
 //! - `meshes`: render descendants of the whole subtree.
 //!
 //! The repeat form tells a transient `state=seed` from a stuck one. How to run it:
-//! `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;

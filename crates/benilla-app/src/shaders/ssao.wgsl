@@ -197,7 +197,7 @@ fn ao_slice_bitmask(
                 let gained = f32(countOneBits(bits & ~before)) / f32(SECTORS);
                 if (gained > 0.0) {
                     // Gathered in LINEAR. The scene is stored in the reference's gamma
-                    // convention (docs/GRAPHICS.md, "Post passes are gamma"), and adding gamma
+                    // convention (docs/upstream/GRAPHICS.md, "Post passes are gamma"), and adding gamma
                     // values overstates every mid tone — 0.5 gamma is 0.22 of the light, not
                     // half of it. `c*c` and the `sqrt` on the way out are the gamma-2.0
                     // approximation: cheap, monotone, and exact at both ends.

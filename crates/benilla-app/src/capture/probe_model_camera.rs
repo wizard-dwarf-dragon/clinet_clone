@@ -15,7 +15,7 @@
 //!
 //! Three whole-window screenshots go to the local-state folder as existence evidence; they are not
 //! compared. `WOW_TILE_TRACE=1` prints the leg, record, eye and matrix per pane per frame. The
-//! switches are `docs/CONTRIBUTING.md`, "Running it unattended".
+//! switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;

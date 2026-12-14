@@ -6,7 +6,7 @@
 //! StartForward` line, and the server's `RECV CAST_RESULT failure` must follow without repainting.
 //! Every bar phase change is logged ([`bar_timeline`]) so the hold, burst and fade are measured
 //! from timestamps. Non-combat: a failed cancel only hearths the character home. The switches are
-//! `docs/CONTRIBUTING.md`, "Running it unattended".
+//! `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::prelude::*;
 

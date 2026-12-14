@@ -78,7 +78,7 @@ report_skips() { # $1 = rung name
     [ -s "$skips" ] || return 0
     echo "  $1: $(wc -l <"$skips" | tr -d ' ') data-gated tests SKIPPED on this machine —"
     sort "$skips" | uniq -c | sort -rn | sed 's/^ *\([0-9]*\) \(.*\)/    \1 × \2/'
-    echo "    (they run where the data is: docs/CONTRIBUTING.md, \"Setting up\")"
+    echo "    (they run where the data is: docs/upstream/CONTRIBUTING.md, \"Setting up\")"
     : >"$skips"
 }
 
