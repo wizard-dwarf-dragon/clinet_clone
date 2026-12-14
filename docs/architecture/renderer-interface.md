@@ -471,7 +471,9 @@ sequenceDiagram
     E-->>A: 10. results of an EARLIER frame (N-1 or N-2) arrive from the GPU
     A->>A: 11. keep them as the latest FrameResults
     C->>R: 12. results()
-    R-->>C: a copy, labelled with its frame (e.g. N-1)
+    R->>A: 12. results(), implemented by the chosen adapter
+    A-->>R: a copy of its latest FrameResults
+    R-->>C: the copy, labelled with its frame (e.g. N-1)
     C->>M: 13. update state (e.g. the hovered unit)
     Note over C,E: the change of step 13 is drawn in frame N+1
 ```
@@ -492,7 +494,9 @@ sequenceDiagram
 10. Results come back from the GPU a frame or two late, so what arrives now belongs to an earlier
     frame.
 11. The adapter keeps them as its latest FrameResults.
-12. At the end of the frame, the Controller asks for a copy, labelled with the frame it came from.
+12. At the end of the frame, the Controller calls `results()` on the interface. Like every other
+    call, it is carried out by the adapter, which hands back a copy of its latest FrameResults,
+    labelled with the frame it came from.
 13. The Controller hands the result to the Model, for example which unit the mouse is over. That
     change is drawn in the next frame.
 
@@ -552,6 +556,10 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
    Controller delivers it): the user's idea, fourth revision.
 
 ## What changed
+
+### Fourth revision, correction (2026-12-14, the user's review)
+- Sequence diagram: `results()` now goes through the interface **to the adapter**, which returns
+  the copy. The interface never answers by itself; every call reaches the adapter.
 
 ### Fourth revision (2026-12-14, the user's idea)
 - **The Model decides what is seen.** The frame builder is gone. In its place: a **scene
