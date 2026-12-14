@@ -1,6 +1,6 @@
 # Client packages, the View, and the folder layout (design)
 
-Status: **Draft for review, 2026-12-14.** Builds on the accepted
+Status: **Accepted, 2026-12-14.** Builds on the accepted
 [renderer interface design](renderer-interface.md), which covers the Visual half of the View in
 detail. Every diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
