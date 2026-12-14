@@ -21,6 +21,7 @@ pub mod dev_shaders;
 mod liquid_composite;
 pub mod materials;
 pub mod scene_inputs;
+pub mod surface_bits;
 mod water_depth;
 pub use water_depth::{
     WaterColourImage, WaterDepthImage, WaterQuality, WaterReflectionImage, WaterUniform,

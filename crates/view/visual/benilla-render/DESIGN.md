@@ -279,7 +279,7 @@ engine trick, or a temporary indoor gate:
 | WMO | The vertex colours are baked light, not colour: the colour and alpha come from the texture alone | `vertex_colors: BakedLight` (ignored, as our no-baked rule says) |
 | MOMT SIDN colour | A glow that comes on at night | `emission` colour with `emission_when: AtNight` |
 | CLASS_INT / CLASS_TRANS (indoors) | Only weights that glow: none on INT, by vertex alpha on TRANS | `emission_mask: Full, None or VertexAlpha` |
-| WINDOW | A brighter bloom on that glow | `emission_bloom_gain` (a number) |
+| WINDOW | A brighter bloom on that glow | `emission_bloom` (a choice: `Standard` or `Window`) |
 | M2 render flags, blend modes | Depth write, depth test, Additive, Mod, Mod2x, fog colour | `depth_write`, `depth_test`, `blend`, `fog` |
 | Env-mapped batch | Texture coordinates from a reflection, not the mesh | `uv_source: Mesh or SphereReflection` |
 | Clutter, leaf batches | Fades out with distance, sways as grass or as a tree | `distance_fade` (near, far), `wind: None, Grass or Tree` |
@@ -302,7 +302,7 @@ classDiagram
             depth_write, depth_test
             fog : Scene, Black, White, Grey, Off
             emission, emission_when, emission_mask
-            emission_bloom_gain
+            emission_bloom
             normal_map, relief
             second_layer : None, Modulate, Modulate2x
             uv_source, uv_offset, uv animation
@@ -356,6 +356,14 @@ In plain words:
   Shaders write `has(flags, UNLIT)` instead of `model_flags.w > 0.5`.
 - **One bit table for both of the adapter's draw paths.** The upper 16 bits are the facts both use,
   so the static pass's per-vertex word (item number in the lower 16 bits) carries them unchanged.
+- **Where it lives (built):** the records in `src/material.rs`; the WoW describe step in
+  `benilla-world/src/wow_material.rs` (one function, both draw paths take its result); the Bevy
+  adapter's bit table in `benilla-assets/src/surface_bits.rs`, which generates the shader module
+  `benilla::surface_bits` at start-up (the shader test checks the generated text too).
+- **The bloom is a choice, not a number.** The renderer tunes each glow class's bloom per quality
+  tier (a lit window blooms more than an ordinary glow), so the record says which class
+  (`emission_bloom`: `Standard` or `Window`) and the adapter keeps the gains. (Built 2026-12-14;
+  the approved draft had said "a number".)
 - **The test for every field:** anything that decides how much light *reaches* a surface must
   come from geometry (shadows, occlusion, GI), never from a field. A field may only describe the
   surface itself: its colour, where it glows, whether it is unlit.

@@ -50,6 +50,8 @@ pub fn register_shaders(app: &mut App) {
     load_shader_library!(app, "shaders/scene_layout.wgsl");
     load_shader_library!(app, "shaders/scene.wgsl");
     load_shader_library!(app, "shaders/model_regions.wgsl");
+    // M3: `benilla::surface_bits`, generated from the adapter's one bit table.
+    crate::surface_bits::register(app);
     // MONKEY (p0 MonkeyFrame): `benilla::monkey_frame`, the frame settings block `scene_layout`
     // declares after the point table.
     load_shader_library!(app, "shaders/monkey_frame.wgsl");

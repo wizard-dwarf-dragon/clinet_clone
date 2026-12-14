@@ -171,4 +171,5 @@ pub mod world_plugins;
 pub mod world_point;
 pub mod world_unit;
 pub mod worldview;
+pub mod wow_material;
 pub mod zfill;

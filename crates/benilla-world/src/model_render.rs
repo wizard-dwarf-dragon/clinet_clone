@@ -34,8 +34,7 @@ pub(crate) fn alphatest_disabled() -> bool {
 
 /// `WOW_WMO_BIAS=0`: the WMO batch clip-z nudge off.
 fn wmo_bias_off() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| matches!(std::env::var("WOW_WMO_BIAS").as_deref(), Ok("0")))
+    crate::wow_material::wmo_bias_off()
 }
 
 /// The material-dedup key: batches that agree on every field share one material.
@@ -449,13 +448,9 @@ fn model_material_impl(
     handle
 }
 
-/// GFX (parallax): whether a batch with a normal map marches its relief (`normal_k.y`), by its
-/// texture's asset path (`world/…/foo.blp`, its sampler mode marked when an axis clamps) and
-/// its draw state. The same surfaces `static_gx` marches: opaque and lit (no alpha key, whose edge
-/// must not move; no blend, additive, env-mapped or unlit batch; no skybox), on a texture that
-/// repeats on both axes (a clamped picture would march off itself). Never a creature, character,
-/// item or baked NPC texture: those are atlases, whose neighbouring pictures bleed in under the
-/// march (they keep their normal maps).
+/// GFX (parallax): whether a batch with a normal map marches its relief (`normal_k.y`): the
+/// one rule both paths use, [`crate::wow_material::may_show_relief`]. Goes in M3's model step,
+/// when `model_material` takes the described material.
 fn marches(
     path: Option<&str>,
     blend: ModelBlend,
@@ -464,25 +459,18 @@ fn marches(
     is_emissive: bool,
     sky_depth: bool,
 ) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    let path = path.to_ascii_lowercase();
-    let atlased = [
-        "creature/",
-        "character/",
-        "item/",
-        "textures/bakednpctextures/",
-    ]
-    .iter()
-    .any(|dir| path.starts_with(dir));
-    blend == ModelBlend::Opaque
-        && !is_additive
-        && !env_map
-        && !is_emissive
-        && !sky_depth
-        && benilla_assets::sampler_mode_of(&path) == (true, true)
-        && !atlased
+    let solid = blend == ModelBlend::Opaque && !is_additive;
+    crate::wow_material::may_show_relief(
+        path,
+        if solid {
+            benilla_render::Blend::Opaque
+        } else {
+            benilla_render::Blend::Blended
+        },
+        env_map,
+        is_emissive,
+        sky_depth,
+    )
 }
 
 /// `clutter_fade.z` marker bit 9: this material is a depth-prime twin ([`zfill_material`]).

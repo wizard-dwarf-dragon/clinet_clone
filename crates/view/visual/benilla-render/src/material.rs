@@ -109,6 +109,17 @@ pub enum EmissionMask {
     VertexAlpha,
 }
 
+/// How strongly a surface's glow blooms, as a class the renderer tunes per glow quality.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EmissionBloom {
+    /// As any emissive surface.
+    #[default]
+    Standard,
+    /// As a lit window: brighter, so its glow carries at night.
+    Window,
+}
+
 /// A second texture layer multiplied into the first.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -152,8 +163,8 @@ pub struct MaterialData {
     pub emission_when: EmissionWhen,
     /// Where the glow shows.
     pub emission_mask: EmissionMask,
-    /// How much brighter the glow blooms than an ordinary emissive (0 = no extra bloom).
-    pub emission_bloom_gain: f32,
+    /// How strongly the glow blooms.
+    pub emission_bloom: EmissionBloom,
     /// A second texture layer.
     pub second_layer: SecondLayer,
     /// It may show its relief (parallax) when it has a normal map: a lit, solid surface on a
@@ -193,7 +204,7 @@ impl Default for MaterialData {
             emission: [0.0; 3],
             emission_when: EmissionWhen::AtNight,
             emission_mask: EmissionMask::Full,
-            emission_bloom_gain: 0.0,
+            emission_bloom: EmissionBloom::Standard,
             second_layer: SecondLayer::None,
             relief: false,
             distance_fade: [0.0; 2],
@@ -237,6 +248,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Wind>(), 1);
         assert_eq!(std::mem::size_of::<EmissionWhen>(), 1);
         assert_eq!(std::mem::size_of::<EmissionMask>(), 1);
+        assert_eq!(std::mem::size_of::<EmissionBloom>(), 1);
         assert_eq!(std::mem::size_of::<SecondLayer>(), 1);
     }
 }

@@ -201,6 +201,14 @@ pub fn bevy_modules() -> Option<HashMap<String, (PathBuf, String)>> {
     ] {
         collect_modules(&shaders, &mut modules);
     }
+    // M3: the module generated at start-up from the adapter's bit table, exactly as registered.
+    modules.insert(
+        benilla_assets::surface_bits::MODULE.to_owned(),
+        (
+            PathBuf::from("generated/surface_bits.wgsl"),
+            benilla_assets::surface_bits::wgsl(),
+        ),
+    );
     Some(modules)
 }
 

@@ -159,6 +159,33 @@ pub fn spawn_model_entities(
         // host it shares and stays at the built seed.
         let per_seq = sub.uv_seq.is_some() || sub.rgb_seq.is_some();
         let seq_owner = per_seq.then_some(rig_root).flatten();
+        // M3: the batch in general terms, which both draw paths take.
+        let texture_path = sub
+            .texture
+            .as_ref()
+            .and_then(|t| t.path())
+            .and_then(|p| p.path().to_str().map(str::to_owned));
+        let material = crate::wow_material::describe(&crate::wow_material::WowBatch {
+            texture_path: texture_path.as_deref(),
+            blend: sub.blend,
+            additive: sub.additive,
+            emissive: sub.emissive,
+            two_sided,
+            fog_policy: sub.fog_policy,
+            env_map: sub.env_map,
+            no_depth_write: sub.no_depth_write,
+            no_depth_test: sub.no_depth_test,
+            wmo: is_wmo,
+            interior,
+            wmo_class: sub.wmo_batch,
+            sidn: sub.sidn,
+            window: sub.window,
+            batch_order,
+            uv0: sub.uv_anim.as_ref().map_or([0.0; 2], |a| a.sample(0.0)),
+            tint0: sub.rgb_anim.as_ref().map_or([1.0; 3], |a| a.sample(0.0)),
+            sky: false, // the world streamer never spawns a skybox
+            foliage_wind: false,
+        });
         let cutout = model_material(
             mat_cache,
             materials,
@@ -345,7 +372,7 @@ pub fn spawn_model_entities(
                         });
                         // A never-fader enters bare, a fader only with its seed.
                         (class.never_fade || fade_seed.is_some())
-                            .then_some((*owner, None, None, fade_seed))
+                            .then_some((*owner, None, None, fade_seed, material))
                     }
                     crate::static_gx::GxSite::Wmo { instance, groups }
                         if is_wmo && class.merges() =>
@@ -356,14 +383,10 @@ pub fn spawn_model_entities(
                                 Some(crate::static_gx::GxWmoBatch {
                                     instance: *instance,
                                     group: g,
-                                    interior,
-                                    class: sub.wmo_batch,
-                                    sidn: sub.sidn,
-                                    window: sub.window,
-                                    batch_order,
                                 }),
                                 None,
                                 None,
+                                material,
                             )
                         })
                     }
@@ -379,9 +402,13 @@ pub fn spawn_model_entities(
                                 Some(crate::static_gx::GxPropBatch {
                                     instance: *instance,
                                     groups: std::sync::Arc::clone(groups),
-                                    interior: *interior,
                                 }),
                                 None,
+                                // A prop is indoors when only interior groups name it.
+                                benilla_render::MaterialData {
+                                    indoors: *interior,
+                                    ..material
+                                },
                             ))
                         } else {
                             gx.tally_prop_declined(false); // an exterior fader prop
@@ -391,7 +418,7 @@ pub fn spawn_model_entities(
                     _ => None,
                 }
             };
-            if let Some((owner, wmo, prop, fade)) = facts {
+            if let Some((owner, wmo, prop, fade, material)) = facts {
                 why = "gx-declined";
                 if gx.divert(crate::static_gx::GxBatch {
                     geometry: &sub.geometry,
@@ -400,13 +427,8 @@ pub fn spawn_model_entities(
                     aabb: *stat_aabb,
                     owner,
                     texture: sub.texture.clone(),
+                    material,
                     blend: sub.blend,
-                    two_sided,
-                    unlit: sub.emissive,
-                    fog_policy: sub.fog_policy,
-                    env_map: sub.env_map,
-                    no_depth_write: sub.no_depth_write,
-                    no_depth_test: sub.no_depth_test,
                     wmo,
                     prop,
                     fade,

@@ -13,10 +13,7 @@ use super::{
     render, GxItem, StaticGx, ATTRIBUTE_GX_ANCHOR, ATTRIBUTE_GX_WORD, IDLE_FRAMES,
     MAX_DIRTY_FRAMES, REBAKE_FRAMES,
 };
-use super::{
-    WORD_CLASS_INT, WORD_CLASS_TRANS, WORD_FOG_OFF, WORD_FOLIAGE_WIND, WORD_HAS_VC, WORD_INTERIOR,
-    WORD_TEXTURED, WORD_UNLIT, WORD_WINDOW, WORD_WMO, WORD_WRAP_X, WORD_WRAP_Y,
-};
+use benilla_assets::surface_bits;
 
 /// Print the declined-batch census, beside the accepted count, once the counts have sat still for
 /// [`CENSUS_SETTLE_FRAMES`], or after [`CENSUS_MAX_HOLD_FRAMES`] if they never do.
@@ -142,9 +139,12 @@ pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Asset
         }
         state.dirty = false;
         // Sorted by (bucket, texture) so the node draws one range per run, not one per item.
-        state
-            .items
-            .sort_by_key(|i| ((u8::from(i.cutout) << 1) | u8::from(i.two_sided), i.texture));
+        state.items.sort_by_key(|i| {
+            (
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
+                i.texture,
+            )
+        });
         remap_fader_items(state);
         let baked = bake_cell(&state.items, &mut meshes);
         debug!(
@@ -176,7 +176,7 @@ pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Asset
         // The group joins the key: the PVS selects per group, so a run must not cross one.
         state.items.sort_by_key(|i| {
             (
-                (u8::from(i.cutout) << 1) | u8::from(i.two_sided),
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
                 i.texture,
                 i.wmo.as_ref().map_or(0, |w| w.group),
             )
@@ -210,7 +210,7 @@ pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Asset
         state.dirty = false;
         state.items.sort_by_key(|i| {
             (
-                (u8::from(i.cutout) << 1) | u8::from(i.two_sided),
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
                 i.texture,
                 i.prop.as_ref().map_or(0, |p| p.set),
             )
@@ -293,24 +293,13 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
         let base = u32::try_from(positions64.len()).expect("gx cell under u32 vertices");
         // Low 16 bits: the item index, which the render side's record table maps to a layer.
         let has_vc = sub.vertex_colors.len() == sub.positions.len();
+        // High 16 bits: the material's shared surface bits, plus what the mesh and texture say.
         let word_flags = u32::try_from(item_idx).expect("gx cell under u16 items")
-            | (u32::from(item.wrap_x) * WORD_WRAP_X)
-            | (u32::from(item.wrap_y) * WORD_WRAP_Y)
-            | (u32::from(item.unlit) * WORD_UNLIT)
-            | (u32::from(item.fog_off) * WORD_FOG_OFF)
-            | (u32::from(item.texture.is_some()) * WORD_TEXTURED)
-            | (u32::from(has_vc) * WORD_HAS_VC)
-            // MONKEY (wind): only classified alpha-tested tree/bush leaf cards carry this bit.
-            | (u32::from(item.foliage_wind) * WORD_FOLIAGE_WIND)
-            // An interior prop is WORD_INTERIOR without WORD_WMO, as on the entity path.
-            | item.prop.as_ref().map_or(0, |p| u32::from(p.interior) * WORD_INTERIOR)
-            | item.wmo.as_ref().map_or(0, |w| {
-                WORD_WMO
-                    | (u32::from(w.interior) * WORD_INTERIOR)
-                    | (u32::from(w.class_lane == 1) * WORD_CLASS_INT)
-                    | (u32::from(w.class_lane == 2) * WORD_CLASS_TRANS)
-                    | (u32::from(w.window) * WORD_WINDOW)
-            });
+            | surface_bits::shared_bits(&item.material)
+            | (u32::from(item.wrap_x) * surface_bits::WRAP_U)
+            | (u32::from(item.wrap_y) * surface_bits::WRAP_V)
+            | (u32::from(item.texture.is_some()) * surface_bits::TEXTURED)
+            | (u32::from(has_vc) * surface_bits::HAS_VERTEX_COLOR);
         let anchor = item.transform.translation;
         let rot = item.transform.rotation;
         // Scale, rotate, translate, as the placement transform does. Normals take the rotation
@@ -365,11 +354,15 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             texture: item.texture,
             normal: item.normal,
             cutout: item.cutout,
-            two_sided: item.two_sided,
+            two_sided: item.material.two_sided,
             vertex_range: base..u32::try_from(positions64.len()).unwrap(),
             group: sel_group,
-            order: item.wmo.as_ref().map_or(0, |w| w.order),
-            sidn: item.wmo.as_ref().map_or([0; 3], |w| w.sidn),
+            order: item.material.coplanar_layer,
+            // The glow's authored bytes (the record holds them over 255).
+            sidn: item
+                .material
+                .emission
+                .map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8),
         });
     }
     // The shader rebuilds world = v + origin. The origin is the f32-rounded centre and the
@@ -553,7 +546,7 @@ mod tests {
         let g = tri([10.0, 0.0, 10.0]);
         // A cutout item pushed first must sort after the two opaque items.
         let mut cut = batch(&g, Vec3::new(5.0, 0.0, 5.0), None, ModelBlend::AlphaTest);
-        cut.unlit = true;
+        cut.material.unlit = true;
         assert!(gx.divert(cut));
         assert!(gx.divert(batch(
             &g,
@@ -569,9 +562,12 @@ mod tests {
         )));
         let mut meshes = Assets::<Mesh>::default();
         let state = gx.cells.get_mut(&(0, 0)).unwrap();
-        state
-            .items
-            .sort_by_key(|i| ((u8::from(i.cutout) << 1) | u8::from(i.two_sided), i.texture));
+        state.items.sort_by_key(|i| {
+            (
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
+                i.texture,
+            )
+        });
         let baked = bake_cell(&state.items, &mut meshes);
         assert_eq!(baked.draws.len(), 3);
         assert!(!baked.draws[0].cutout && !baked.draws[1].cutout);
@@ -589,8 +585,8 @@ mod tests {
         assert_eq!(words[0] & 0xffff, 0);
         assert_eq!(words[3] & 0xffff, 1);
         assert_eq!(words[6] & 0xffff, 2);
-        assert_ne!(words[6] & WORD_UNLIT, 0);
-        assert_eq!(words[0] & WORD_UNLIT, 0);
+        assert_ne!(words[6] & surface_bits::UNLIT, 0);
+        assert_eq!(words[0] & surface_bits::UNLIT, 0);
         assert!(Vec3::from(baked.aabb.center).length() < 1e-4);
         assert!(baked.origin.length() > 1.0);
     }
@@ -632,9 +628,12 @@ mod tests {
         b.fade = Some(seed());
         assert!(gx.divert(b));
         let state = gx.cells.get_mut(&(0, 0)).unwrap();
-        state
-            .items
-            .sort_by_key(|i| ((u8::from(i.cutout) << 1) | u8::from(i.two_sided), i.texture));
+        state.items.sort_by_key(|i| {
+            (
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
+                i.texture,
+            )
+        });
         remap_fader_items(state);
         assert!(state.bits_stale, "the same-frame scan rebuilds the bitmap");
         let f1 = &state.faders[&1].items;
@@ -652,32 +651,42 @@ mod tests {
         let mut gx = StaticGx::default();
         let g = tri([0.0; 3]);
         let instance = Entity::PLACEHOLDER;
-        let wmo = |group: u16, class: Option<WmoBatchClass>, interior: bool| GxWmoBatch {
-            instance,
-            group,
-            interior,
-            class,
-            sidn: Some([10, 20, 30]),
-            window: true,
-            batch_order: group + 1,
+        // A WMO batch as the feeder hands it over: the group, and its material described.
+        let wmo = |at: Vec3, group: u16, class: Option<WmoBatchClass>, interior: bool| {
+            let mut b = batch(&g, at, None, ModelBlend::Opaque);
+            b.wmo = Some(GxWmoBatch { instance, group });
+            b.material = crate::wow_material::describe(&crate::wow_material::WowBatch {
+                wmo: true,
+                interior,
+                wmo_class: class,
+                sidn: Some([10, 20, 30]),
+                window: true,
+                batch_order: group + 1,
+                ..Default::default()
+            });
+            b
         };
         // An INT batch of group 2, pushed first…
-        let mut b = batch(&g, Vec3::new(1.0, 0.0, 1.0), None, ModelBlend::Opaque);
-        b.wmo = Some(wmo(2, Some(WmoBatchClass::Int), true));
-        assert!(gx.divert(b));
+        assert!(gx.divert(wmo(
+            Vec3::new(1.0, 0.0, 1.0),
+            2,
+            Some(WmoBatchClass::Int),
+            true
+        )));
         // …a TRANS batch of group 1, same bucket and texture, which the sort must bring first…
-        let mut b = batch(&g, Vec3::new(2.0, 0.0, 2.0), None, ModelBlend::Opaque);
-        b.wmo = Some(wmo(1, Some(WmoBatchClass::Trans), true));
-        assert!(gx.divert(b));
+        assert!(gx.divert(wmo(
+            Vec3::new(2.0, 0.0, 2.0),
+            1,
+            Some(WmoBatchClass::Trans),
+            true
+        )));
         // …and an exterior-law batch of group 2, which sorts beside the first.
-        let mut b = batch(&g, Vec3::new(3.0, 0.0, 3.0), None, ModelBlend::Opaque);
-        b.wmo = Some(wmo(2, None, false));
-        assert!(gx.divert(b));
+        assert!(gx.divert(wmo(Vec3::new(3.0, 0.0, 3.0), 2, None, false)));
         assert!(gx.cells.is_empty(), "WMO items never land in cells");
         let state = gx.wmos.get_mut(&instance).expect("the instance's region");
         state.items.sort_by_key(|i| {
             (
-                (u8::from(i.cutout) << 1) | u8::from(i.two_sided),
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
                 i.texture,
                 i.wmo.as_ref().map_or(0, |w| w.group),
             )
@@ -705,15 +714,22 @@ mod tests {
         let w_int = words[baked.draws[1].vertex_range.start as usize];
         let w_ext = words[baked.draws[2].vertex_range.start as usize];
         for w in [w_trans, w_int, w_ext] {
-            assert_ne!(w & WORD_WMO, 0);
-            assert_ne!(w & WORD_WINDOW, 0);
-            assert_eq!(w & WORD_HAS_VC, 0, "the fixture authors no colours");
+            assert_ne!(w & surface_bits::BAKED_LIGHT, 0);
+            assert_ne!(w & surface_bits::BLOOM_WINDOW, 0);
+            assert_eq!(
+                w & surface_bits::HAS_VERTEX_COLOR,
+                0,
+                "the fixture authors no colours"
+            );
         }
-        assert_ne!(w_trans & WORD_CLASS_TRANS, 0);
-        assert_ne!(w_int & WORD_CLASS_INT, 0);
-        assert_eq!(w_ext & (WORD_CLASS_INT | WORD_CLASS_TRANS), 0);
-        assert_ne!(w_trans & WORD_INTERIOR, 0);
-        assert_eq!(w_ext & WORD_INTERIOR, 0);
+        assert_ne!(w_trans & surface_bits::EMIT_VERTEX_ALPHA, 0);
+        assert_ne!(w_int & surface_bits::EMIT_NONE, 0);
+        assert_eq!(
+            w_ext & (surface_bits::EMIT_NONE | surface_bits::EMIT_VERTEX_ALPHA),
+            0
+        );
+        assert_ne!(w_trans & surface_bits::INDOORS, 0);
+        assert_eq!(w_ext & surface_bits::INDOORS, 0);
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
             mesh.attribute(Mesh::ATTRIBUTE_COLOR)
         else {
@@ -731,25 +747,23 @@ mod tests {
         let instance = Entity::PLACEHOLDER;
         let rooms_a: Arc<[u16]> = Arc::from([3u16].as_slice());
         let rooms_b: Arc<[u16]> = Arc::from([5u16, 8].as_slice());
-        let mk = |groups: &Arc<[u16]>, interior| super::super::GxPropBatch {
-            instance,
-            groups: Arc::clone(groups),
-            interior,
+        let mk = |at: Vec3, groups: &Arc<[u16]>, interior: bool| {
+            let mut b = batch(&g, at, None, ModelBlend::Opaque);
+            b.prop = Some(super::super::GxPropBatch {
+                instance,
+                groups: Arc::clone(groups),
+            });
+            b.material.indoors = interior;
+            b
         };
         // Set B arrives first, so the dedup gives B index 0 and A index 1.
-        let mut b = batch(&g, Vec3::new(1.0, 0.0, 1.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_b, true));
-        assert!(gx.divert(b));
-        let mut b = batch(&g, Vec3::new(2.0, 0.0, 2.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_a, false));
-        assert!(gx.divert(b));
-        let mut b = batch(&g, Vec3::new(3.0, 0.0, 3.0), None, ModelBlend::Opaque);
-        b.prop = Some(mk(&rooms_b, true));
-        assert!(gx.divert(b));
+        assert!(gx.divert(mk(Vec3::new(1.0, 0.0, 1.0), &rooms_b, true)));
+        assert!(gx.divert(mk(Vec3::new(2.0, 0.0, 2.0), &rooms_a, false)));
+        assert!(gx.divert(mk(Vec3::new(3.0, 0.0, 3.0), &rooms_b, true)));
         let state = gx.props.get_mut(&instance).expect("the instance's region");
         state.items.sort_by_key(|i| {
             (
-                (u8::from(i.cutout) << 1) | u8::from(i.two_sided),
+                (u8::from(i.cutout) << 1) | u8::from(i.material.two_sided),
                 i.texture,
                 i.prop.as_ref().map_or(0, |p| p.set),
             )
@@ -772,9 +786,13 @@ mod tests {
         };
         let w_int = words[baked.draws[0].vertex_range.start as usize];
         let w_ext = words[baked.draws[2].vertex_range.start as usize];
-        assert_ne!(w_int & WORD_INTERIOR, 0);
-        assert_eq!(w_int & WORD_WMO, 0, "a prop item never takes the WMO lane");
-        assert_eq!(w_ext & WORD_INTERIOR, 0);
+        assert_ne!(w_int & surface_bits::INDOORS, 0);
+        assert_eq!(
+            w_int & surface_bits::BAKED_LIGHT,
+            0,
+            "a prop item never takes the WMO lane"
+        );
+        assert_eq!(w_ext & surface_bits::INDOORS, 0);
     }
 
     /// Raw, as `model.rs` inserts `vertex_colors` on the entity mesh.
@@ -798,8 +816,12 @@ mod tests {
         else {
             panic!("gx word attribute missing")
         };
-        assert_ne!(words[0] & WORD_HAS_VC, 0);
-        assert_eq!(words[0] & WORD_WMO, 0, "a cell item takes no WMO lane");
+        assert_ne!(words[0] & surface_bits::HAS_VERTEX_COLOR, 0);
+        assert_eq!(
+            words[0] & surface_bits::BAKED_LIGHT,
+            0,
+            "a cell item takes no WMO lane"
+        );
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
             mesh.attribute(Mesh::ATTRIBUTE_COLOR)
         else {

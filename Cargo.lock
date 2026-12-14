@@ -552,6 +552,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "benilla-formats",
+ "benilla-render",
  "bevy",
  "half",
  "image",

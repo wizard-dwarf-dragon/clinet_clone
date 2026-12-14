@@ -26,6 +26,7 @@
 // M2: the scene's shared inputs (frame light, point lights and their shadows, fog, rain shelter),
 // bound as this pass's group 2 (`SCENE_GROUP`; static_gx/render.rs `scene_layout`).
 #import benilla::scene
+#import benilla::surface_bits as sb
 
 // Group 0 is Bevy's standard mesh-view bind group (view matrices, directional-light records and
 // the shadow textures the retained pass reads). Group 1 is the cell's own; group 2 the scene's.
@@ -56,23 +57,8 @@ struct GxCell {
 const RECORD_LAYER_MASK: u32 = 65535u;
 const RECORD_NORMAL_SHIFT: u32 = 16u;
 
-// Vertex word bits; keep in sync with static_gx/mod.rs WORD_*.
-const WORD_WRAP_X: u32 = 65536u;    // 1 << 16
-const WORD_WRAP_Y: u32 = 131072u;   // 1 << 17
-const WORD_UNLIT: u32 = 262144u;    // 1 << 18
-const WORD_FOG_OFF: u32 = 524288u;  // 1 << 19
-const WORD_TEXTURED: u32 = 2097152u;  // 1 << 21
-// The WMO lane: the entity path's per-material facts as bits.
-const WORD_WMO: u32 = 4194304u;        // 1 << 22: model_flags.x, a WMO surface
-const WORD_INTERIOR: u32 = 8388608u;   // 1 << 23: model_flags.z, an interior group
-// The interior batch classes, read only by the SIDN glow's weight.
-const WORD_CLASS_INT: u32 = 16777216u; // 1 << 24: tint.w == 1, an INT batch
-const WORD_CLASS_TRANS: u32 = 33554432u; // 1 << 25: tint.w == 2, a TRANS batch
-const WORD_WINDOW: u32 = 67108864u;    // 1 << 26: sidn.w, the WINDOW midpoint light
-const WORD_HAS_VC: u32 = 134217728u;   // 1 << 27: the batch authors vertex colours
-// INTERIOR without WMO is an interior M2 prop (interior fog, the indoor sky share).
-// MONKEY (wind): alpha-tested leaf batch of a classified static tree/bush model.
-const WORD_FOLIAGE_WIND: u32 = 536870912u; // 1 << 29
+// Vertex word bits 16..=31: the Bevy adapter's one table, generated as `benilla::surface_bits`
+// (benilla-assets/src/surface_bits.rs). Bits 0..=15 are the item index.
 
 // Vanilla cutout ref (224/255) — wow_model.wgsl's VANILLA_ALPHA_KEY.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
@@ -90,7 +76,7 @@ struct GxVertex {
     @location(2) uv: vec2<f32>,
     @location(3) word: u32,
     @location(4) anchor: vec3<f32>,
-    // MOCV or the baked constant tint; white where the batch authors none (WORD_HAS_VC).
+    // MOCV or the baked constant tint; white where the batch authors none (HAS_VERTEX_COLOR).
     @location(5) color: vec4<f32>,
 }
 
@@ -133,7 +119,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     var world = v.position + cell.origin.xyz;
     // MONKEY (wind): placement anchor is already baked per vertex. Only classified leaf-card
     // batches carry the bit; animated doodads were rejected before this retained path.
-    if ((v.word & WORD_FOLIAGE_WIND) != 0u) {
+    if ((v.word & sb::WIND_TREE) != 0u) {
         let offset = wind_hook::tree_offset(world, v.anchor, view.world_position, scene::settings());
         world += offset;
         p_cam += offset;
@@ -186,9 +172,9 @@ fn fragment_prepass(in: GxVsOut) {
     // with the colour work left out: the same layer, the same sampler choice, the same bias, and
     // like there every sample runs unconditionally before the textured flag selects (implicit
     // derivatives need uniform control flow; `word` is a per-primitive fragment input).
-    let textured = (in.word & WORD_TEXTURED) != 0u;
-    let wrap_x = (in.word & WORD_WRAP_X) != 0u;
-    let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
+    let textured = (in.word & sb::TEXTURED) != 0u;
+    let wrap_x = (in.word & sb::WRAP_U) != 0u;
+    let wrap_y = (in.word & sb::WRAP_V) != 0u;
     let layer = select(0, i32(recs[in.word & 0xffffu].x & RECORD_LAYER_MASK), textured);
     let dims = vec2<f32>(textureDimensions(tex_array).xy);
     let inset = 0.5 / dims;
@@ -298,7 +284,7 @@ fn gx_normal_mapped(
     var nt = m.xyz * 2.0 - 1.0;
     let dist = distance(in.world_position.xyz, view.world_position.xyz);
     let k = surf.x * (1.0 - smoothstep(surf.y, surf.z, dist));
-    let on = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u && (in.word & WORD_UNLIT) == 0u;
+    let on = n_slot != 0u && (in.word & sb::TEXTURED) != 0u && (in.word & sb::UNLIT) == 0u;
     if (!on || k <= 0.0 || dot(n, n) < 0.5) {
         return out;
     }
@@ -365,7 +351,7 @@ fn gx_lit(
     e.alpha = alpha;
     e.cavity = cavity;
     e.sun_vis = sun_vis;
-    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & WORD_INTERIOR) != 0u);
+    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u);
     e.night_vis = night_vis;
     e.moon_vis = moon_vis;
     e.extra_g = extra_g;
@@ -395,8 +381,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference);
     // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
     let n_geo = wow_normalize(in.world_normal);
-    let wrap_x = (in.word & WORD_WRAP_X) != 0u;
-    let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
+    let wrap_x = (in.word & sb::WRAP_U) != 0u;
+    let wrap_y = (in.word & sb::WRAP_V) != 0u;
 
     // GFX (parallax): march the view ray into the item's relief (its normal map's alpha, the
     // DepthMaps depth; 0 where it has none) and sample the albedo and normal map where it lands.
@@ -420,8 +406,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
 #ifndef GX_CUTOUT
     let rec_x = recs[in.word & 0xffffu].x;
     let n_slot = rec_x >> RECORD_NORMAL_SHIFT;
-    let marchable = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u
-        && (in.word & WORD_UNLIT) == 0u && wrap_x && wrap_y && dot(n_geo, n_geo) >= 0.5;
+    let marchable = n_slot != 0u && (in.word & sb::TEXTURED) != 0u
+        && (in.word & sb::UNLIT) == 0u && wrap_x && wrap_y && dot(n_geo, n_geo) >= 0.5;
     if (par_on && marchable) {
         // The ray follows the triangle's real plane, from the screen derivatives above, not the
         // model's normal: many WMO blocks average their vertex normals across 90° corners, so
@@ -475,7 +461,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // The sampler follows the wrap flags; a mixed batch clamps its clamped axis a half texel in.
     // Every sample runs unconditionally: implicit derivatives need uniform control flow.
     var base = vec4<f32>(1.0);
-    if ((in.word & WORD_TEXTURED) != 0u) {
+    if ((in.word & sb::TEXTURED) != 0u) {
         let layer = i32(recs[in.word & 0xffffu].x & RECORD_LAYER_MASK);
         let dims = vec2<f32>(textureDimensions(tex_array).xy);
         let inset = 0.5 / dims;
@@ -520,7 +506,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let L = scene::to_sun();
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
-    let has_vc = (in.word & WORD_HAS_VC) != 0u;
+    let has_vc = (in.word & sb::HAS_VERTEX_COLOR) != 0u;
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
     let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
     // The sun's shadow on every lit surface, indoors too: the roof decides whether the sun reaches
@@ -528,7 +514,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var world_shadow = 1.0;
     // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
     var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
-    if ((in.word & WORD_UNLIT) == 0u) {
+    if ((in.word & sb::UNLIT) == 0u) {
         let view_z = (view.view_from_world * in.world_position).z;
         let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
         let terms = shadow_hook::realtime_shadow_moonlit(
@@ -545,8 +531,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         world_shadow = terms.x * par_sun;
         var albedo = folded;
         var sidn_e = vec3<f32>(0.0);
-        if ((in.word & WORD_WMO) != 0u) {
-            // MOCV is the artists' baked light, so a WMO surface's colour is its texture alone
+        if ((in.word & sb::BAKED_LIGHT) != 0u) {
+            // The vertex colours are baked light (a WMO's MOCV), so the colour is the texture alone
             // (the entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it).
             albedo = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
             // SIDN night glow (MOMT 0x10): the authored emissive × the live night fraction, added
@@ -558,16 +544,14 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                 f32((rec.z >> 16u) & 0xffu),
             ) / 255.0;
             var sidn_w = 1.0;
-            if ((in.word & WORD_INTERIOR) != 0u) {
-                if ((in.word & WORD_CLASS_TRANS) != 0u) {
-                    sidn_w = vc.a;
-                } else if ((in.word & WORD_CLASS_INT) != 0u) {
-                    sidn_w = 0.0;
-                }
+            if ((in.word & sb::EMIT_VERTEX_ALPHA) != 0u) {
+                sidn_w = vc.a;
+            } else if ((in.word & sb::EMIT_NONE) != 0u) {
+                sidn_w = 0.0;
             }
             sidn_e = sidn_rgb * (scene::night() * sidn_w);
             // The bloom window gain lifts only this light term, before fog.
-            if ((in.word & WORD_WINDOW) != 0u) {
+            if ((in.word & sb::BLOOM_WINDOW) != 0u) {
                 sidn_e = emissive_hook::emissive_boost(
                     sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_marker(), 1.0);
             }
@@ -578,8 +562,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let wet_open = scene::rain_open(in.world_position.xyz);
     // MONKEY (wet): rain on sky-exposed surfaces (wet_hook.wgsl); interior, unlit and dry = untouched.
     let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
-        // MONKEY (fix-wet): lit WMO windows (WORD_WINDOW) are not darkened by rain either.
-        select(1.0, 0.0, (in.word & (WORD_INTERIOR | WORD_UNLIT | WORD_WINDOW)) != 0u) * wet_open,
+        // MONKEY (fix-wet): lit windows (BLOOM_WINDOW) are not darkened by rain either (row 17, M3b).
+        select(1.0, 0.0, (in.word & (sb::INDOORS | sb::UNLIT | sb::BLOOM_WINDOW)) != 0u) * wet_open,
         scene::settings());
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
@@ -588,10 +572,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             L, scene::sun_color(), scene::fog().color, world_shadow);
     }
     // The scene fog (fog_hook.wgsl); other fog modes belong to blends never admitted here. The interior triple
-    // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under
+    // keys on the per-frame record bit, not `INDOORS`: the client sets it per group under
     // `[0xca7f00]` (`0x6b5190` for surfaces, `0x6b62e0` for the group's doodads).
     let fog = scene::fog_for((recs[in.word & 0xffffu].w & 16384u) != 0u);
-    if (fog.on && (in.word & WORD_FOG_OFF) == 0u) {
+    if (fog.on && (in.word & sb::FOG_OFF) == 0u) {
         rgb = fog_hook::apply_fog(rgb, fog.color, fog.span, in.world_position.xyz,
             view.world_position, true, scene::settings());
     }

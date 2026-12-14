@@ -10,8 +10,8 @@
 
 mod material;
 pub use material::{
-    Blend, EmissionMask, EmissionWhen, FogColor, MaterialData, SecondLayer, UvSource, VertexColors,
-    Wind,
+    Blend, EmissionBloom, EmissionMask, EmissionWhen, FogColor, MaterialData, SecondLayer,
+    UvSource, VertexColors, Wind,
 };
 
 /// One fog: a colour that fades in from `start` to `end` (yards from the eye).
