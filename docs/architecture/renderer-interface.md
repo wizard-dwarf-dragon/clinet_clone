@@ -1,6 +1,6 @@
 # Renderer interface and the Model–View rule (DESIGN, for approval)
 
-Status: **draft for the user's review.** First draft 2026-12-13; revised twice on 2026-12-14 after
+Status: **draft, decisions taken; under a fresh independent review before merging.** First draft 2026-12-13; revised twice on 2026-12-14 after
 the user's review (see "What changed" at the end). Nothing here is built yet. Step M is the first
 code built against it. Every diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
@@ -395,15 +395,15 @@ runs alongside the lighting plan, area by area (equipment, spells, portraits, UI
 camera, input and UI state moving into the Model), each one deleting its old reach-in code in the
 same step. As each area moves, the Bevy adapter gets simpler.
 
-## 7. Open questions for the user
+## 7. Decisions (the user, 2026-12-14)
 
-1. **Name of the interface crate.** Proposal: `benilla-render`.
-2. **First Model–View cleanup area.** Proposal: the **Appearance** fact (fade, tint, highlight)
-   replacing material swaps and `MeshTag` writes in game code. It is the most widespread reach-in
-   and a small, testable change. It would come right after M.
-3. **Where the diagrams live.** This file sits in `docs/architecture/` because it covers the whole
-   client. Each engine subsystem gets its own diagram file next to its code (like
-   `crates/benilla-world/src/lighting/off_world.md`).
+1. **Name of the interface crate:** `benilla-render`.
+2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
+   material swaps and `MeshTag` writes in game code, right after M.
+3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
+   gets its own diagram file next to its code (like `crates/benilla-world/src/lighting/off_world.md`).
+4. **Instances are handles** (registered once, then only changes sent) and **FrameResults are
+   labelled with their frame**: approved.
 
 ## What changed
 
@@ -429,6 +429,6 @@ same step. As each area moves, the Bevy adapter gets simpler.
   Controller reads it at the end of the frame and updates the Model. The first draft's arrow
   "adapter publishes facts into the Model" is deleted.
 - **The frame builder** is a read-only class in the Controller package.
-- Added by Claude, for the user to confirm: **instances are handles** (created once, then only
+- Added by Claude, approved by the user 2026-12-14: **instances are handles** (created once, then only
   changes sent) instead of resending every instance each frame; FrameResults **labelled with their
   frame**, since GPU results arrive one or two frames late.
