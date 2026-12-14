@@ -9,6 +9,6 @@ description = "BLP2 texture decoder for WoW 1.12.1 (build 5875)"
 workspace = true
 
 [dependencies]
-benilla-bytes = { path = "../benilla-bytes" }
+benilla-bytes = { workspace = true }
 # S3TC/DXT block decompression, a deterministic fixed-point decode.
 texpresso = "2"

@@ -9,4 +9,4 @@ description = "WDBC (client DBC) reader for WoW 1.12.1 (build 5875)"
 workspace = true
 
 [dependencies]
-benilla-bytes = { path = "../benilla-bytes" }
+benilla-bytes = { workspace = true }

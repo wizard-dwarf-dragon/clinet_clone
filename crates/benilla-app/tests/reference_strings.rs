@@ -189,7 +189,12 @@ fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
     let mut sources = Vec::new();
     walk(Path::new("src"), &mut sources);
     walk(Path::new("../benilla-ui/src"), &mut sources);
-    walk(Path::new("../benilla-formats/src"), &mut sources);
+    // Paths from the workspace root (found by its lock file), so this crate can sit at any depth.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|d| d.join("Cargo.lock").is_file())
+        .expect("the workspace root");
+    walk(&workspace.join("crates/benilla-formats/src"), &mut sources);
 
     let allowed: HashMap<&str, usize> = ALLOWED.iter().copied().collect();
     let mut found: HashMap<String, Vec<String>> = HashMap::new();

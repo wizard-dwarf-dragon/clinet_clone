@@ -16,6 +16,30 @@ authors = ["sam <samuv.eth@gmail.com>"]
 too_many_arguments = "allow"
 
 [workspace.dependencies]
+# Our own crates: each one's folder is named here once, so moving a crate changes one line.
+# The crates with a `dev` default feature are listed with default features off; a member that
+# wants them adds `features = ["default"]`.
+benilla-adt = { path = "crates/benilla-adt" }
+benilla-app = { path = "crates/benilla-app", default-features = false }
+benilla-assets = { path = "crates/benilla-assets", default-features = false }
+benilla-blp = { path = "crates/benilla-blp" }
+benilla-buildstamp = { path = "crates/benilla-buildstamp" }
+benilla-bytes = { path = "crates/benilla-bytes" }
+benilla-dbc = { path = "crates/benilla-dbc" }
+benilla-depthgen = { path = "crates/benilla-depthgen" }
+benilla-formats = { path = "crates/benilla-formats", default-features = false }
+benilla-m2 = { path = "crates/benilla-m2" }
+benilla-mpq = { path = "crates/benilla-mpq" }
+benilla-protocol = { path = "crates/benilla-protocol" }
+benilla-srp = { path = "crates/benilla-srp" }
+benilla-ui = { path = "crates/benilla-ui" }
+benilla-visual = { path = "crates/benilla-visual" }
+benilla-water = { path = "crates/benilla-water", default-features = false }
+benilla-wdt = { path = "crates/benilla-wdt" }
+benilla-wmo = { path = "crates/benilla-wmo" }
+benilla-world = { path = "crates/benilla-world", default-features = false }
+benilla-worldview = { path = "crates/benilla-worldview" }
+
 anyhow = "1.0.102"
 # bevy's default features spelled out without `audio`: `2d`, `3d` and `ui` each pull `bevy_audio`
 # and `vorbis`, and the client mixes through kira. Add a feature by name, never `2d`/`3d`/`ui`; a

@@ -10,12 +10,12 @@ workspace = true
 
 [dependencies]
 # Only the engine, never a game crate: a world concept that needs the game fails to build here.
-benilla-world = { path = "../benilla-world" }
+benilla-world = { workspace = true, features = ["default"] }
 # The water's passes, an engine plugin above `benilla-world`.
-benilla-water = { path = "../benilla-water" }
+benilla-water = { workspace = true, features = ["default"] }
 
 [build-dependencies]
-benilla-buildstamp = { path = "../benilla-buildstamp" }
+benilla-buildstamp = { workspace = true }
 
 [[bin]]
 name = "benilla-worldview"

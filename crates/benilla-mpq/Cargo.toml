@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 # Bounds-checked byte readers and the allocation cap on the header, block table and sectors.
-benilla-bytes = { path = "../benilla-bytes" }
+benilla-bytes = { workspace = true }
 # Inflate for the ZLIB (0x02) sector codec, on its default pure-Rust `miniz_oxide` backend. Do not
 # switch backends: `flate2`'s *compressor* builds `CMSG_AUTH_SESSION`'s addon block, and
 # `miniz_oxide` reproduces retail 1.12.1's zlib stream byte for byte there

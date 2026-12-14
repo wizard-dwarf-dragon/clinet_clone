@@ -2,7 +2,7 @@
 # The in-loop verify: fmt everywhere, clippy and test on the changed crates and their dependents.
 #
 # The change set is the fork point against main plus staged, unstaged and untracked files. A path
-# under crates/<dir>/ scopes that package, docs/ and *.md scope nothing, and any other path runs
+# under a crate's folder (crates/…/<crate>/) scopes that package, docs/ and *.md scope nothing, and any other path runs
 # scripts/gates.sh, the workspace-wide chain run at land.
 # CHECK_FULL=1 goes straight to gates.sh.
 #
@@ -39,7 +39,10 @@ full_reason=""
 while IFS= read -r f; do
     case "$f" in
     docs/* | *.md) ;;                                 # provably gate-inert (gates.sh's docs-only rule)
-    crates/*/*) d="${f#crates/}"; dirs="$dirs DIR:crates/${d%%/*}" ;;
+    crates/*/*)                                       # the nearest folder with a Cargo.toml is the crate
+        d="$(dirname "$f")"
+        while [ "$d" != crates ] && [ ! -f "$root/$d/Cargo.toml" ]; do d="$(dirname "$d")"; done
+        if [ "$d" = crates ]; then full_reason="$f"; else dirs="$dirs DIR:$d"; fi ;;
     *) full_reason="$f" ;;
     esac
 done <<EOF

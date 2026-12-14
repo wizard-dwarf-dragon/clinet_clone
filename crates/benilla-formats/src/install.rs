@@ -58,11 +58,21 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The project folder in dev builds: the nearest folder above this crate that holds the
+/// workspace's `Cargo.lock`. Found by looking, not by counting folders, so the crate can sit at
+/// any depth under `crates/`.
+#[cfg(feature = "dev")]
+fn project_root() -> Option<&'static Path> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|d| d.join("Cargo.lock").is_file())
+}
+
 /// [`search_bases`] with the environment passed in.
 fn bases_from(exe: Option<PathBuf>, cwd: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(4);
     #[cfg(feature = "dev")]
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
+    if let Some(root) = project_root() {
         out.push(root.to_path_buf());
     }
     out.extend(exe);
@@ -207,7 +217,7 @@ fn addon_corpus_candidates_from(override_dir: Option<PathBuf>) -> Vec<PathBuf> {
     }
     // The project folder, dev builds only, as the install's rung 2.
     #[cfg(feature = "dev")]
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
+    if let Some(root) = project_root() {
         out.push(root.join("wow-addons-vanilla"));
     }
     out
@@ -350,10 +360,7 @@ mod tests {
     #[cfg(feature = "dev")]
     #[test]
     fn a_dev_build_looks_in_the_project_folder() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap();
+        let root = project_root().unwrap();
         let c = probe(None, Some("/games/benilla"));
         assert!(
             c.contains(&root.join("WoW/Data")),
@@ -365,10 +372,7 @@ mod tests {
     #[cfg(feature = "dev")]
     #[test]
     fn the_corpus_ladder_is_override_then_the_project_folder_and_nothing_outside_it() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap();
+        let root = project_root().unwrap();
         let c = addon_corpus_candidates_from(Some(PathBuf::from("/opt/corpus")));
         assert_eq!(
             c,

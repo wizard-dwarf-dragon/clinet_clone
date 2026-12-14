@@ -20,7 +20,7 @@ field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]
 
   echo "## Crates"
   echo
-  for ct in crates/*/Cargo.toml; do
+  for ct in $(find crates -name Cargo.toml -not -path "*/target/*" | sort); do
     name=$(field "$ct" name)
     desc=$(field "$ct" description)
     # Crates here write `bevy.workspace = true`: the trailing class accepts `.`, whitespace and `=`
@@ -47,9 +47,9 @@ field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]
 
   echo "## Modules (top-level, per crate)"
   echo
-  for lib in crates/*/src/lib.rs crates/*/src/main.rs; do
+  for lib in $(find crates \( -path "*/src/lib.rs" -o -path "*/src/main.rs" \) -not -path "*/target/*" | sort); do
     [ -f "$lib" ] || continue
-    crate=$(echo "$lib" | sed -E 's@crates/([^/]+)/.*@\1@')
+    crate=$(echo "$lib" | sed -E 's@^(.*/)?([^/]+)/src/.*@\2@')
     mods=$(grep -E '^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+;' "$lib" \
       | sed -E 's/.*mod ([a-z_0-9]+);.*/\1/' | sort | tr '\n' ' ')
     [ -n "$mods" ] && echo "- **$crate** ($(basename "$lib")): $mods"
@@ -59,9 +59,9 @@ field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]
   echo "## CLI binaries"
   echo
   # Both forms cargo accepts: `src/bin/<name>.rs` and `src/bin/<name>/main.rs`.
-  for b in crates/*/src/bin/*.rs crates/*/src/bin/*/main.rs; do
+  for b in $(find crates \( -regex ".*/src/bin/[^/]*\.rs" -o -regex ".*/src/bin/[^/]*/main\.rs" \) -not -path "*/target/*" | sort); do
     [ -f "$b" ] || continue
-    crate=$(echo "$b" | sed -E 's@crates/([^/]+)/.*@\1@')
+    crate=$(echo "$b" | sed -E 's@^(.*/)?([^/]+)/src/.*@\2@')
     case "$b" in
       */main.rs) name=$(basename "$(dirname "$b")") ;;
       *) name=$(basename "$b" .rs) ;;
@@ -73,9 +73,9 @@ field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]
   # Shaders are embedded and addressed by their owning crate, so the crate is part of the name.
   echo "## WGSL shaders (\`crates/*/src/shaders/\`, embedded)"
   echo
-  for s in crates/*/src/shaders/*.wgsl; do
+  for s in $(find crates -path "*/src/shaders/*.wgsl" -not -path "*/target/*" | sort); do
     [ -f "$s" ] || continue
-    crate=$(echo "$s" | sed -E 's@crates/([^/]+)/.*@\1@' | tr - _)
+    crate=$(echo "$s" | sed -E 's@^(.*/)?([^/]+)/src/.*@\2@' | tr - _)
     echo "- \`embedded://$crate/shaders/$(basename "$s")\`"
   done
   echo

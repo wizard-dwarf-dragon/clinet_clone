@@ -20,11 +20,11 @@ dev = ["benilla-formats/dev", "benilla-assets/dev", "bevy/debug", "bevy/trace"]
 
 [dependencies]
 avian3d = "0.6"
-benilla-assets = { path = "../benilla-assets", default-features = false }
-benilla-formats = { path = "../benilla-formats", default-features = false }
+benilla-assets = { workspace = true }
+benilla-formats = { workspace = true }
 # No `benilla-protocol`: the engine renders a world and does not speak the protocol.
 # For the portal audit, which re-parses a WMO group to check its decode against the file.
-benilla-wmo = { path = "../benilla-wmo" }
+benilla-wmo = { workspace = true }
 bevy.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
