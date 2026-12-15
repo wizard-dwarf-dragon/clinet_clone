@@ -16,8 +16,6 @@
 }
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
 #import benilla::shadow_hook
-// GFX (moonlight): the additive moon term.
-#import benilla::moonlight_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
@@ -601,7 +599,6 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 
     // --- Lighting --------------------------------------------------------------------------------
     let is_clutter = sb::has(m.surface.x, sb::GROUND_COVER);
-    let L = scene::to_sun();
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     let n_unbent = wow_normalize(pbr_input.world_normal);
     var n_m2 = n_unbent;
@@ -678,65 +675,54 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let is_wmo = sb::has(m.surface.x, sb::BAKED_LIGHT);
     // TEMPORARY (LEFTOVERS rows 9, 17, 22): an authored indoor surface.
     let is_interior = sb::has(m.surface.x, sb::INDOORS);
-    // MONKEY (shadow hook): the realtime terms of the one sun/moon map
-    // (`shadow_hook::realtime_shadow_moonlit`): x the sun's visibility, y the night sky's, z the
-    // moonlight's; 1 (inert) by day for the moon, with the feature off, and past the map.
-    var player_shadow = 1.0;
-    var player_moon = 1.0;
-    var player_moon_lit = 1.0;
+    // MONKEY (shadow hook): each body's realtime visibility from the one map
+    // (`shadow_hook::realtime_shadow_bodies`): x the sun's, y the moon's; 1 past the map and for
+    // the body the map does not hold.
+    var vis = vec2<f32>(1.0);
     let view_z = (view.view_from_world * in.world_position).z;
     let shadow_cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-    let sun_lane_w = scene::sun_shadow_weight();
-    let moon_lane_w = scene::moon_shadow_weight();
 #ifdef WOW_RIG_SKIN
     // A skinned UNIT samples the map ONCE at its rig origin (between the feet), nudged 2.5 units
-    // TOWARD the sun, and dims uniformly: the caster proxy holds a CPU-skinned copy of this very
-    // body, so a per-fragment sample reads its own limbs as occluders (self-shadow speckle). Goes
-    // with the GPU sun cascades (LEFTOVERS row 6, L3).
+    // TOWARD the body the map holds, and dims uniformly: the caster proxy holds a CPU-skinned copy
+    // of this very body, so a per-fragment sample reads its own limbs as occluders (self-shadow
+    // speckle). Goes with the GPU sun cascades (LEFTOVERS row 6, L3).
     if (scene::sun_on()) {
-        let sun_ray = normalize(scene::sun_travel());
         let anchor = vec4<f32>(
-            model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu) - 2.5 * sun_ray,
+            model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu) - 2.5 * scene::shadow_travel(),
             1.0,
         );
-        let terms_rig = shadow_hook::realtime_shadow_moonlit(
+        vis = shadow_hook::realtime_shadow_bodies(
             anchor,
             vec3<f32>(0.0, 1.0, 0.0),
             view_z,
             shadow_cam_dist,
             scene::shadow_reach(),
-            sun_lane_w,
-            moon_lane_w,
-            scene::settings().misc.w,
+            scene::sun_shadow_weight(),
+            scene::moon_shadow_weight(),
         );
-        // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
-        player_shadow = terms_rig.x * par_sun;
-        player_moon = terms_rig.y;
-        player_moon_lit = terms_rig.z;
     }
 #else
-    let terms_frag = shadow_hook::realtime_shadow_moonlit(
+    vis = shadow_hook::realtime_shadow_bodies(
         in.world_position,
         wow_normalize(in.world_normal),
         view_z,
         shadow_cam_dist,
         scene::shadow_reach(),
-        sun_lane_w,
-        moon_lane_w,
-        scene::settings().misc.w,
+        scene::sun_shadow_weight(),
+        scene::moon_shadow_weight(),
     );
-    // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
-    player_shadow = terms_frag.x * par_sun;
-    player_moon = terms_frag.y;
-    player_moon_lit = terms_frag.z;
 #endif
+    // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
+    let sun_vis = vis.x * par_sun;
 
     // The colour tint plus its mat-anim delta is the animated M2Color tint.
     let anim_tint = m.color_tint.rgb + model_regions::mat_anim(m.anim_rows.y).xyz;
     let albedo = base.rgb * anim_tint;
-    // The hover/target highlight (tag bit 31): the scene's ambient added as extra light, lit or
-    // unlit. Sampled live: a unit's tag has no slot to hold a colour, and the ambient moves slowly.
-    let highlight = select(vec3<f32>(0.0), scene::ambient(), highlighted);
+    // The hover/target highlight (tag bit 31): a glow as bright as the sky's light (sRGB-encoded,
+    // as the colours it joins), lit or unlit. Sampled live: a unit's tag has no slot to hold a
+    // colour, and the sky moves slowly.
+    let highlight = select(vec3<f32>(0.0), light_hook::linear_to_srgb_ext(scene::sky()),
+        highlighted);
     var rgb: vec3<f32>;
     if (is_emissive) {
         // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
@@ -790,19 +776,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.v = normalize(view.world_position.xyz - in.world_position.xyz);
         e.alpha = rough_alpha;
         e.cavity = cavity;
-        e.sun_vis = player_shadow;
+        e.sun_vis = sun_vis;
+        e.moon_vis = vis.y;
         e.sky_vis = mix(1.0, light_hook::INDOOR_SKY_VIS, indoor_w);
-        e.night_vis = player_moon;
-        e.moon_vis = player_moon_lit;
-        e.extra_g = sidn_e + highlight;
         e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
-        let moon = scene::settings().moon;
-        let lin = light_hook::exterior_light(
-            e, L, scene::ambient(), scene::sun_color(),
-            scene::settings().modern, moon.xyz,
-            moonlight_hook::MOON_TINT * max(moon.w, 0.0),
-        );
-        rgb = light_hook::linear_to_srgb_ext(lin);
+        // The SIDN night glow and the highlight are emitted light, the glow path's own.
+        let glow = light_hook::emitted(albedo_g * (sidn_e + highlight));
+        rgb = light_hook::linear_to_srgb_ext(scene::light_surface(e) + glow);
     }
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the
@@ -824,8 +804,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
+        let body = scene::shadow_body();
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, scene::sun_color(), scene::fog().color, player_shadow);
+            body.to, light_hook::linear_to_srgb_ext(body.colour), scene::fog().color,
+            select(vis.y, sun_vis, scene::sun_up()));
     }
 
     // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch fog colour (`surface.y`,

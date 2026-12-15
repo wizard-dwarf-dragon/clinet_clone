@@ -164,9 +164,6 @@ pub(crate) struct VideoConfig {
     pub(crate) modern_sky: f32,
     /// MODERN (lighting): the local lights' gain (torches, fires, room fixtures), 0..2.
     pub(crate) modern_point: f32,
-    // GFX (moonlight): the additive moon term's multiplier, 0..2 (0 = the stock night exactly).
-    // Bridged to `benilla_world::lighting::MoonLight` by `dynamic_interior::bridge`.
-    pub(crate) moon_light: f32,
     // GFX (normal maps): the strength of the world's normal maps, 0..2 (0 = flat normals exactly).
     // Bridged to `benilla_world::lighting::NormalMapStrength` by `dynamic_interior::bridge`.
     pub(crate) normal_maps: f32,
@@ -235,13 +232,6 @@ pub(crate) struct VideoConfig {
     /// proxies. Trimming it is the direct dial on caster POPULATION — the input to both lanes'
     /// per-rebuild cost — at the risk of a tall caster's shadow popping in as you approach.
     pub(crate) shadow_caster_reach: f32,
-    /// MONKEY (moon shadows): how dark a MOON-shadowed fragment is allowed to get at night
-    /// (`moonShadowStrength`, 0..1, default 0.35 = the fragment keeps 65 % of the night
-    /// directional term). Bridged to [`benilla_world::lighting::MoonShadowStrength`] by
-    /// `dynamic_interior`, beside the spell gain and for the same reasons — one live `f32`, one
-    /// resource, one guard. `0` is the faithful null: every consumer of the resource guards on it,
-    /// so a night at 0 renders as the build before the moon lane existed.
-    pub(crate) moon_shadow_strength: f32,
     /// MONKEY (soft falloff): live scale on every interior fixture's AUTHORED attenuation window
     /// (`interiorAttenScale`, 0..8) — the fixture's EFFECTIVE RADIUS is `authored end × this`. A
     /// WMO MOLT record's `+0x2c` (an M2 source buckets by intensity, its authored pair being a
@@ -291,11 +281,6 @@ pub(crate) struct VideoConfig {
     /// old softness at a contact and lets the penumbra open up from there. The registered default
     /// is 1 again — the owner's running value, the sharper contact kept on purpose.
     pub(crate) interior_shadow_soft: f32,
-    /// MONKEY (darkness gains): the exterior night dim (`nightGain`, 0.2..1.5, default **0.3** =
-    /// nights 70 % darker). Bridged to `DynamicInteriors::night_gain`, which the light packer folds
-    /// into the packed ambient/diffuse/specular rows on a `mix(1, gain, night_w)` ramp — so it is
-    /// exactly inert while the sun is up and live the frame it changes after dark.
-    pub(crate) night_gain: f32,
     /// MONKEY (fire GO lights): gain on every light SYNTHESISED from a fire prop's flame emitter
     /// (`fireLightGain`, 0..4; `0` = the invented-light lane off). Bridged to benilla-world's
     /// [`benilla_world::lighting::FireLightGain`] by `dynamic_interior`, and applied at PACK time
@@ -333,8 +318,6 @@ impl Default for VideoConfig {
             character_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
             world_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
             shadow_caster_reach: 1.0,
-            // MONKEY (moon shadows): 0.35 — a hint of a silhouette, not a daylight-hard shadow.
-            moon_shadow_strength: 0.35,
             // The cvar defaults are the source of truth at load; these only stand in until then.
             // MONKEY (soft falloff): 2.5, not 1 — see the field doc.
             interior_atten_scale: 1.6,
@@ -347,8 +330,6 @@ impl Default for VideoConfig {
             interior_shadow_entity_rate: 30,
             // MONKEY (pcss): `soft` is the CONTACT radius — see the field doc. 1, the owner's value.
             interior_shadow_soft: 1.0,
-            // GFX (first boot): the owner's running value — nights at 0.3 of the reference's.
-            night_gain: 0.3,
             fire_light_gain: 1.0,
             spell_light_gain: 0.25,
             // GFX (water): High — the scenery reflection, measured free (`cvars::REGISTERED`).
@@ -367,7 +348,7 @@ impl Default for VideoConfig {
             ambient_occlusion: 0,
             // MONKEY (lampfog): opt-in; zero is exactly the pre-lane render.
             lamp_fog: 0,
-            // GFX (volumetric light) / (moonlight): opt-in; the Graphics Preset turns them on.
+            // GFX (volumetric light): opt-in; the Graphics Preset turns it on.
             volumetric_light: 0,
             volumetric_light_strength: 1.0,
             auto_exposure: 0,
@@ -380,7 +361,6 @@ impl Default for VideoConfig {
             modern_sun: 1.0,
             modern_sky: 1.0,
             modern_point: 1.0,
-            moon_light: 0.0,
             // GFX (normal maps): opt-in; the Graphics Preset takes it from Medium up.
             normal_maps: 0.0,
             // GFX (height blend): opt-in; the Graphics Preset takes it from Medium up.
@@ -517,8 +497,6 @@ pub(crate) fn on_cvar(
         "modernsun" => cfg.modern_sun = v.clamp(0.0, 2.0),
         "modernsky" => cfg.modern_sky = v.clamp(0.0, 2.0),
         "modernpoint" => cfg.modern_point = v.clamp(0.0, 2.0),
-        // GFX (moonlight): 0 is meaningful (the stock night, bit for bit).
-        "moonlight" => cfg.moon_light = v.clamp(0.0, 2.0),
         // GFX (normal maps): 0 is meaningful (flat normals, bit for bit).
         "normalmaps" => cfg.normal_maps = v.clamp(0.0, 2.0),
         // GFX (height blend): 0 is meaningful (the stock splat, bit for bit).
@@ -561,10 +539,6 @@ pub(crate) fn on_cvar(
                 *crate::shadow_core::CASTER_REACH_RANGE.end(),
             )
         }
-        // MONKEY (moon shadows): the night lane's shadow darkness. 0 IS meaningful (the lane off,
-        // bit-identical to the pre-feature night), so it floors at 0 rather than at a
-        // minimum-useful value; 1 is a daylight-hard silhouette by moonlight.
-        "moonshadowstrength" => cfg.moon_shadow_strength = v.clamp(0.0, 1.0),
         // MONKEY (interior attenuation): the authored-window scale. `0` is a MEANINGFUL value here
         // (the window off), so the range floors at 0 rather than at a small positive.
         "interiorattenscale" => cfg.interior_atten_scale = v.clamp(0.0, 8.0),
@@ -588,10 +562,6 @@ pub(crate) fn on_cvar(
             cfg.interior_shadow_entity_rate = (v.max(0.0) as u32).min(240)
         }
         "interiorshadowsoft" => cfg.interior_shadow_soft = v.clamp(0.5, 3.0),
-        // MONKEY (darkness gains): the night dim, clamped at the edge like every numeric row
-        // here. The floor is 0.2 rather than 0: a true 0 would be indistinguishable from a broken
-        // light pack (black world / black room), and the off switch people actually want is `1`.
-        "nightgain" => cfg.night_gain = v.clamp(0.2, 1.5),
         // MONKEY (fire GO lights): the synthesised-fire gain, clamped at the edge like the rest.
         "firelightgain" => cfg.fire_light_gain = v.clamp(0.0, 4.0),
         // MONKEY (spellLightGain): the spell lane's gain, same range and same edge clamp — and `0`

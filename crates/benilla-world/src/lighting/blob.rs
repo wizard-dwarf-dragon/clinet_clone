@@ -13,9 +13,6 @@ use super::global_light::{
     commit_raw, light_blob_bytes, pack_model_core_rows, LIGHT_HEADER_ROWS, MAX_LIVE_POINT_LIGHTS,
 };
 
-/// Row 3 with the terrain shininess (20) in `.w`; models never read it.
-const SPEC_ROW: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
-
 /// Fog rows with the fog off and an inert farclip wall.
 const NO_FOG: ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0, 10_000.0, 0.0, 10_000.0]);
 
@@ -29,11 +26,16 @@ pub struct LightBlob {
 impl LightBlob {
     /// A plain lit scene: `ambient` is the sky's level, `sun` the sun's colour (both sRGB-encoded,
     /// as the zone lights are), `sun_dir` the direction the sunlight travels. Fog off, no point
-    /// lights, no shadows.
+    /// lights, no shadows, no moon. The colours become linear light by the world's own reading
+    /// ([`super::added_light`]): the sky its ambient made linear, the sun the light it adds to it.
     pub fn model(ambient: [f32; 3], sun: [f32; 3], sun_dir: Vec3) -> Self {
         let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, sun, sun_dir);
-        rows[3] = SPEC_ROW;
+        pack_model_core_rows(
+            &mut rows,
+            super::srgb_to_linear(ambient),
+            super::added_light(ambient, sun),
+            sun_dir,
+        );
         (rows[4], rows[5]) = NO_FOG;
         Self {
             rows,
@@ -114,13 +116,22 @@ mod tests {
     #[test]
     fn a_plain_model_blob_carries_the_off_world_defaults() {
         let b = LightBlob::model([0.5; 3], [0.8; 3], Vec3::NEG_Y);
-        assert_eq!(b.rows[3], SPEC_ROW);
         assert_eq!((b.rows[4], b.rows[5]), NO_FOG);
         assert_eq!(b.rows[20][0], 0.0, "no point lights stated");
         assert_eq!(b.point_count(), 0);
-        // The lit lanes come from the shared packer; a blob without them renders black portraits.
-        assert_eq!(b.rows[0][..3], [0.5; 3], "ambient");
-        assert_eq!(b.rows[1][..3], [0.8; 3], "sun");
+        // The lit lanes come from the shared packer, as linear light read the world's way; a blob
+        // without them renders black portraits.
+        assert_eq!(
+            b.rows[0][..3],
+            super::super::srgb_to_linear([0.5; 3]),
+            "sky"
+        );
+        assert_eq!(
+            b.rows[1][..3],
+            super::super::added_light([0.5; 3], [0.8; 3]),
+            "sun"
+        );
+        assert_eq!((b.rows[6], b.rows[7]), ([0.0; 4], [0.0; 4]), "no moon");
     }
 
     /// A point light lands as two interleaved rows with its colour raw, over-gamut kept

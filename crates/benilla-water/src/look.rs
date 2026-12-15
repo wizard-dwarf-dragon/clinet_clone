@@ -405,7 +405,7 @@ impl LookSources<'_, '_> {
             depth_falloff: falloff,
             ..self.look.body.clone()
         };
-        let body = body_lanes(light, scene.direct_travel(), scene.to_sun(), dome, &look);
+        let body = body_lanes(light, scene.shadow_travel(), scene.to_sun(), dome, &look);
         let target = self
             .camera
             .iter()

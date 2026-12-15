@@ -522,6 +522,7 @@ classDiagram
             sun : SkyBody
             moon : SkyBody
             at(server time) Sky
+            air rule : light lost by height
         }
         class SkyPath {
             sunrise, sunset : game minutes
@@ -535,9 +536,10 @@ classDiagram
         }
         class ZoneLight {
             Light.dbc data of the zone
-            day direct colour
-            night direct colour
             sky colour by time
+            noon : direct + sky colour
+            midnight : direct + sky colour
+            noon, midnight re-read after 1 yd
         }
         class SceneSnapshot {
             what is seen, in game terms
@@ -576,12 +578,13 @@ classDiagram
     class BevyAdapter {
         translates the records
         packs the named rows
-        shadow rig, discs, shafts
+        shadow rig, shafts, dome glow
+        discs : WoW's drawing until W1
     }
     Sky ..> World : reads the server time
     Sky ..> SkyPath : one path, moon half a turn behind
     Sky *-- SkyBody : sun, moon
-    Sky ..> ZoneLight : reads the colours
+    Sky ..> ZoneLight : reads noon and midnight
     SceneSnapshot ..> Sky : reads
     SceneSnapshot ..> ZoneLight : reads the sky colour
     RendererFeeder --> SceneSnapshot : triggers, receives
@@ -598,7 +601,11 @@ In plain words:
   makes every decision about them: the path, the air rule, and which of the zone's colours each body
   takes. It knows nothing about shaders, shadow maps or the GPU.
 - **`ZoneLight` is the zone's Light.dbc data,** already in the Model today (the WoW loaders fill
-  it). `Sky` reads its colours; the snapshot reads the sky colour.
+  it). The snapshot reads the sky colour of this moment. `Sky` reads the zone's light at **noon**
+  (for the sun) and at **midnight** (for the moon): the direct colour and the sky colour of each.
+  Those two readings are kept and read again only after the camera moves 1 yd, as the water's
+  noon colours already are, so they cost almost nothing per frame. They use the same
+  weather blend as the rest of the zone light, so a storm still darkens the sun.
 - **The scene snapshot carries the sun and the moon** in the Model's own terms, beside everything
   else that is seen this frame.
 - **The feeder only translates.** It triggers the snapshot, copies the sun and the moon into
@@ -610,13 +617,26 @@ In plain words:
 - **The air rule lives in `Sky`.** Light coming through more air loses more blue than red. The
   amount of air depends only on how high the body is (the standard air-mass formula), and
   each colour has its own loss (plain Beer–Lambert, using the textbook values for clean air). One
-  rule dims and reddens the disc and its light the same way, for the sun and the moon. Step W1
-  replaces it with per-zone haze.
+  rule dims and reddens the light the same way for the sun and the moon. Step W1 replaces it with
+  per-zone haze.
+- **How strong the sun is (decided 2026-12-14).** WoW's colours were made to be added together in
+  gamma. `Sky` reads the sun's strength **once, at noon**, as the light it added to the zone's sky
+  light there, and takes noon's small air loss back out: that is the sun above the air. Noon looks
+  as it does today; the air rule alone makes every other time. The moon is read the same way at
+  midnight. This is one reading of the data in the Model, not a correction in every pixel.
+- **No jump at the horizon.** A body's light ends as its disc sinks: what reaches the ground is the
+  share of the disc still above the horizon, so the light fades over the minutes the disc takes to
+  set, by geometry, not by a chosen ramp.
 - **The records carry sources, not recipes.** `FrameLight` gets `sun` and `moon` as `SkySource`
   records: direction, kind (direction now; a point stays possible for our own games), angular
-  size (about 0.5°, used for soft shadows from L3 on), linear colour and strength. The old
-  `sun_color`, `sun_specular` and `sun_direction` go. The sky's own light (ambient) stays WoW's
-  colour by time of day until W1, made linear by the Model.
+  size (the real 0.53°, used for soft shadows from L3 on), linear colour and strength. The old
+  `sun_color`, `sun_specular` and `sun_direction` go. The field the code calls `ambient` is
+  renamed `sky`, as this diagram names it: the sky's own light stays WoW's colour by time of day
+  until W1, made linear by the Model.
+- **The drawn discs are not the light's size.** The angular size in the record is the light's: it
+  makes shadows soft. The sun and moon *pictures* in the sky are WoW's art (a sprite with its
+  glare, about 4.8° wide at noon), and M4 leaves their drawing as it is: size, swelling at the
+  horizon, tint. Step W1 redraws the discs lit by the atmosphere.
 - **The glow tier gets its own named field** in the packed rows, read through `scene::glow_tier()`.
   The borrowed `light_diffuse.w` lane goes (row 15).
 
@@ -632,27 +652,34 @@ sequenceDiagram
     participant A as Bevy adapter
     Note over C,A: frame N
     C->>M: 1. build this frame's scene snapshot
-    M->>M: 2. Sky: server time to sun + moon (path, air rule, zone colours)
+    M->>M: 2. Sky: server time to sun + moon<br/>(path, air rule, zone's noon + midnight light)
     M-->>C: 3. snapshot, incl. sun, moon, sky colour (game terms)
     C->>C: 4. translate: SkyBody to SkySource, fill FrameLight
     C->>R: 5. submit(FrameDescription with FrameLight)
     R->>A: 6. passes the call on
-    A->>A: 7. pack the named rows<br/>aim the shadow rig at the body above the horizon<br/>place the discs, shafts, dome glow
+    A->>A: 7. pack the named rows (sun, moon, sky)<br/>aim the shadow rig at the body above the horizon<br/>place the discs (WoW's drawing), shafts, dome glow
     Note over A: every shader asks scene.wgsl, nothing on this side reads the Model
 ```
 
-### One question for the review
+### Decided in the reviews
 
-**Where the sun's colour comes from.** WoW's daylight colour table already changes through the
-day: at dawn and dusk it is warmer and darker. If we kept it *and* added the air rule, dusk would be
-reddened twice. The options:
+**Where the sun's colour comes from** (approved with the design). WoW's daylight colour table
+already changes through the day: at dawn and dusk it is warmer and darker. Keeping it *and* adding
+the air rule would redden dusk twice. So the sun's colour **above the air** comes from the zone's
+table at **noon**, with noon's small air loss taken back out; from there the air rule alone makes
+dawn and dusk. The zone still sets its character (a green-tinted Duskwood stays green-tinted), but
+the time of day is physical. The moon does the same with the zone's **midnight** night colour
+(decision 5).
 
-- **(a) Recommended:** the sun's colour **above the air** comes from the zone's table at **noon**,
-  with noon's small air loss taken back out. From there the air rule alone makes dawn and dusk.
-  The zone still sets its character (a green-tinted Duskwood stays green-tinted), but the time of
-  day is physical. The moon does the same with the zone's **midnight** night colour (decision 5).
-- (b) Keep the table's colour at every time, and use the air rule only for the disc. This keeps
-  WoW's authored dusks, but the light and the disc no longer follow one rule.
+**M4b's plan** (the user, 2026-12-14: "Thats all good"; the discs: "Do the least amount of work
+that gets the same result"):
+1. The sun's strength is read once at noon as the light it added there (above, "How strong the sun
+   is"); the moon's at midnight. Noon looks as it does today.
+2. Nights take WoW's own night sky light again once `nightGain` goes: much brighter than today's
+   nights, about as bright as 1.12's, until step H brings eye adaptation. No dimming constant.
+3. The drawn discs keep WoW's drawing until W1; the record's real size is the light's.
+4. `modernSun` / `modernSky` stay for now; `modernSun` scales the moon too (one law for both).
+   Step H decides whether they go.
 
 ### Where M4 sits in the packages
 
@@ -661,7 +688,7 @@ flowchart LR
     subgraph Model["«package» Model"]
         subgraph World["World"]
             T[(Server time)]
-            ZL[(ZoneLight<br/>Light.dbc data)]
+            ZL[(ZoneLight<br/>Light.dbc data;<br/>noon + midnight readings)]
             SKY[Sky<br/>sun + moon,<br/>path, air rule]
             T --> SKY
             ZL --> SKY
@@ -677,10 +704,12 @@ flowchart LR
     subgraph View["«package» View, Visual half"]
         subgraph Adapter["Bevy adapter"]
             P[Pack<br/>named rows]
-            SC[scene.wgsl<br/>sun, moon, sky,<br/>glow_tier questions]
-            SH[Every surface shader:<br/>one law for sun and moon]
+            SC[scene.wgsl questions<br/>sun, moon, sky, glow_tier,<br/>which body the shadow holds,<br/>light this surface]
+            LAW[light_hook<br/>ONE law: sun + moon direct,<br/>sky, point lights]
+            SH[Every surface shader<br/>terrain, models, static scenery:<br/>asks 'light this surface']
+            WAT[Water, effects<br/>own law until W3 / H;<br/>ask for the one sun]
             RIG[Shadow rig<br/>aims at the body<br/>above the horizon]
-            DISC[Sun + moon discs,<br/>shafts, dome glow]
+            DISC[Shafts, dome glow;<br/>discs keep WoW's<br/>drawing until W1]
         end
     end
     FEED -- "1. build this frame's snapshot" --> SCENE
@@ -689,6 +718,8 @@ flowchart LR
     IFACE -- "passes calls to" --> P
     P -- "writes the rows" --> SC
     SH -- ask --> SC
+    WAT -- ask --> SC
+    SC -- "calls with the scene's inputs" --> LAW
     P -- "sun, moon" --> RIG
     P -- "sun, moon" --> DISC
 ```
@@ -702,6 +733,16 @@ In plain words:
 - **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a turn
   apart, so at most one is up. The hand-over between them stays as a short ramp (a map swap
   needs it), but no longer decides by the clock.
+- **Two new questions in `scene.wgsl` (M4b).** *Which body the shadow holds*: the one shadow map
+  holds the sun by day and the moon by night, and the shadow lookups need that body's direction.
+  Today they read the "sun direction" row, which secretly carries the moon at night; once sun and
+  moon have a slot each, they ask instead. *Light this surface*: the one place that hands a
+  surface and the scene's sun, moon, sky and point lights to the one law in `light_hook`, so
+  terrain, models and static scenery do not each wire the law up themselves.
+- **Water and effects keep their own law** until W3 (water) and H (effects), but they ask for the
+  same one sun and moon: the sun's glint reads the sun's record instead of the old `sun_specular`
+  colour, so it follows the new dawn and dusk, and the moon's glint takes its colour from the
+  moon's record. Wet surfaces, the water's floor and its shadows follow the body the shadow holds.
 - **Honest about today:** the door is not built yet (it comes with the Appearance step). Until
   then the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
   since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
@@ -728,12 +769,19 @@ sun is below the horizon and the moon is much dimmer.
 | `shadow_core::shadow_sun_travel` (18°–65° clamp) | the shadow rig reads `FrameLight.sun`; low suns cast long shadows out to the shadow distance (the far map comes in L3b) |
 | `daynight::moon_direction` (22:00–04:00, fixed bearing) | `Sky.moon` in the Model, delivered as `FrameLight.moon` |
 | `moon02` (row 33) | deleted |
-| The sun and moon disc size curves (2× at the horizon) | the real angular size from the record; `Sky`'s air rule dims and reddens it |
 | `moonlight.rs`, `moonlight_hook.wgsl`, `MOON_TINT` (also the shafts' copy), `MOON_LIGHT_BASE`, `moonLight` | the moon as a `SkySource` in `FrameLight` |
+| the settings block's moon row and its shadow-confidence lane | the moon's own slot in the frame rows |
 | `nightGain` (the 70 % night dim) | gone: night comes from the sun setting |
 | `moonShadowStrength` (a dial on the moon's shadow) | gone: the moon's shadow is as strong as its light |
 | `sun_l` fitted to the old sum, `extra_g`, `night_vis` | one direct-light law for sun and moon |
+| the three shadow terms (sun, "night sky", moonlight) | one visibility per body, sun and moon alike |
+| the window night glow and hover highlight added as "extra light the old sum added" | the normal glow path (`light_hook::emitted`) |
+| `sun_specular` (a second sun colour for water glints) | the sun's record |
+| M4a's twilight fade and one direct slot | the air rule, the disc's share above the horizon, a slot for each body |
 | `light_diffuse.w` carrying the glow tier | its own named field (row 15) |
+
+**Not changed by M4:** the drawn sun and moon discs (size, swelling at the horizon, tint) stay
+WoW's drawing until W1; the record's angular size is the light's, not the picture's.
 
 ### Two steps (the user, 2026-12-14: "if this step is too big we can do it in two smaller steps")
 
@@ -753,9 +801,11 @@ against the step before.
 2. The glow tier's own named field (row 15). *Pixel-identical.*
 
 **M4b: sun and moon as real lights (row 13).**
-3. `Sky` gains the air rule and the colours as decided above; the feeder fills the records'
-   colour and strength; one law in the shaders; and everything in the "deletes" table that is not already gone. Adds the leftovers
-   row for the moon's brightness until H. *Visible:* new dawn, dusk and night.
+3. `Sky` gains the air rule and the colours as decided above (noon and midnight readings from
+   `ZoneLight`); the feeder fills the records' colour and strength and nothing else; `scene.wgsl`
+   gains its two questions; one law in the shaders; and everything in the "deletes" table that is
+   not already gone. Adds the leftovers row for the moon's brightness until H. *Visible:* new
+   dawn, dusk and night; nights brighter than today's (decision 2 above).
 
 **Honest about M4a alone:** between M4a and M4b, nights still use today's recipe (WoW's night
 colours, dimmed by `nightGain`), but they now shine from the moon's direction instead of from a

@@ -30,13 +30,15 @@ struct NightRow {
 }
 
 struct FrameRows {
-    ambient: vec4<f32>,      // 0  rgb the sky's ambient (gamma); w Mod2x scale (unread)
-    sun: vec4<f32>,          // 1  rgb the sun's diffuse (gamma); w unread (the old clamp marker)
+    sky: vec4<f32>,          // 0  rgb the sky's light (linear); w unread
+    sun: vec4<f32>,          // 1  rgb the sun's light (linear, after the air); w unread
     sun_dir: vec4<f32>,      // 2  xyz the sun's TRAVEL direction (to-sun = −xyz); w directional on
-    sun_spec: vec4<f32>,     // 3  rgb the celestial specular colour (gamma); w unread
+    _free: vec4<f32>,        // 3  free (the retired celestial specular colour)
     fog: vec4<f32>,          // 4  rgb the scene fog (gamma); w fog on (> 0.5)
     fog_params: vec4<f32>,   // 5  x start yd, y end yd, z the signed +sun/−moon shadow weight, w farclip
-    _reserved_6_12: array<vec4<f32>, 7>, // 6-12 free (the retired SH sun lobe)
+    moon: vec4<f32>,         // 6  rgb the moon's light (linear, after the air); w unread
+    moon_dir: vec4<f32>,     // 7  xyz the moon's TRAVEL direction (unit; to-moon = −xyz); w unread
+    _reserved: array<vec4<f32>, 5>, // 8-12 free
     // 13-16: the water's colour swatches (river shallow, deep; ocean shallow, deep; w = alpha).
     // Not frame light: they ride here until step W3 moves water's inputs.
     water: array<vec4<f32>, 4>,

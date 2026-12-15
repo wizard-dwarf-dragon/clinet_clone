@@ -18,8 +18,6 @@
 }
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
 #import benilla::shadow_hook
-// GFX (moonlight): the additive moon term.
-#import benilla::moonlight_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
@@ -307,28 +305,23 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         color = s0.rgb * hw.x + s1.rgb * hw.y + s2.rgb * hw.z + s3.rgb * hw.w;
         specmask = s0.a * hw.x + s1.a * hw.y + s2.a * hw.z + s3.a * hw.w;
     }
-    // MODERN (lighting): the ground is lit per fragment through the shared linear recipe
-    // (`light_hook::exterior_light`): the sun through its shadow map and the relief's own
-    // self-shadow, the sky with the depth occlusion as its crevice term, and every light in the
-    // table with its own shadow. Nothing baked.
+    // MODERN (lighting): the ground is lit per fragment through the one law
+    // (`scene::light_surface`): the sun through its shadow map and the relief's own self-shadow,
+    // the moon through the same map, the sky with the depth occlusion as its crevice term, and
+    // every light in the table with its own shadow. Nothing baked.
     let view_z = (view.view_from_world * in.world_position).z;
     let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-    // The sun's weight (`+`) and the moon's (`-`) share one signed lane (`shadow_hook`).
-    let sun_shadow_strength = scene::sun_shadow_weight();
-    let moon_shadow_strength = scene::moon_shadow_weight();
     let n_lit = normalize(in.world_normal);
-    // `.x` the sun's visibility, `.y` the night sky's, `.z` the moonlight's.
-    let shadow_terms = shadow_hook::realtime_shadow_moonlit(
+    // `.x` the sun's visibility, `.y` the moon's.
+    let vis = shadow_hook::realtime_shadow_bodies(
         in.world_position,
         n_lit,
         view_z,
         cam_dist,
         scene::shadow_reach(),
-        sun_shadow_strength,
-        moon_shadow_strength,
-        scene::settings().misc.w,
+        scene::sun_shadow_weight(),
+        scene::moon_shadow_weight(),
     );
-    let world_shadow = shadow_terms.x;
 
     // GFX (normal maps): the shading normal and the GGX alpha. The ground's own `_s` sheen mask
     // marks its glossier layers: those start smoother; the normal maps widen the lobe. The four
@@ -394,25 +387,18 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     e.v = normalize(view.world_position.xyz - in.world_position.xyz);
     e.alpha = rough_alpha;
     e.cavity = par_occ;
-    e.sun_vis = world_shadow * par_sun;
+    e.sun_vis = vis.x * par_sun;
+    e.moon_vis = vis.y;
     e.sky_vis = 1.0;
-    e.night_vis = shadow_terms.y;
-    e.moon_vis = shadow_terms.z;
-    e.extra_g = vec3<f32>(0.0);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
-    let moon = scene::settings().moon;
-    let lin = light_hook::exterior_light(
-        e, scene::to_sun(), scene::ambient(),
-        scene::sun_color(), scene::settings().modern, moon.xyz,
-        moonlight_hook::MOON_TINT * max(moon.w, 0.0),
-    );
-    var tuned = light_hook::linear_to_srgb_ext(lin);
-    // MONKEY (wet): the wet sheen, where the sun reaches.
+    var tuned = light_hook::linear_to_srgb_ext(scene::light_surface(e));
+    // MONKEY (wet): the wet sheen, where the body in the sky reaches.
     if (wet.boost > 0.0) {
+        let body = scene::shadow_body();
         tuned = tuned + wet_hook::wet_sheen(wet.boost, n_lit,
             normalize(view.world_position - in.world_position.xyz),
-            scene::to_sun(), scene::sun_color(),
-            scene::fog().color, world_shadow);
+            body.to, light_hook::linear_to_srgb_ext(body.colour),
+            scene::fog().color, select(vis.y, vis.x, scene::sun_up()));
     }
 
 

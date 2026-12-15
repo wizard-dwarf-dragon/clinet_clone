@@ -94,12 +94,6 @@ fn collect_character_shadows(
         lane.rate.reset();
         return;
     }
-    // MONKEY (moon shadows): keep the cache but suspend CPU skin/re-upload on feature-off nights.
-    if frame.suspended {
-        ready.0.clear();
-        lane.rate.reset();
-        return;
-    }
     let Some(material) = frame.material.clone() else {
         return;
     };

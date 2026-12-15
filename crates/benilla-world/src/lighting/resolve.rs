@@ -131,8 +131,13 @@ pub(super) fn setup_lighting(
         water_ocean: atmo.water_ocean,
         water_river_alpha: atmo.water_river_alpha,
         water_ocean_alpha: atmo.water_ocean_alpha,
-        // The seed is the clear, dry noon already.
+        // The seed is the clear, dry noon already; midnight joins at the first resolve.
         water_noon: water_swatches(&atmo),
+        noon: super::ZoneLightAt {
+            ambient: atmo.ambient,
+            diffuse: atmo.sun_diffuse,
+        },
+        midnight: super::ZoneLightAt::default(),
         glow: quantize_glow(atmo.glow),
         sky_warp: daynight::sky_warp(720.0, atmo.highlight_sky),
         sun_disc_scale: daynight::sun_disc_scale(720.0),
@@ -196,6 +201,60 @@ impl NoonSwatch {
             rows,
         });
         rows
+    }
+}
+
+/// The zone's light at noon and midnight ([`WowLighting::noon`] / [`WowLighting::midnight`]), clear
+/// and stormy, and the map, eye and blend slot they were sampled at. Reused while those stay put,
+/// the eye within [`NOON_RESAMPLE_YD`]: the storm weight lerps the cached pair every frame.
+#[derive(Default)]
+pub(super) struct ZoneReference {
+    key: Option<(u32, [f32; 3], formats::Submersion, bool)>,
+    /// `[noon, midnight]`, each `(clear, stormy)`.
+    light: [(super::ZoneLightAt, super::ZoneLightAt); 2],
+}
+
+/// Half-minutes of `Light.dbc`'s clock: noon and midnight.
+const NOON_HALF_MINUTE: u32 = 1440;
+const MIDNIGHT_HALF_MINUTE: u32 = 0;
+
+impl ZoneReference {
+    /// The zone's noon and midnight light at `wow_pos`, storm-blended by `storm`.
+    fn at(
+        &mut self,
+        catalog: Option<&LightCatalog>,
+        map: u32,
+        wow_pos: [f32; 3],
+        submerged: formats::Submersion,
+        ghost: bool,
+        storm: f32,
+    ) -> [super::ZoneLightAt; 2] {
+        let near = |k: &(u32, [f32; 3], formats::Submersion, bool)| {
+            let d: f32 = (0..3).map(|i| (k.1[i] - wow_pos[i]).powi(2)).sum();
+            k.0 == map
+                && k.2 == submerged
+                && k.3 == ghost
+                && d < NOON_RESAMPLE_YD * NOON_RESAMPLE_YD
+        };
+        if !self.key.as_ref().is_some_and(near) {
+            let sample = |time: u32, stormy: bool| {
+                let a = catalog.map_or(Atmosphere::DEFAULT, |c| {
+                    c.sample_blended(map, wow_pos, time, stormy, submerged, ghost)
+                });
+                super::ZoneLightAt {
+                    ambient: a.ambient,
+                    diffuse: a.sun_diffuse,
+                }
+            };
+            self.light = [NOON_HALF_MINUTE, MIDNIGHT_HALF_MINUTE]
+                .map(|t| (sample(t, false), sample(t, true)));
+            self.key = Some((map, wow_pos, submerged, ghost));
+        }
+        let lerp = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * storm);
+        self.light.map(|(clear, stormy)| super::ZoneLightAt {
+            ambient: lerp(clear.ambient, stormy.ambient),
+            diffuse: lerp(clear.diffuse, stormy.diffuse),
+        })
     }
 }
 
@@ -296,7 +355,8 @@ pub(super) fn update_time_lighting(
     mut clock: ResMut<GameClock>,
     mut lighting: ResMut<WowLighting>,
     (mut last_dump, mut last_fog_dump): (Local<Option<u32>>, Local<Option<u32>>),
-    mut noon: Local<Option<NoonSwatch>>,
+    // The zone's cached readings: the water's noon swatch, and the noon and midnight light.
+    (mut noon, mut reference): (Local<Option<NoonSwatch>>, Local<ZoneReference>),
 ) {
     // `minute` drives the `Light.dbc` sample, the clock and the log; the fractional `minute_f`
     // drives the celestial positions and curves, which would otherwise step once per game minute.
@@ -380,9 +440,25 @@ pub(super) fn update_time_lighting(
     let (fac1, fac2) = submerged
         .ocean_depth_factors(eye_liquid.eye_z())
         .unwrap_or((1.0, 1.0));
+    // The zone's noon and midnight light under the same blends, for the Model's `Sky`.
+    let [noon_light, midnight_light] = reference
+        .at(
+            sampler.as_ref().map(|s| &s.0),
+            map,
+            wow_pos,
+            submerged,
+            ghost,
+            storm,
+        )
+        .map(|z| super::ZoneLightAt {
+            ambient: hsv_value_scale(z.ambient, fac1),
+            diffuse: hsv_value_scale(z.diffuse, fac2),
+        });
     let resolved = WowLighting {
         ambient: hsv_value_scale(atmo.ambient, fac1),
         diffuse: hsv_value_scale(atmo.sun_diffuse, fac2),
+        noon: noon_light,
+        midnight: midnight_light,
         spec: atmo.sun_color, // row 9, the specular colour
         fog_color: atmo.fog_color,
         fog_start,

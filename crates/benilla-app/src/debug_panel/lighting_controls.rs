@@ -179,26 +179,6 @@ const GROUPS: &[(&str, &[Knob])] = &[
             ),
         ],
     ),
-    (
-        "Night",
-        &[
-            knob!(
-                "nightGain",
-                night_gain,
-                Slider(0.2..=1.5),
-                "Exterior night brightness; inert by day."
-            ),
-            // MONKEY (moon shadows): in "Night" rather than beside the sun dials, because that is
-            // where both its cost and its taste question live — it is inert by day, and what it buys
-            // is "the world is not flat after dark" for a second shadowed directional term.
-            knob!(
-                "moonShadowStrength",
-                moon_shadow_strength,
-                Slider(0.0..=1.0),
-                "How dark a moon-shadowed fragment gets at night; 0 = no moon shadow."
-            ),
-        ],
-    ),
 ];
 
 fn reset(script: &mut UiScript, knobs: &[Knob]) {

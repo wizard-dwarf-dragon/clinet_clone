@@ -17,16 +17,9 @@
 //! MONKEY (spellLightGain): and `spellLightGain` → [`benilla_world::lighting::SpellLightGain`],
 //! the third of the same shape.
 //!
-//! MONKEY (moon shadows): and `moonShadowStrength` →
-//! [`benilla_world::lighting::MoonShadowStrength`], the fourth. Same shape, same guard, same
-//! liveness requirement — and `0` is that lane's faithful null the way `fireLightGain 0` is the
-//! synthesised-fire lane's kill switch. It is what the Advanced Graphics page's Moon Shadows row
-//! and the Off/Low presets reach.
-//!
 //! Water quality and lava glow use the same guarded bridge into their renderer resources.
 use benilla_world::lighting::{
-    DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, MoonShadowStrength,
-    SpellLightGain,
+    DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, SpellLightGain,
 };
 use bevy::prelude::*;
 
@@ -61,17 +54,12 @@ fn bridge(
     // an interior knob at all: a fireball down a street takes it exactly as one down a corridor
     // does, and `FireLightGain` beside it already stands as the precedent for that.
     mut spell: ResMut<SpellLightGain>,
-    // MONKEY (moon shadows): the night lane's shadow darkness, on the same bridge and for the same
-    // reasons as the two gains above it — one live `f32`, one benilla-world resource, one guard.
-    mut moon: ResMut<MoonShadowStrength>,
     // How much the water spends, live: the water plugin reads it every frame and rebuilds
     // nothing until it moves.
     mut water: ResMut<benilla_world::liquid::WaterQuality>,
     mut lava: ResMut<LavaLightGain>,
     // MONKEY (post): bloom also arms the HDR source hooks through the shared light blob.
     mut emissive: ResMut<EmissiveTier>,
-    // GFX (moonlight): the additive moon term's dial (Option: absent in headless tests).
-    moon_light: Option<ResMut<benilla_world::lighting::MoonLight>>,
     // GFX (normal maps): the normal-map strength (Option: absent in headless tests).
     normal_maps: Option<ResMut<benilla_world::lighting::NormalMapStrength>>,
     // GFX (height blend): the terrain height-blend dial (Option: absent in headless tests).
@@ -83,11 +71,6 @@ fn bridge(
     // MODERN (lighting): the sun and sky gains (Option: absent in headless tests).
     modern: Option<ResMut<benilla_world::lighting::ModernLight>>,
 ) {
-    if let Some(mut moon_light) = moon_light {
-        if moon_light.0 != video.moon_light {
-            moon_light.0 = video.moon_light;
-        }
-    }
     if let Some(mut normal_maps) = normal_maps {
         if normal_maps.0 != video.normal_maps {
             normal_maps.0 = video.normal_maps;
@@ -138,9 +121,6 @@ fn bridge(
     if spell.0 != video.spell_light_gain {
         spell.0 = video.spell_light_gain;
     }
-    if moon.0 != video.moon_shadow_strength {
-        moon.0 = video.moon_shadow_strength;
-    }
     let want = DynamicInteriors {
         // MONKEY (interior attenuation): the authored-window scale — the light packer folds it
         // into every authored light's packed reach, so `SetCVar("interiorAttenScale", 2)` widens
@@ -149,8 +129,6 @@ fn bridge(
         // MONKEY (flame flicker): consumed entirely on the CPU in `build_light_data`, so
         // `SetCVar("fireFlicker", 0)` freezes every flame on the very next frame.
         flicker: video.fire_flicker,
-        // MONKEY (darkness gains): folded into the packed rows on the CPU.
-        night_gain: video.night_gain,
     };
     if *out != want {
         *out = want;
@@ -168,7 +146,6 @@ mod tests {
             .init_resource::<DynamicInteriors>()
             .init_resource::<FireLightGain>()
             .init_resource::<SpellLightGain>()
-            .init_resource::<MoonShadowStrength>()
             .init_resource::<LavaLightGain>()
             .init_resource::<EmissiveTier>()
             // The water knob the bridge drives; the liquid plugin owns it in a real app.

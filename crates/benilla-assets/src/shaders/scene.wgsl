@@ -6,8 +6,9 @@
 // a renderer changes how an input is answered (sun cascades in L3, ray-traced visibility later),
 // only this file changes. Design and diagrams: `crates/view/visual/render-records/DESIGN.md`.
 //
-// Units are today's: colours are Light.dbc's gamma values (step M4 makes the sun and moon
-// physical, in linear units); positions and reaches are Bevy world space, yards.
+// Units: the sky, the sun and the moon are linear light (step M4b: the Model's `Sky`); the fog,
+// the water swatches and the point table are still Light.dbc's gamma values until their own steps.
+// Positions and reaches are Bevy world space, yards.
 
 #import benilla::scene_layout::{blob, shadow_atlas, shadow_sampler, shadow_table}
 #import benilla::monkey_frame::MonkeyFrame
@@ -17,27 +18,29 @@
 
 // ---- The frame's settings -------------------------------------------------------------------
 
-// The frame's live settings block (wind, wet, fog shaping, normal maps, relief, moon, the lighting
+// The frame's live settings block (wind, wet, fog shaping, normal maps, relief, the lighting
 // gains): `monkey_frame.wgsl` names its rows.
 fn settings() -> MonkeyFrame {
     return blob.frame.settings;
 }
 
-// ---- Sky and sun ----------------------------------------------------------------------------
+// ---- Sky, sun and moon ----------------------------------------------------------------------
 
-// The sky's ambient colour (gamma).
-fn ambient() -> vec3<f32> {
-    return blob.frame.ambient.rgb;
+// The sky's light (linear): what an open, sideways face receives from the whole sky.
+fn sky() -> vec3<f32> {
+    return blob.frame.sky.rgb;
 }
 
-// The sun's diffuse colour (gamma; already dimmed at night).
-fn sun_color() -> vec3<f32> {
-    return blob.frame.sun.rgb;
+// The sun as a light: the direction toward it and the light it sends (linear, after the air;
+// 0 below the horizon).
+fn sun() -> light_hook::Directional {
+    return light_hook::Directional(to_sun(), blob.frame.sun.rgb);
 }
 
-// The celestial specular colour (gamma): the tint of the sun and moon glints on water.
-fn sun_specular() -> vec3<f32> {
-    return blob.frame.sun_spec.rgb;
+// The moon as a light, the same kind as the sun. An off-world view without a moon packs it zero,
+// which lights nothing.
+fn moon() -> light_hook::Directional {
+    return light_hook::Directional(-blob.frame.moon_dir.xyz, blob.frame.moon.rgb);
 }
 
 // The direction the sunlight TRAVELS, as packed (not normalised).
@@ -55,6 +58,26 @@ fn sun_on() -> bool {
     return blob.frame.sun_dir.w > 0.5;
 }
 
+// Whether the sun is above the horizon. The sun and the moon ride half a turn apart, so while it
+// is not, the moon is the body in the sky.
+fn sun_up() -> bool {
+    return to_sun().y > 0.0;
+}
+
+// Which body the shadow holds: the one above the horizon (the sun while it is up, else the moon;
+// `global_light::shadow_body` on the CPU). The one shadow map is aimed at it.
+fn shadow_body() -> light_hook::Directional {
+    if (sun_up()) {
+        return sun();
+    }
+    return moon();
+}
+
+// The direction the shadow body's light travels.
+fn shadow_travel() -> vec3<f32> {
+    return -shadow_body().to;
+}
+
 // The night fraction: 1 overnight, 0 by day (what drives the authored night glow).
 fn night() -> f32 {
     return blob.frame.night.night;
@@ -63,6 +86,14 @@ fn night() -> f32 {
 // The `bloom` glow tier, 0 (Off), 1 or 2, as `emissive_hook` takes it.
 fn glow_tier() -> f32 {
     return blob.frame.night.glow_tier;
+}
+
+// ---- Light this surface ---------------------------------------------------------------------
+
+// The light a surface sends to the eye (linear): the receiver's surface, its visibilities and its
+// local lights, handed with the scene's sun, moon and sky to the one law (`light_hook`).
+fn light_surface(e: light_hook::Exterior) -> vec3<f32> {
+    return light_hook::exterior_light(e, sun(), moon(), sky(), blob.frame.settings.modern);
 }
 
 // ---- The sun shadow -------------------------------------------------------------------------

@@ -10,7 +10,6 @@
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
 #import benilla::shadow_hook
 // GFX (moonlight): the additive moon term.
-#import benilla::moonlight_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
@@ -330,8 +329,9 @@ fn gx_surface(albedo_g: vec3<f32>, in: GxVsOut, n: vec3<f32>, alpha: f32, cavity
     return s;
 }
 
-// MODERN (lighting): a lit item through the one law (`light_hook::exterior_light`), returned
-// sRGB-encoded (extended above 1.0) for the world target. `extra_g` is added light (the SIDN glow).
+// MODERN (lighting): a lit item through the one law (`scene::light_surface`), returned
+// sRGB-encoded (extended above 1.0) for the world target. `glow_g` is emitted light (the SIDN
+// glow), sRGB-encoded: the glow path's own (`light_hook::emitted`).
 fn gx_lit(
     albedo_g: vec3<f32>,
     in: GxVsOut,
@@ -339,9 +339,8 @@ fn gx_lit(
     alpha: f32,
     cavity: f32,
     sun_vis: f32,
-    night_vis: f32,
     moon_vis: f32,
-    extra_g: vec3<f32>,
+    glow_g: vec3<f32>,
 ) -> vec3<f32> {
     var e: light_hook::Exterior;
     e.albedo_g = albedo_g;
@@ -351,17 +350,11 @@ fn gx_lit(
     e.alpha = alpha;
     e.cavity = cavity;
     e.sun_vis = sun_vis;
-    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u);
-    e.night_vis = night_vis;
     e.moon_vis = moon_vis;
-    e.extra_g = extra_g;
+    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
-    let moon = scene::settings().moon;
-    return light_hook::linear_to_srgb_ext(light_hook::exterior_light(
-        e, scene::to_sun(), scene::ambient(),
-        scene::sun_color(), scene::settings().modern, moon.xyz,
-        moonlight_hook::MOON_TINT * max(moon.w, 0.0),
-    ));
+    return light_hook::linear_to_srgb_ext(
+        scene::light_surface(e) + light_hook::emitted(albedo_g * glow_g));
 }
 
 @fragment
@@ -503,21 +496,20 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let gn = gx_normal_mapped(in, n_geo, uv_p, dpx, dpy, duvx, duvy, !marched);
     let n_lit = gn.n;
     let cavity = select(gn.cavity, par_occ, marched);
-    let L = scene::to_sun();
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & sb::HAS_VERTEX_COLOR) != 0u;
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
     let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
-    // The sun's shadow on every lit surface, indoors too: the roof decides whether the sun reaches
-    // a room, through its windows and doors where it does. The moon rides the same fetch.
-    var world_shadow = 1.0;
+    // Each body's shadow on every lit surface, indoors too: the roof decides whether the sun (or
+    // the moon) reaches a room, through its windows and doors where it does. One fetch for both.
+    var vis = vec2<f32>(1.0);
     // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
     var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
     if ((in.word & sb::UNLIT) == 0u) {
         let view_z = (view.view_from_world * in.world_position).z;
         let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-        let terms = shadow_hook::realtime_shadow_moonlit(
+        vis = shadow_hook::realtime_shadow_bodies(
             in.world_position,
             n_geo,
             view_z,
@@ -525,17 +517,16 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             scene::shadow_reach(),
             scene::sun_shadow_weight(),
             scene::moon_shadow_weight(),
-            scene::settings().misc.w,
         );
-        // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
-        world_shadow = terms.x * par_sun;
+        // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
+        vis.x = vis.x * par_sun;
         var albedo = folded;
         var sidn_e = vec3<f32>(0.0);
         if ((in.word & sb::BAKED_LIGHT) != 0u) {
             // The vertex colours are baked light (a WMO's MOCV), so the colour is the texture alone
             // (the entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it).
             albedo = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
-            // SIDN night glow (MOMT 0x10): the authored emissive × the live night fraction, added
+            // SIDN night glow (MOMT 0x10): the authored emissive × the live night fraction, emitted
             // light; none on an interior INT batch, weighted by MOCV alpha on a TRANS one.
             let rec = recs[in.word & 0xffffu];
             let sidn_rgb = vec3<f32>(
@@ -556,7 +547,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                     sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_tier(), 1.0);
             }
         }
-        rgb = gx_lit(albedo, in, n_lit, gn.alpha, cavity, world_shadow, terms.y, terms.z, sidn_e);
+        rgb = gx_lit(albedo, in, n_lit, gn.alpha, cavity, vis.x, vis.y, sidn_e);
     }
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
     let wet_open = scene::rain_open(in.world_position.xyz);
@@ -568,8 +559,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
+        let body = scene::shadow_body();
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, scene::sun_color(), scene::fog().color, world_shadow);
+            body.to, light_hook::linear_to_srgb_ext(body.colour), scene::fog().color,
+            select(vis.y, vis.x, scene::sun_up()));
     }
     // The scene fog (fog_hook.wgsl); other fog modes belong to blends never admitted here. The interior triple
     // keys on the per-frame record bit, not `INDOORS`: the client sets it per group under

@@ -18,10 +18,10 @@ struct MonkeyFrame {
     wind_a: vec4<f32>, // dir_x, dir_y (unit, world XZ: .x = world x, .y = world z), base_heading (rad, fixed profile heading), gust 0..1
     wind_b: vec4<f32>, // travel (yd, integrated speed, wrapped at 4096), sway_strength, grass_strength, tree_strength
     wet_a: vec4<f32>,  // rain_rate 0..1, wetness 0..1, ripple_time_s, snow 0..1
-    misc: vec4<f32>,  // bender_count, time_of_day 0..1 (packer), night 0..1 (packer), moon shadow confidence 0..1
+    misc: vec4<f32>,  // bender_count, time_of_day 0..1 (packer), night 0..1 (packer), reserved
     benders: array<vec4<f32>, 8>, // world xyz (Bevy space) + radius (yd); the first bender_count are live
-    // GFX (moonlight): unit direction toward the moon (Bevy space) + intensity (gamma; 0 = off).
-    moon: vec4<f32>,
+    // Reserved (the moon is a light row of the frame since step M4b).
+    reserved: vec4<f32>,
     // GFX (normal maps): x = strength (0 = off), y/z = fade start/end (yd), w = green flip (1 = flip).
     surf: vec4<f32>,
     // GFX (height blend): x = terrain height-blend amount (0 = off), y = its softness.

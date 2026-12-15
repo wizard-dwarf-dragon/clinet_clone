@@ -19,6 +19,8 @@
 // M2: the scene's shared inputs (sun, sky, fog, the farclip wall); the light blob is bound in this
 // pass's group 1 (`SCENE_GROUP`, particles/render.rs), beside the effect's own bindings.
 #import benilla::scene
+// The sRGB transfer for the lit matte.
+#import benilla::light_hook
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(1) @binding(0) var effect_texture: texture_2d<f32>;
@@ -118,11 +120,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Scene lighting (EGxRs id 0x0e, `0x70d8b0`) when the emitter clears the unlit flag 0x1 and
     // its blend is not Mod or Mod2x (`0x70bb00`): the fixed-function matte with N = world up for
     // the whole draw, as `0x7b3fd0` takes the normal from view row 2 and `0x71bce0` moves the
-    // light into that frame, so N·L holds as the camera orbits. Bevy +Y is WoW +Z.
-    let L = scene::to_sun();
+    // light into that frame, so N·L holds as the camera orbits. Bevy +Y is WoW +Z. The effects
+    // keep this matte until step H; it takes the scene's one sky, sun and moon (linear), and the
+    // sum is encoded back to the gamma the texture is in.
     let N = vec3<f32>(0.0, 1.0, 0.0);
+    let sun = scene::sun();
+    let moon = scene::moon();
     let lit = clamp(
-        scene::ambient() + scene::sun_color() * max(dot(N, L), 0.0),
+        light_hook::linear_to_srgb_ext(scene::sky() + sun.colour * max(dot(N, sun.to), 0.0)
+            + moon.colour * max(dot(N, moon.to), 0.0)),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );

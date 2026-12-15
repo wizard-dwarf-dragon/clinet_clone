@@ -23,13 +23,13 @@ const ROUGHNESS_BASE: f32 = 0.6;
 // GGX alpha² grows by this times (1 − cos θ), θ the angle between the two (Toksvig's widening,
 // measured from the mip pair because the loader renormalises every mip).
 const ROUGHNESS_FROM_MAP: f32 = 4.0;
-// The sky's top-to-bottom gradient around the zone's ambient: a face turned sideways gets the
-// ambient exactly (the old recipe's level), an upward one (1 + this) of it, a downward one
-// (1 − this) of it plus the sunlit ground's bounce. 0.3 measured too weak a shaded side in game
-// with a plain sky/ground split (Ashenvale, 2026-12-10): the sun did all the shaping.
+// The sky's top-to-bottom gradient around the sky light: a face turned sideways gets the sky light
+// exactly, an upward one (1 + this) of it, a downward one (1 − this) of it plus the lit ground's
+// bounce. 0.3 measured too weak a shaded side in game with a plain sky/ground split (Ashenvale,
+// 2026-12-10): the sun did all the shaping.
 const SKY_GRADIENT: f32 = 0.5;
-// The ground's albedo for the sun's bounce: what a downward face sees of a sunlit ground.
-const GROUND_SUN_BOUNCE: f32 = 0.2;
+// The ground's albedo for the bounce: what a downward face sees of a ground the sun or moon lights.
+const GROUND_BOUNCE: f32 = 0.2;
 
 // The sRGB transfer, extended past 1.0 on its power segment, both ways.
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -47,6 +47,13 @@ fn linear_to_srgb_ext(c: vec3<f32>) -> vec3<f32> {
 // step E makes the brightest of them light their surroundings.
 fn emitted(colour_g: vec3<f32>) -> vec3<f32> {
     return srgb_to_linear(colour_g);
+}
+
+// A body in the sky as a light: the unit direction toward it and the light it sends (linear,
+// after the air; 0 while it is below the horizon). `scene::sun()` and `scene::moon()` answer it.
+struct Directional {
+    to: vec3<f32>,
+    colour: vec3<f32>,
 }
 
 // One shaded point.
@@ -106,18 +113,23 @@ fn direct_light(s: Surface, l: vec3<f32>, c: vec3<f32>, shadow: f32) -> vec3<f32
     return c * (n_l * shadow) * (s.albedo * (1.0 - f) + vec3<f32>(spec));
 }
 
-// The light from above (`up`) and from below (`down`) for a zone ambient `ambient` (linear) and
-// a sun of colour `sun` at height `sun_up` (the sine above the horizon).
+// The light from above (`up`) and from below (`down`) for a sky light `sky` (linear) over a ground
+// that the sky's bodies light with `ground` (the light a flat, open ground receives from them).
 struct SkyPair {
     up: vec3<f32>,
     down: vec3<f32>,
 }
 
-fn sky_pair(ambient: vec3<f32>, sun: vec3<f32>, sun_up: f32) -> SkyPair {
+fn sky_pair(sky: vec3<f32>, ground: vec3<f32>) -> SkyPair {
     var p: SkyPair;
-    p.up = ambient * (1.0 + SKY_GRADIENT);
-    p.down = ambient * (1.0 - SKY_GRADIENT) + sun * (GROUND_SUN_BOUNCE * max(sun_up, 0.0));
+    p.up = sky * (1.0 + SKY_GRADIENT);
+    p.down = sky * (1.0 - SKY_GRADIENT) + ground * GROUND_BOUNCE;
     return p;
+}
+
+// The light a body sends onto a flat, open ground: its light times its height's sine.
+fn on_ground(b: Directional) -> vec3<f32> {
+    return b.colour * max(b.to.y, 0.0);
 }
 
 // Karis's analytic fit of the split-sum environment BRDF (scale, bias on F0).
@@ -229,16 +241,13 @@ struct Exterior {
     // GGX alpha and the crevice term (`surface_alpha`; 1 = open).
     alpha: f32,
     cavity: f32,
-    // Visibility of the sun (realtime shadow × parallax self-shadow), of the night sky (the moon
-    // shadow lane, 1 by day) and of the moon itself.
+    // Visibility of each body: how much of the sun and of the moon reaches the point (the shadow
+    // map's answer for the body it holds, times the relief's own self-shadow where it is marched).
     sun_vis: f32,
+    moon_vis: f32,
     // How much of the sky the point sees (1 = open sky). The GI seam: until the indirect pass
     // (step C) measures it, an authored indoor surface takes `INDOOR_SKY_VIS`, everything else 1.
     sky_vis: f32,
-    night_vis: f32,
-    moon_vis: f32,
-    // Extra light the old sum added (night glow, highlight), sRGB-encoded.
-    extra_g: vec3<f32>,
     // The local lights' radiance, LINEAR (the receiver sums `point_light` over its fixtures on
     // `exterior_surface(e)`); filtered like the sun and sky.
     points_l: vec3<f32>,
@@ -255,34 +264,25 @@ fn exterior_surface(e: Exterior) -> Surface {
     return s;
 }
 
-// The light a surface sends to the eye, LINEAR, indoors and out (one law). The Light.dbc colours stay the source,
-// calibrated so the two ends match the old recipe before the gains: a face turned from the sun
-// gets the ambient, a sun-facing one the ambient plus the direct as the old sum had it, now
-// unclamped. `l` points to the sun, `amb_g` / `sun_g` are the zone's ambient and direct colours
-// (the direct already scaled by any per-object band), `gains` the MonkeyFrame `modern` row,
-// `moon_dir` / `moon_g` the moon's direction and colour (`moon_g` 0 = no moon). The local lights
-// arrive already summed in `e.points_l`; `gains.w` is theirs, applied by the receiver.
+// The light a surface sends to the eye, LINEAR, indoors and out: THE one law. The sun and the
+// moon are the same kind of light (`direct_light`, each with its own visibility), the sky is a
+// hemisphere around the sky light with the ground's bounce of both bodies below it, and the local
+// lights arrive already summed in `e.points_l`. Every input is linear. `gains` is the MonkeyFrame
+// `modern` row: `x` scales both bodies, `y` the sky; `w` is the local lights', applied by
+// `scene::points`. Receivers reach this through `scene::light_surface`.
 fn exterior_light(
     e: Exterior,
-    l: vec3<f32>,
-    amb_g: vec3<f32>,
-    sun_g: vec3<f32>,
+    sun: Directional,
+    moon: Directional,
+    sky: vec3<f32>,
     gains: vec4<f32>,
-    moon_dir: vec3<f32>,
-    moon_g: vec3<f32>,
 ) -> vec3<f32> {
-    let amb_l = srgb_to_linear(amb_g);
-    let sun_l = max(srgb_to_linear(amb_g + sun_g) - amb_l, vec3<f32>(0.0)) * gains.x;
-    let sky_l = amb_l * gains.y;
     let s = exterior_surface(e);
-    let sky = sky_pair(sky_l, sun_l, l.y);
-    var lin = direct_light(s, l, sun_l, e.sun_vis) + sky_light(s, sky.up, sky.down) * e.sky_vis;
-    lin = lin * e.night_vis;
-    if (any(moon_g > vec3<f32>(0.0))) {
-        let moon_l = max(srgb_to_linear(amb_g + moon_g) - amb_l, vec3<f32>(0.0));
-        lin += direct_light(s, normalize(moon_dir), moon_l, e.moon_vis);
-    }
-    // The extra light, as the share the old sum gave it.
-    let extra_l = max(srgb_to_linear(amb_g + e.extra_g) - amb_l, vec3<f32>(0.0));
-    return srgb_to_linear(e.filter_g) * (lin + e.points_l) + s.albedo * extra_l;
+    let sun_l = sun.colour * gains.x;
+    let moon_l = moon.colour * gains.x;
+    let pair = sky_pair(sky * gains.y, (on_ground(sun) + on_ground(moon)) * gains.x);
+    let lin = direct_light(s, sun.to, sun_l, e.sun_vis)
+        + direct_light(s, moon.to, moon_l, e.moon_vis)
+        + sky_light(s, pair.up, pair.down) * e.sky_vis;
+    return srgb_to_linear(e.filter_g) * (lin + e.points_l);
 }

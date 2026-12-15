@@ -50,8 +50,8 @@ use formats::ModelBlend;
 // this one directional light is aimed at. Imported rather than mirrored so the aim and the packed
 // weight can never disagree about which map the receivers are reading.
 use benilla_world::lighting::{
-    moon_shadow_weight, sun_shadow_strength, MoonShadowStrength, SceneLight, ShadowBody,
-    ShadowDistance, ShadowFilterGaussian, ShadowHandover,
+    moon_shadow_weight, sun_shadow_strength, SceneLight, ShadowBody, ShadowDistance,
+    ShadowFilterGaussian, ShadowHandover,
 };
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
@@ -273,8 +273,6 @@ pub(crate) struct ShadowDemand(pub bool);
 #[derive(Resource, Default)]
 pub(crate) struct ShadowFrame {
     pub active: bool,
-    /// MONKEY (moon shadows): keep cached geometry, but spend no rebuild work on an off night.
-    pub suspended: bool,
     pub light_position: Vec3,
     pub sun_direction: Vec3,
     /// Reach for short casters (creatures/gameobjects — at most a body tall).
@@ -443,9 +441,6 @@ fn manage_rig(
     // MONKEY (distance slider): bridge the app-side `shadowDistance` to benilla-world so
     // `global_light` can pack it for the receivers' edge fade (which must fade at THIS distance).
     mut shadow_distance_out: ResMut<ShadowDistance>,
-    // MONKEY (moon shadows): read-only here — the settings registry owns the write. `0` keeps the
-    // rig aimed at the celestial sun all night, i.e. the pre-feature behaviour exactly.
-    moon_strength: Res<MoonShadowStrength>,
     mut commands: Commands,
     mut materials: ResMut<Assets<ShadowCasterMaterial>>,
     mut cameras: Query<
@@ -456,7 +451,7 @@ fn manage_rig(
         ),
         With<WorldCamera>,
     >,
-    mut suns: Query<(&mut Transform, &mut DirectionalLight), With<ShadowSun>>,
+    mut suns: Query<&mut Transform, With<ShadowSun>>,
     cameras_for_position: Query<&GlobalTransform, With<WorldCamera>>,
 ) {
     let in_world = *state.get() == ClientState::InWorld;
@@ -477,11 +472,9 @@ fn manage_rig(
     handover.request(
         sun_w,
         moon_shadow_weight(to_sun.y, to_moon.y),
-        moon_strength.0,
         wanted,
         time.delta_secs(),
     );
-    frame.suspended = sun_w <= 0.0 && moon_strength.0 <= 0.0;
 
     if !wanted {
         if let Some(entity) = rig.sun.take() {
@@ -514,13 +507,7 @@ fn manage_rig(
         rig.sun = None;
         rig.sun_written = None;
         *handover = ShadowHandover::default();
-        handover.request(
-            sun_w,
-            moon_shadow_weight(to_sun.y, to_moon.y),
-            moon_strength.0,
-            wanted,
-            0.0,
-        );
+        handover.request(sun_w, moon_shadow_weight(to_sun.y, to_moon.y), wanted, 0.0);
     }
 
     if rig.material.is_none() {
@@ -533,7 +520,7 @@ fn manage_rig(
                     // The light exists to populate a shadow map; WoW's shader lighting stays
                     // authoritative, so it must not add a second diffuse term.
                     illuminance: 0.0,
-                    shadows_enabled: !frame.suspended,
+                    shadows_enabled: true,
                     shadow_depth_bias: 0.02,
                     shadow_normal_bias: 0.8,
                     ..default()
@@ -613,10 +600,7 @@ fn manage_rig(
 
     if let Some(sun) = rig.sun {
         // Only the rotation matters; QUANTISED to hold the cascade texel snap (see SUN_SNAP_RADIANS).
-        if let Ok((mut current, mut light)) = suns.get_mut(sun) {
-            if light.shadows_enabled == frame.suspended {
-                light.shadows_enabled = !frame.suspended;
-            }
+        if let Ok(mut current) = suns.get_mut(sun) {
             if handover.aimed != handover.wanted || sun_snap_due(rig.sun_written, sun_direction) {
                 *current = Transform::IDENTITY.looking_to(sun_direction, Vec3::Y);
                 rig.sun_written = Some(sun_direction);
@@ -942,7 +926,7 @@ mod tests {
     /// MONKEY (moon shadows): the RIG's half of the hand-over — WHICH body the one directional
     /// light is aimed at, and that the swap lands where nothing is being cast.
     ///
-    /// `manage_rig`'s predicate is `moonShadowStrength > 0 && sun_shadow_strength(sun.y) <= 0`.
+    /// `manage_rig`'s predicate is `sun_shadow_strength(sun.y) <= 0`.
     /// What has to hold for that to be a swap and not a POP is that on the frame it flips, BOTH
     /// weights are zero — the sun's because the predicate says so, the moon's because
     /// `moon_shadow_weight` has its own elevation ramp and the moon is still under the horizon

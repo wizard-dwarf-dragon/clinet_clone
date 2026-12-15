@@ -1274,12 +1274,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: parallax depth occlusion, grooves and gaps darken the deeper they are, 0..1 \
          (0 = Off; needs parallax)",
     ),
-    // GFX (moonlight): the moon as a light on top of the stock night.
-    ours(
-        "moonLight",
-        "0",
-        "benilla's own: moonlight on top of the stock night, 0..2 (0 = the reference night)",
-    ),
     // MONKEY (p0 skyDither): the FFXGlow combine's deband dither (was env WOW_DITHER only).
     // Default 0 = the reference look; the Graphics preset's High sets 1.
     ours(
@@ -1426,17 +1420,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: multiplier on the shadow caster-collection reach, 0.25..2 (1 = unchanged)",
     ),
-    // MONKEY (moon shadows): how dark a MOON-shadowed fragment is allowed to get at night — the
-    // dial over the night lane's own shadow term (`benilla_world::lighting::MoonShadowStrength`,
-    // bridged by `dynamic_interior` beside the spell gain). `0` is the FAITHFUL null: every
-    // consumer guards on it, so a night at 0 renders as the build before the feature did — which
-    // is also what the Off and Low presets ask for.
-    ours(
-        "moonShadowStrength",
-        "0.35",
-        "benilla's own: how dark a moon-shadowed fragment gets at night, 0..1 (0 = no moon \
-         shadow, the reference's own night)",
-    ),
     // MONKEY (soft falloff): the live scale on every interior fixture's AUTHORED attenuation
     // window (WMO MOLT `+0x28/+0x2c`; M2 sources bucket by intensity instead — their authored pair
     // is a template default, not a reach). A fixture's EFFECTIVE RADIUS is `authored end × this`.
@@ -1495,16 +1478,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "interiorShadowSoft",
         "1",
         "benilla's own: torch-shadow edge softness — the PCF tap radius scale at a CONTACT, 0.5..3",
-    ),
-    // MONKEY (darkness gains): the live night dim. `nightGain` scales the day/night law (the
-    // packed ambient/diffuse/specular rows) by `mix(1, gain, night_w)`, so it is exactly inert by
-    // day and full strength after dark. It folds in at PACK time in `build_light_data`, so
-    // `SetCVar` moves the whole world on the very next frame; `1` is the restore. Fire lights are
-    // left alone. GFX (first boot): 0.3 is the owner's running value.
-    ours(
-        "nightGain",
-        "0.3",
-        "benilla's own: exterior night brightness, 0.2..1.5 (1 = the reference's own night)",
     ),
     // MONKEY (fire GO lights): the gain on lights SYNTHESISED from a model's flame emitter for the
     // ~410 fire props the artists never gave a light block (campfires, wall torches, magic
@@ -2884,14 +2857,12 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "0"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.3"),
-            ("moonShadowStrength", "0"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): Low animates the denser grass lane only.
             ("foliageWind", "1"),
         ],
     ),
-    // Both sun lanes, indoor torch shadows at half the residency, and the moon term — but no
+    // Both sun lanes and indoor torch shadows at half the residency — but no
     // OUTDOOR torch shadows, which are the one lane whose cost is paid in the open world where the
     // sun lanes are already paying.
     (
@@ -2913,8 +2884,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "0"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.3"),
-            ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): Medium and High include classified trees.
             ("foliageWind", "2"),
@@ -2950,8 +2919,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "1"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.3"),
-            ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): High preset = grass plus classified trees.
             ("foliageWind", "2"),
@@ -2982,8 +2949,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "1"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.3"),
-            ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             ("foliageWind", "2"),
         ],
@@ -3132,10 +3097,8 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
     ("parallaxOcclusion",    ["0",    "0",       "0.5",   "0.5"]),
     ("zoneSkyboxes",         ["0",    "1",       "1",     "1"]),
     ("lampFog",              ["0",    "1",       "2",     "2"]),
-    // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
-    // moonlight is a few ALU per fragment, so every rung takes it.
+    // GFX (volumetric light): the shafts are a GPU pass (Medium = the cheap tier).
     ("volumetricLight",      ["0",    "1",       "2",     "2"]),
-    ("moonLight",            ["1",    "1",       "1",     "1"]),
     // GFX (anisotropic): the registered "1" is the reference's, and it is *off* — ground texture
     // at a grazing angle smears to mush a few yards out, which is most of the screen in an
     // outdoor scene. Measured on an Elwynn vista (`WOW_CAPTURE=vista`, the harness
@@ -4101,11 +4064,10 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 31] = [
-            // GFX (volumetric light) / (moonlight): the three new rows.
+        let lighting: [(&str, f32); 28] = [
+            // GFX (volumetric light): the shafts' rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
-            ("moonLight", shadows.moon_light),
             ("waterQuality", shadows.water_quality as f32),
             // MONKEY (volumetric fog): weld registry and renderer defaults.
             ("volumetricFog", shadows.volumetric_fog as f32),
@@ -4128,8 +4090,6 @@ mod tests {
             ("characterShadowRate", shadows.character_shadow_rate as f32),
             ("worldShadowRate", shadows.world_shadow_rate as f32),
             ("shadowCasterReach", shadows.shadow_caster_reach),
-            // MONKEY (moon shadows): the night lane's own shadow darkness.
-            ("moonShadowStrength", shadows.moon_shadow_strength),
             // MONKEY (soft falloff): the authored light reach scale.
             ("interiorAttenScale", shadows.interior_atten_scale),
             // MONKEY (torch shadows): the cube-map lane, indoors and out.
@@ -4149,8 +4109,6 @@ mod tests {
                 shadows.interior_shadow_entity_rate as f32,
             ),
             ("interiorShadowSoft", shadows.interior_shadow_soft),
-            // MONKEY (darkness gains): the night dim.
-            ("nightGain", shadows.night_gain),
             // MONKEY (fire GO lights) / (spellLightGain) / (flame flicker): the invented lanes.
             ("fireLightGain", shadows.fire_light_gain),
             ("spellLightGain", shadows.spell_light_gain),
@@ -4167,7 +4125,8 @@ mod tests {
         // GFX (froxel volumetrics): and its Volume rung's own depth dial. 41 -> 42.
         // MODERN (lighting, step 4 part 3): `interiorExposure` retired. 42 -> 41.
         // MODERN (lighting, step A): the interior lane's eight knobs retired. 41 -> 33.
-        assert_eq!(welded.len(), 31, "the lighting lane welds 31 distinct rows");
+        // M4b: `moonLight`, `moonShadowStrength` and `nightGain` retired. 31 -> 28.
+        assert_eq!(welded.len(), 28, "the lighting lane welds 28 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -4290,12 +4249,12 @@ mod tests {
         {
             let _c = crate::local_state::test_env::EnvGuard::set(
                 "WOW_CVAR",
-                "fireLightGain=1.25; nightGain=0.9",
+                "fireLightGain=1.25; lavaLightGain=0.9",
             );
             apply_env_overrides(&mut cvars);
         }
         assert_eq!(cvars.get("fireLightGain"), Some("1.25"));
-        assert_eq!(cvars.get("nightGain"), Some("0.9"));
+        assert_eq!(cvars.get("lavaLightGain"), Some("0.9"));
 
         // An unknown name and a malformed step are reported, not fatal: a typo in a measurement
         // must not take the run down with it.
@@ -4335,7 +4294,6 @@ mod tests {
                     "waterQuality",
                     "volumetricFog",
                     "lavaLightGain",
-                    "nightGain",
                 ] {
                     let expected = if *name == "Ultra" && member == "waterQuality" {
                         // GFX (planar water): Ultra is the only rung that buys the mirror, a
@@ -4428,7 +4386,7 @@ mod tests {
             cvars.set("fireLightGain", spelling);
             assert_eq!(derive_lighting_quality(&cvars), "High", "{spelling}");
         }
-        cvars.set("moonShadowStrength", "0.350");
+        cvars.set("lavaLightGain", "1.000");
         assert_eq!(derive_lighting_quality(&cvars), "High");
     }
 
@@ -4449,8 +4407,8 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        // L0: `fogModel` left with the Classic rung: 20 -> 19.
-        assert_eq!(GRAPHICS_PRESETS.len(), 19, "add the row count with the row");
+        // L0: `fogModel` left with the Classic rung: 20 -> 19. M4b: `moonLight` went: 19 -> 18.
+        assert_eq!(GRAPHICS_PRESETS.len(), 18, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4642,9 +4600,6 @@ mod tests {
             ("interiorShadows", "1"),
             ("lampFog", "2"),
             ("lavaLightGain", "1"),
-            ("moonLight", "1"),
-            ("moonShadowStrength", "0.35"),
-            ("nightGain", "0.3"),
             ("rainSurfaces", "1"),
             ("renderScale", "1"),
             ("shadowCasterReach", "1"),
@@ -4744,7 +4699,7 @@ mod tests {
         assert!(!boot(&[("FARCLIP", "777")]), "in any spelling");
         assert!(!boot(&[("graphicsQuality", "Low")]), "a rung name");
         assert!(!boot(&[("lightingQuality", "Low")]), "the lighting rung");
-        assert!(!boot(&[("nightGain", "0.6")]), "a lighting member");
+        assert!(!boot(&[("lavaLightGain", "0.6")]), "a lighting member");
         assert!(!boot(&[("gxMultisample", "4")]), "a machine row");
     }
 
@@ -4960,9 +4915,8 @@ mod tests {
                     "ambientOcclusion" => video.ambient_occlusion as f32,
                     "zoneSkyboxes" => flag(res::<benilla_world::skybox::ZoneSkyboxes>(&app).0),
                     "lampFog" => video.lamp_fog as f32,
-                    // GFX (volumetric light) / (moonlight)
+                    // GFX (volumetric light)
                     "volumetricLight" => video.volumetric_light as f32,
-                    "moonLight" => video.moon_light,
                     // GFX (anisotropic): the sampler policy, not a `VideoConfig` lane.
                     "anisotropic" => res::<benilla_assets::TexFilterSetting>(&app).aniso as f32,
                     // GFX (auto-exposure)
@@ -5030,9 +4984,7 @@ mod tests {
                     "foliageWind" => res::<benilla_world::wind::FoliageWind>(&app).0 as f32,
                     "lavaLightGain" => video.lava_light_gain,
                     "fireLightGain" => video.fire_light_gain,
-                    "moonShadowStrength" => video.moon_shadow_strength,
                     "fireFlicker" => video.fire_flicker,
-                    "nightGain" => video.night_gain,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

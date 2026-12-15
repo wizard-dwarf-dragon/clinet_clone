@@ -21,16 +21,13 @@
 //! | 4 `wind_a` | dir_x, dir_y, base_heading (rad) | gust |
 //! | 5 `wind_b` | travel (yd, wrapped), sway_strength, grass_strength | tree_strength |
 //! | 6 `wet_a` | rain_rate, wetness, ripple_time_s | snow |
-//! | 7 `misc` | bender_count, time_of_day 0..1, night 0..1 | moon shadow confidence 0..1 |
+//! | 7 `misc` | bender_count, time_of_day 0..1, night 0..1 | reserved |
 //! | 8-15 `benders` | world x, y, z | radius |
-//! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
+//! | 16 `reserved` | reserved (the moon is a light row of the light blob since step M4b) | reserved |
 //! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
 //! | 18 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
 //! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | unused |
 //! | 20 `modern` | MODERN sun gain, sky gain (1 = as tuned), 1 = this view is lit by the linear recipe | unused |
-//!
-//! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
-//! the shadow rig's hand-over to the moon has ramped (0 = the map does not hold the moon).
 //!
 //! GFX (normal maps): row 17 belongs to `lighting::normal_maps`. Every receiver reads `surf.x` as
 //! the strength of a bound normal map, so 0 is the flat-normal render exactly.
@@ -95,13 +92,6 @@ pub struct MonkeyFrame {
     /// Bevy world space.
     pub benders: [[f32; 4]; MAX_BENDERS],
     pub bender_count: u32,
-    // ── GFX (moonlight): row 16 + `misc.w` ──
-    /// Unit direction toward the moon (Bevy space).
-    pub moon_light_dir: [f32; 3],
-    /// Moonlight intensity in gamma units at N·L = 1; 0 is exactly the pre-feature render.
-    pub moon_light: f32,
-    /// How far the shadow rig's hand-over to the moon has ramped (0..1).
-    pub moon_shadow_confidence: f32,
     // ── GFX (normal maps): row 17 ──
     /// Normal-map strength, 0..2; 0 = off.
     pub normal_strength: f32,
@@ -169,10 +159,8 @@ impl MonkeyFrame {
         ];
         rows[6] = [self.rain_rate, self.wetness, self.ripple_time_s, self.snow];
         let n = (self.bender_count as usize).min(MAX_BENDERS);
-        rows[7] = [n as f32, time_of_day, night, self.moon_shadow_confidence];
+        rows[7] = [n as f32, time_of_day, night, 0.0];
         rows[8..8 + n].copy_from_slice(&self.benders[..n]);
-        let m = self.moon_light_dir;
-        rows[16] = [m[0], m[1], m[2], self.moon_light];
         rows[17] = [
             self.normal_strength,
             self.normal_fade[0],
@@ -237,9 +225,6 @@ mod tests {
             snow: 25.0,
             benders: [[26.0, 27.0, 28.0, 29.0]; MAX_BENDERS],
             bender_count: 20, // clamped to MAX_BENDERS
-            moon_light_dir: [30.0, 31.0, 32.0],
-            moon_light: 33.0,
-            moon_shadow_confidence: 34.0,
             normal_strength: 35.0,
             normal_fade: [36.0, 37.0],
             normal_flip: 38.0,
@@ -262,9 +247,9 @@ mod tests {
         assert_eq!(r[4], [14.0, 15.0, 16.0, 17.0]);
         assert_eq!(r[5], [18.0, 19.0, 20.0, 21.0]);
         assert_eq!(r[6], [22.0, 23.0, 24.0, 25.0]);
-        assert_eq!(r[7], [8.0, 0.25, 0.75, 34.0]);
+        assert_eq!(r[7], [8.0, 0.25, 0.75, 0.0]);
         assert_eq!(r[15], [26.0, 27.0, 28.0, 29.0]);
-        assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
+        assert_eq!(r[16], [0.0; 4], "row 16 is reserved");
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
         assert_eq!(r[19], [43.0, 44.0, 45.0, 0.0]);

@@ -567,7 +567,6 @@
                 worldShadows = "World Shadows",
                 shadowDistance = "Shadow Distance",
                 shadowResolution = "Shadow Resolution",
-                moonShadows = "Moon Shadows",
                 -- GFX (shadow rig): the four shadow rows a player could not reach, and the torch
                 -- darkness dial beside the softness one.
                 shadowFilter = "Soft Shadow Edges",
@@ -605,7 +604,6 @@
                 fireLight = "Fire Light Brightness",
                 fireFlicker = "Fire Flicker",
                 spellLights = "Spell Lights",
-                nightDarkness = "Night Darkness",
                 -- MONKEY (p0 skyDither)
                 skyDither = "Sky Dithering",
                 -- MONKEY (fog)
@@ -622,10 +620,9 @@
                 ambientOcclusion = "Ambient Occlusion",
                 -- MONKEY (lampfog)
                 lampFog = "Lamp Fog",
-                -- GFX (volumetric light) / (moonlight)
+                -- GFX (volumetric light)
                 volumetricLight = "Volumetric Light",
                 volumetricLightStrength = "Volumetric Light Strength",
-                moonLight = "Moonlight",
                 -- MONKEY (integration): the daylight lane's district window split.
                 yards = "%d yd",
                 tips = {
@@ -634,7 +631,7 @@
                         "Sets every graphics setting at once: Lighting Quality and everything it sets, "
                         .. "Render Distance, Sky Quality, Sky Dithering, Wet Surfaces in Rain, "
                         .. "Terrain Blocks Torchlight, the daylight through city windows, Ambient Occlusion, Lamp Fog, "
-                        .. "Zone Skyboxes, Volumetric Light and Moonlight.\n\n"
+                        .. "Zone Skyboxes and Volumetric Light.\n\n"
                         .. "Recommended is the preset this computer's graphics card is graded for. It alone "
                         .. "also sets Multisampling, Shadow Distance and Foliage Distance to suit the card; "
                         .. "a new Multisampling level takes effect the next time you start the game.\n\n"
@@ -652,8 +649,8 @@
                         .. "Farther costs more memory, loading and GPU time.",
                     LIGHTING_QUALITY =
                         "Sets character, world, indoor torch and outdoor torch shadows; "
-                        .. "moon shadows; volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
-                        .. "foliage wind; and night darkness. Low, Medium and High also set shadow "
+                        .. "volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
+                        .. "and foliage wind. Low, Medium and High also set shadow "
                         .. "resolution; Medium and High also set resident and moving torch shadow counts.\n\n"
                         .. "All other settings, including "
                         .. "Shadow Distance and Torch Shadow Softness, stay as you set them. "
@@ -728,12 +725,6 @@
                         .. "everywhere the shadow distance reaches.\n\n"
                         .. "The cost is quadratic: 4096 draws four times the shadow pass of 2048 "
                         .. "and holds four times the depth texture.",
-                    MOON_SHADOWS =
-                        "How dark a shadow thrown by moonlight is allowed to get. A little keeps "
-                        .. "the night from reading flat; a lot is stylised moonlight the original "
-                        .. "client never had.\n\n"
-                        .. "At 0 the moon casts nothing at all and the night renders exactly as "
-                        .. "it did before this existed. It costs nothing by day.",
                     INTERIOR_SHADOWS =
                         "Lets lights cast real shadows, indoors and out, day and night: a candle "
                         .. "throws the table's shadow across the floor, and a wall stops a lamp "
@@ -882,12 +873,6 @@
                         .. "fireball's flash, an aura's glow.\n\n"
                         .. "Separate from Fire Light Brightness on purpose: calming a busy fight "
                         .. "should not dim the world's hearths. At 0 no spell throws light.",
-                    NIGHT_DARKNESS =
-                        "How dark the world gets outdoors after sunset. "
-                        .. "1.0 = the original client night; lower = darker.\n\n"
-                        .. "It never touches the fires — the point is a darker night around the "
-                        .. "flame, not a dimmer flame. Inert while the sun is up, and free at any "
-                        .. "setting.",
                     -- MONKEY (p0 skyDither)
                     SKY_DITHER =
                         "Adds a faint noise to the final image so smooth sky and fog gradients do not "
@@ -949,12 +934,6 @@
                         .. "Medium uses fewer samples; High is smoother. Off is unchanged.",
                     VOLUMETRIC_LIGHT_STRENGTH =
                         "How bright the volumetric light shafts are. 100% is the default; 0 hides them.",
-                    -- GFX (moonlight)
-                    MOONLIGHT =
-                        "The moon lights the world at night: a cool, dim light from where the moon "
-                        .. "really stands in the sky, added on top of the original night colours, with "
-                        .. "moon shadows when Moon Shadows is above 0.\n\n"
-                        .. "At 0 the night looks exactly as the original client drew it. Costs nothing by day.",
                 },
             },
             ruRU = {
@@ -991,7 +970,6 @@
                 worldShadows = "Тени мира",
                 shadowDistance = "Дальность теней",
                 shadowResolution = "Разрешение теней",
-                moonShadows = "Лунные тени",
                 -- GFX (shadow rig)
                 shadowFilter = "Мягкие края теней",
                 shadowCasterReach = "Дальность источников теней",
@@ -1027,7 +1005,6 @@
                 fireLight = "Яркость огня",
                 fireFlicker = "Мерцание огня",
                 spellLights = "Свет от заклинаний",
-                nightDarkness = "Темнота ночи",
                 -- MONKEY (p0 skyDither)
                 skyDither = "Дизеринг неба",
                 -- MONKEY (wet)
@@ -1043,10 +1020,9 @@
                 ambientOcclusion = "Затенение окружения",
                 -- MONKEY (lampfog)
                 lampFog = "Свечение фонарей в тумане",
-                -- GFX (volumetric light) / (moonlight)
+                -- GFX (volumetric light)
                 volumetricLight = "Объёмный свет",
                 volumetricLightStrength = "Сила объёмного света",
-                moonLight = "Лунный свет",
                 -- MONKEY (integration): the daylight lane's district window split.
                 yards = "%d ярд.",
                 tips = {
@@ -1055,7 +1031,7 @@
                         "Задаёт все настройки графики сразу: качество освещения и всё, что оно задаёт, "
                         .. "дальность прорисовки, качество неба, дизеринг неба, мокрые "
                         .. "поверхности в дождь, заслонение огней рельефом, дневной свет в окнах городов, "
-                        .. "затенение окружения, свечение фонарей в тумане, небосводы зон, объёмный свет и лунный свет.\n\n"
+                        .. "затенение окружения, свечение фонарей в тумане, небосводы зон и объёмный свет.\n\n"
                         .. "«Рекомендуемое» — набор, подобранный под видеокарту этого компьютера. Только он "
                         .. "задаёт ещё и «Multisampling», дальность теней и дальность травы под эту карту; "
                         .. "новый уровень «Multisampling» вступает в силу при следующем запуске игры.\n\n"
@@ -1074,8 +1050,8 @@
                         .. "Чем дальше, тем больше памяти, загрузки и работы видеокарты.",
                     LIGHTING_QUALITY =
                         "Задаёт тени персонажей, мира и огней внутри и снаружи помещений; "
-                        .. "лунные тени; объёмный туман; качество воды; свечение лавы; яркость огня и заклинаний; "
-                        .. "мерцание огня; темноту ночи. «Низкое», «Среднее» и «Высокое» "
+                        .. "объёмный туман; качество воды; свечение лавы; яркость огня и заклинаний; "
+                        .. "мерцание огня. «Низкое», «Среднее» и «Высокое» "
                         .. "также задают разрешение теней; «Среднее» и «Высокое» — число карт теней "
                         .. "от огней и число огней с тенями движущихся объектов.\n\n"
                         .. "Все остальные настройки, включая дальность теней и мягкость теней от огня, "
@@ -1154,12 +1130,6 @@
                         .. "Стоимость растёт квадратично: 4096 — это вчетверо больше работы в "
                         .. "проходе теней и вчетверо больше видеопамяти под карту глубины, чем "
                         .. "2048.",
-                    MOON_SHADOWS =
-                        "Насколько тёмной может стать тень, отбрасываемая лунным светом. "
-                        .. "Немного — и ночь перестаёт выглядеть плоской; много — это "
-                        .. "стилизованная луна, какой в оригинальном клиенте не было.\n\n"
-                        .. "При 0 луна не отбрасывает теней вовсе, и ночь выглядит так же, как "
-                        .. "до появления этой возможности. Днём не стоит ничего.",
                     INTERIOR_SHADOWS =
                         "Источники света отбрасывают настоящие тени в помещениях и снаружи, днём "
                         .. "и ночью: свеча кладёт тень стола на пол, а стена заслоняет лампу в "
@@ -1309,12 +1279,6 @@
                         .. "Отделено от яркости огня намеренно: успокоить шумный бой не должно "
                         .. "значить пригасить очаги во всём мире. При 0 заклинания не дают "
                         .. "света.",
-                    NIGHT_DARKNESS =
-                        "Насколько темно становится под открытым небом после заката. "
-                        .. "1.0 — ночь оригинального клиента; ниже — темнее.\n\n"
-                        .. "Огней не касается: смысл в том, чтобы ночь вокруг пламени была "
-                        .. "темнее, а не само пламя тусклее. Пока солнце в небе, не действует, и "
-                        .. "ничего не стоит при любом значении.",
                     -- MONKEY (p0 skyDither)
                     SKY_DITHER =
                         "Добавляет едва заметный шум в итоговое изображение, чтобы плавные переходы цвета "
@@ -1377,12 +1341,6 @@
                         .. "без изменений.",
                     VOLUMETRIC_LIGHT_STRENGTH =
                         "Яркость лучей объёмного света. 100% — по умолчанию; 0 скрывает их.",
-                    -- GFX (moonlight)
-                    MOONLIGHT =
-                        "Луна освещает мир ночью: холодный тусклый свет с того места, где луна "
-                        .. "действительно стоит на небе, поверх исходных ночных цветов, с лунными тенями, "
-                        .. "если «Лунные тени» больше 0.\n\n"
-                        .. "При 0 ночь выглядит точно так же, как в оригинальном клиенте. Днём не стоит ничего.",
                 },
             },
         }
@@ -1446,12 +1404,11 @@
                 -- MONKEY (post): the world-only screen effects.
                 "RowBloom", "RowSunShafts", "RowColorGrading",
                 "RowCharacterShadows", "RowWorldShadows", "RowShadowDistance",
-                "RowShadowResolution", "RowMoonShadows",
+                "RowShadowResolution",
                 "RowInteriorShadows",
                 -- MONKEY (daylight: terrain torch casters)
                 "RowTorchTerrainShadows", "RowTorchSoft",
                 "RowFireLight", "RowFireFlicker", "RowSpellLights", "RowLavaGlow",
-                "RowNightDarkness",
                 -- MONKEY (p0 skyDither)
                 "RowSkyDither",
                 -- MONKEY (wet)
@@ -1468,8 +1425,8 @@
                 -- MONKEY (integration): daylight window split.
                 -- MONKEY (integration): the skybox lane's row (the lane left it out of this list).
                 "RowZoneSkyboxes",
-                -- GFX (volumetric light) / (moonlight): appended so the other rows keep their indices.
-                "RowVolumetricLight", "RowVolumetricLightStrength", "RowMoonLight",
+                -- GFX (volumetric light): appended so the other rows keep their indices.
+                "RowVolumetricLight", "RowVolumetricLightStrength",
                 -- GFX (shadow rig): the five shadow rows a player could not reach — the sun/moon
                 -- filter, the caster reach, the two update-rate caps and the torch darkness.
                 -- Appended, as the two lanes above were, so the other rows keep their indices;
@@ -1837,18 +1794,6 @@
                 return string.format("%d%%",
                     math.floor((value - row.minv) / (row.maxv - row.minv) * 100 + 0.5))
             end
-            -- MONKEY (advanced graphics): travel, READ BACKWARDS — the same share of the groove,
-            -- counted from the right-hand end. The two darkness dials are the case: their stored
-            -- unit is a GAIN (`nightGain`, `interiorGain`), so the darkest setting is the SMALLEST
-            -- number and sits at the left of the groove, while the row is named for the darkness
-            -- rather than the gain. Without this the readout would count UP as the world got
-            -- LIGHTER under a label that says "Darkness", which is exactly backwards; with it the
-            -- label, the thumb and the number all agree that further left is darker. The store
-            -- keeps the gain, unchanged — this is a readout, not a unit.
-            if row.fmt == "darkness" and row.minv and row.maxv and row.maxv > row.minv then
-                return string.format("%d%%",
-                    math.floor((row.maxv - value) / (row.maxv - row.minv) * 100 + 0.5))
-            end
             -- "yards": cameraDistanceMaxFactor over the 15 yd base.
             if row.fmt == "yards" then
                 return string.format(BENILLA_ADVGFX.yards, math.floor(value * 15 + 0.5))
@@ -2072,7 +2017,7 @@
         -- moves the CVars behind it while it is open, so reading them once on select is the whole
         -- contract. The lighting rows are not like that, and deliberately so — they are the live
         -- A/B knobs the whole system was tuned with, and there are three other ways to move one
-        -- with this page on screen: `/console set nightGain 1` in chat, the native lighting panel
+        -- with this page on screen: `/console set fireLightGain 1` in chat, the native lighting panel
         -- in a dev build, and — the one that matters to a player — the Lighting Quality row above,
         -- which does not write its members here at all. It writes ONE CVar; the host's preset
         -- table answers by writing the other ten, and those land a frame or two later.
@@ -3993,27 +3938,10 @@
                                                 OptionsSliderRow_Setup(self, 0, 120, 10, "hz")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowMoonShadows" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- 0..1, the CVar's own clamp, and 0 is the FAITHFUL
-                                                -- null rather than a floor: every consumer guards
-                                                -- on it, so the left end of this groove is the
-                                                -- night the client rendered before the moon lane
-                                                -- existed.
-                                                OptionsRow_OnLoad(self, "moonShadowStrength",
-                                                    BENILLA_ADVGFX.moonShadows,
-                                                    "BENILLA_TOOLTIP_MOON_SHADOWS")
-                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowMoonShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowMoonShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- 0..8, the CVar's clamp. 0 is not "no
@@ -4170,34 +4098,11 @@
                                                 OptionsSliderRow_Setup(self, 0, 4, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowNightDarkness" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLavaGlow" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLavaGlow" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- 0.2..1.5, the CVar's own clamp verbatim: the
-                                                -- floor is 0.2 rather than 0 because a true 0 is
-                                                -- indistinguishable from a broken light pack, and
-                                                -- the "off" a player wants is the reference's own
-                                                -- night at gain 1.
-                                                --
-                                                -- The readout is `darkness` — travel read from the
-                                                -- right — because the stored unit is a GAIN while
-                                                -- the row is named for the darkness: left is
-                                                -- darker, and this is what makes the number say so
-                                                -- too. The store keeps the gain, untouched.
-                                                OptionsRow_OnLoad(self, "nightGain",
-                                                    BENILLA_ADVGFX.nightDarkness,
-                                                    "BENILLA_TOOLTIP_NIGHT_DARKNESS")
-                                                OptionsSliderRow_Setup(self, 0.2, 1.5, 0.05, "darkness")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <!-- MONKEY (p0 skyDither): the combine's deband dither. -->
                                         <Frame name="$parentRowSkyDither" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLavaGlow" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLavaGlow" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "skyDither",
@@ -4338,18 +4243,6 @@
                                                 OptionsRow_OnLoad(self, "volumetricLightStrength",
                                                     BENILLA_ADVGFX.volumetricLightStrength,
                                                     "BENILLA_TOOLTIP_VOLUMETRIC_LIGHT_STRENGTH")
-                                                OptionsSliderRow_Setup(self, 0, 2, 0.25)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <!-- GFX (moonlight): the additive moon term, 0..2 (0 = the reference night). -->
-                                        <Frame name="$parentRowMoonLight" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowVolumetricLightStrength" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowVolumetricLightStrength" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "moonLight", BENILLA_ADVGFX.moonLight,
-                                                    "BENILLA_TOOLTIP_MOONLIGHT")
                                                 OptionsSliderRow_Setup(self, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>

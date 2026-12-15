@@ -7,7 +7,7 @@
 //! `cargo run --release -p benilla-water --example body_optics [-- <map> <x> <y> <z> <minute>]`
 
 use benilla_water::body::{body_light, deep_stop, kind_optics, luma, BodyLook};
-use benilla_world::lighting::{Sky, SkyPath, WowLighting};
+use benilla_world::lighting::{Sky, SkyPath, WowLighting, ZoneLightAt, ZoneSky};
 use benilla_world::sky::dome_uniforms;
 use formats::{LightCatalog, LiquidKind, Submersion};
 
@@ -104,6 +104,7 @@ fn main() -> anyhow::Result<()> {
     for &(name, map, pos, minute) in scenes {
         let noon = catalog.sample_blended(map, pos, 1440, false, Submersion::Dry, false);
         let now = catalog.sample_blended(map, pos, minute * 2, false, Submersion::Dry, false);
+        let midnight = catalog.sample_blended(map, pos, 0, false, Submersion::Dry, false);
         println!("{name} (map {map}, {pos:?}, minute {minute})");
         for (kind, label) in [(LiquidKind::Still, "river"), (LiquidKind::Ocean, "ocean")] {
             let ocean = kind == LiquidKind::Ocean;
@@ -141,14 +142,22 @@ fn main() -> anyhow::Result<()> {
             );
         }
         let minute_f = minute as f32;
-        // The Model's sun and moon at the scene's minute; the direct light shines from the body
-        // that carries it (the moon by night), as the light packer's one slot does (step M4a).
-        let sky = Sky::at(&SkyPath::from_game_data(), minute_f, now.sun_diffuse);
-        let lit_by = |b: &benilla_world::lighting::SkyBody| b.colour.iter().sum::<f32>();
-        let carrier = if lit_by(&sky.moon) > lit_by(&sky.sun) {
-            sky.moon
-        } else {
+        // The Model's sun and moon at the scene's minute, read from the zone's noon and midnight
+        // as the game reads them (step M4b); the body above the horizon is the one that shines.
+        let at = |a: &formats::Atmosphere| ZoneLightAt {
+            ambient: a.ambient,
+            diffuse: a.sun_diffuse,
+        };
+        let zone = ZoneSky {
+            ambient_now: now.ambient,
+            noon: at(&noon),
+            midnight: at(&midnight),
+        };
+        let sky = Sky::at(&SkyPath::from_game_data(), minute_f, &zone);
+        let carrier = if sky.sun.direction.y > 0.0 {
             sky.sun
+        } else {
+            sky.moon
         };
         let travel = -carrier.direction;
         // The terrain's lit on flat water, `liquid.wgsl`'s `lit` (the body's interim light).

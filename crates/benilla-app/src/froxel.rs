@@ -409,8 +409,7 @@ fn update_views(
         && rig_live
         && !indoors
         && tune.debug != 3
-        && volumetric_light::light_body(&lighting, &scene_light, &handover, video.moon_light)
-            .is_some();
+        && volumetric_light::light_body(&lighting, &scene_light, &handover).is_some();
     let weather_amount = weather
         .sky_density
         .max(weather.effect_density)

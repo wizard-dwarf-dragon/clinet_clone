@@ -17,16 +17,25 @@
 //! **The moon** takes the same circle half a turn behind the sun (always full), peaking
 //! [`MOON_PEAK_DEG`]: it rises exactly as the sun sets.
 //!
-//! **The light (M4a, temporary until M4b):** the zone's Light.dbc direct colour shines from the
-//! sun while it is up and from the moon while it is up, each faded by the twilight ramp
-//! ([`twilight`]) so the light never jumps when one sets and the other rises. Step M4b replaces
-//! this with the air rule and the colours decided in the design (LEFTOVERS row 13).
+//! **The light (step M4b)** is real light in linear units, decided here and nowhere else:
+//! - *Above the air*, the sun is the light it added to the zone's sky light at noon (WoW's colours
+//!   were made to be added together in gamma, so the linear light the sun added is
+//!   `lin(ambient + direct) − lin(ambient)`), with noon's own air loss taken back out. The moon is
+//!   read the same way from the zone's midnight light. One reading of the data, in the Model.
+//! - *The air rule*: light through more air loses more blue than red. The air mass follows from
+//!   the body's height alone ([`air_mass`], Kasten and Young), and each colour has its own loss
+//!   (Beer–Lambert with clean air's Rayleigh depths, [`RAYLEIGH_DEPTH`]). Step W1 replaces it.
+//! - *Setting*: the light that reaches the ground is the share of the disc still above the
+//!   horizon ([`disc_share`]), so it ends over the minutes the disc takes to sink, by geometry.
+//! - *The sky's own light* stays WoW's colour by time of day, made linear here, until W1.
+//!
+//! Design: `crates/view/visual/render-records/DESIGN.md`, "Step M4".
 
 use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
 
-use super::{daynight, sun_shadow_strength, GameClock, WowLighting};
+use super::{daynight, GameClock, WowLighting, ZoneLightAt};
 
 /// How high the sun climbs at the middle of the day, degrees above the southern horizon
 /// (decided with the user, 2026-12-14).
@@ -86,52 +95,147 @@ impl SkyPath {
 pub struct SkyBody {
     /// Unit vector toward the body (Bevy space).
     pub direction: Vec3,
-    /// How wide it looks, degrees.
+    /// How wide it looks, degrees: the light's size (shadow softness), not the drawn disc's.
     pub angular_size: f32,
-    /// The light it carries (M4a: the zone's direct colour, gamma, faded by [`twilight`]).
+    /// The light it sends, linear, after the air (zero below the horizon).
     pub colour: [f32; 3],
 }
 
-/// The Model's sky: the sun and the moon at this frame's game time.
+/// The Model's sky: the sun, the moon and the sky's own light at this frame's game time.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
     pub sun: SkyBody,
     pub moon: SkyBody,
+    /// The sky's own light, linear (the zone's ambient of this moment, until W1).
+    pub sky_light: [f32; 3],
 }
 
 impl Default for Sky {
     /// Noon, with no light yet (the first resolve fills it).
     fn default() -> Self {
-        Self::at(&SkyPath::from_game_data(), 720.0, [0.0; 3])
+        Self::at(&SkyPath::from_game_data(), 720.0, &ZoneSky::default())
     }
 }
 
-/// How much of the zone's direct colour a body carries at `height` (the sine of its elevation):
-/// 0 at and below the horizon, 1 from 12° up. M4a only: M4b's air rule replaces it.
-pub fn twilight(height: f32) -> f32 {
-    sun_shadow_strength(height)
+/// What the [`Sky`] reads of the zone's light ([`WowLighting`]): its sky colour now, and its
+/// light at noon and at midnight, all sRGB as Light.dbc authors them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ZoneSky {
+    pub ambient_now: [f32; 3],
+    pub noon: ZoneLightAt,
+    pub midnight: ZoneLightAt,
+}
+
+impl ZoneSky {
+    pub fn of(zone: &WowLighting) -> Self {
+        Self {
+            ambient_now: zone.ambient,
+            noon: zone.noon,
+            midnight: zone.midnight,
+        }
+    }
+}
+
+/// Clean air's Rayleigh optical depth at sea level, red / green / blue (680, 550 and 440 nm;
+/// Hansen and Travis 1974, `0.008569 λ⁻⁴ (1 + 0.0113 λ⁻² + 0.00013 λ⁻⁴)`, λ in µm).
+pub const RAYLEIGH_DEPTH: [f32; 3] = [0.0411, 0.0973, 0.2427];
+
+/// The game minutes the sun's and the moon's strength are read at: noon and midnight.
+const NOON: f32 = 720.0;
+const MIDNIGHT: f32 = 0.0;
+
+/// The lowest height (degrees) the noon and midnight readings take their air loss back out at;
+/// the path keeps both far above it (about 52° and 40°), this only guards the division.
+const READING_MIN_ELEVATION_DEG: f32 = 2.0;
+
+/// The sRGB transfer to linear, extended past 1.0 on its power segment (`light_hook.wgsl`'s
+/// `srgb_to_linear`, the same curve the shaders use).
+pub fn srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
+    c.map(|x| {
+        let x = x.max(0.0);
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// The linear light a direct colour adds to an ambient one, both sRGB as WoW authors them to be
+/// added: `lin(ambient + direct) − lin(ambient)`, never negative.
+pub fn added_light(ambient: [f32; 3], direct: [f32; 3]) -> [f32; 3] {
+    let sum = srgb_to_linear(std::array::from_fn(|i| ambient[i] + direct[i]));
+    let base = srgb_to_linear(ambient);
+    std::array::from_fn(|i| (sum[i] - base[i]).max(0.0))
+}
+
+/// How much air light crosses from a body `elevation_deg` above the horizon, relative to
+/// straight up (Kasten and Young 1989); the horizon value (about 38) below it.
+pub fn air_mass(elevation_deg: f32) -> f32 {
+    let h = elevation_deg.max(0.0);
+    1.0 / (h.to_radians().sin() + 0.50572 * (h + 6.07995).powf(-1.6364))
+}
+
+/// The share of each colour that comes through the air from `elevation_deg` (Beer–Lambert).
+pub fn air_transmittance(elevation_deg: f32) -> [f32; 3] {
+    let m = air_mass(elevation_deg);
+    RAYLEIGH_DEPTH.map(|tau| (-tau * m).exp())
+}
+
+/// The share of a disc `angular_size` degrees wide whose centre stands `elevation_deg` above the
+/// horizon that is still above it: 1 when wholly up, 0 when wholly set.
+pub fn disc_share(elevation_deg: f32, angular_size: f32) -> f32 {
+    let d = (elevation_deg / (0.5 * angular_size).max(1e-6)).clamp(-1.0, 1.0);
+    1.0 - ((d).acos() - d * (1.0 - d * d).sqrt()) / std::f32::consts::PI
+}
+
+fn elevation_deg(direction: Vec3) -> f32 {
+    direction.y.clamp(-1.0, 1.0).asin().to_degrees()
+}
+
+/// A body's light above the air: `reading` (the zone's light at the reading time) with the air
+/// loss of the body's height `at` that time taken back out.
+fn above_the_air(reading: ZoneLightAt, at: Vec3) -> [f32; 3] {
+    let added = added_light(reading.ambient, reading.diffuse);
+    let t = air_transmittance(elevation_deg(at).max(READING_MIN_ELEVATION_DEG));
+    std::array::from_fn(|i| added[i] / t[i])
+}
+
+/// The light a body above the air sends to the ground from `direction`: dimmed and reddened by
+/// the air, and only the share of its disc above the horizon.
+fn through_the_air(above: [f32; 3], direction: Vec3, angular_size: f32) -> [f32; 3] {
+    let h = elevation_deg(direction);
+    let share = disc_share(h, angular_size);
+    if share <= 0.0 {
+        return [0.0; 3];
+    }
+    let t = air_transmittance(h);
+    std::array::from_fn(|i| above[i] * t[i] * share)
 }
 
 impl Sky {
-    /// The sun and the moon at `minute`, `direct` being the zone's direct colour.
-    pub fn at(path: &SkyPath, minute: f32, direct: [f32; 3]) -> Self {
-        let turn = path.turn(minute);
-        let body = |turn: f32, peak: f32, size: f32| {
-            let direction = SkyPath::direction(turn, peak);
-            let w = twilight(direction.y);
-            SkyBody {
-                direction,
-                angular_size: size,
-                colour: direct.map(|c| c * w),
-            }
+    /// The sun, the moon and the sky light at `minute`, from the zone's light `zone`.
+    pub fn at(path: &SkyPath, minute: f32, zone: &ZoneSky) -> Self {
+        use std::f32::consts::PI;
+        let sun_at = |m: f32| SkyPath::direction(path.turn(m), SUN_PEAK_DEG);
+        let moon_at = |m: f32| SkyPath::direction(path.turn(m) + PI, MOON_PEAK_DEG);
+        let body = |direction: Vec3, size: f32, above: [f32; 3]| SkyBody {
+            direction,
+            angular_size: size,
+            colour: through_the_air(above, direction, size),
         };
         Self {
-            sun: body(turn, SUN_PEAK_DEG, SUN_ANGULAR_SIZE_DEG),
-            moon: body(
-                turn + std::f32::consts::PI,
-                MOON_PEAK_DEG,
-                MOON_ANGULAR_SIZE_DEG,
+            sun: body(
+                sun_at(minute),
+                SUN_ANGULAR_SIZE_DEG,
+                above_the_air(zone.noon, sun_at(NOON)),
             ),
+            moon: body(
+                moon_at(minute),
+                MOON_ANGULAR_SIZE_DEG,
+                above_the_air(zone.midnight, moon_at(MIDNIGHT)),
+            ),
+            sky_light: srgb_to_linear(zone.ambient_now),
         }
     }
 }
@@ -139,7 +243,11 @@ impl Sky {
 /// Moves the sun and the moon to this frame's game time (chained right after the light resolve,
 /// which publishes the clock and the zone's colours).
 pub(super) fn update_sky(clock: Res<GameClock>, zone: Res<WowLighting>, mut sky: ResMut<Sky>) {
-    let next = Sky::at(&SkyPath::from_game_data(), clock.minute_f, zone.diffuse);
+    let next = Sky::at(
+        &SkyPath::from_game_data(),
+        clock.minute_f,
+        &ZoneSky::of(&zone),
+    );
     if *sky != next {
         *sky = next;
     }
@@ -153,6 +261,29 @@ mod tests {
         SkyPath::from_game_data()
     }
 
+    /// A zone with a warm day light and a cool, dim night one.
+    fn zone() -> ZoneSky {
+        ZoneSky {
+            ambient_now: [0.4, 0.5, 0.6],
+            noon: ZoneLightAt {
+                ambient: [0.4, 0.5, 0.6],
+                diffuse: [0.6, 0.55, 0.45],
+            },
+            midnight: ZoneLightAt {
+                ambient: [0.1, 0.12, 0.2],
+                diffuse: [0.15, 0.17, 0.25],
+            },
+        }
+    }
+
+    fn at(m: f32) -> Sky {
+        Sky::at(&path(), m, &zone())
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3], eps: f32) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() <= eps * b[i].abs().max(1e-6))
+    }
+
     #[test]
     fn sunrise_and_sunset_come_from_the_visible_sun_table() {
         let p = path();
@@ -164,19 +295,17 @@ mod tests {
     #[test]
     fn the_sun_rises_east_peaks_south_and_sets_west() {
         let p = path();
-        let rise = Sky::at(&p, p.sunrise, [1.0; 3]).sun.direction;
+        let rise = at(p.sunrise).sun.direction;
         assert!(
             rise.y.abs() < 1e-4 && rise.x > 0.999,
             "east at sunrise: {rise}"
         );
-        let set = Sky::at(&p, p.sunset, [1.0; 3]).sun.direction;
+        let set = at(p.sunset).sun.direction;
         assert!(
             set.y.abs() < 1e-4 && set.x < -0.999,
             "west at sunset: {set}"
         );
-        let mid = Sky::at(&p, 0.5 * (p.sunrise + p.sunset), [1.0; 3])
-            .sun
-            .direction;
+        let mid = at(0.5 * (p.sunrise + p.sunset)).sun.direction;
         let elevation = mid.y.asin().to_degrees();
         assert!((elevation - SUN_PEAK_DEG).abs() < 0.01, "peak {elevation}");
         assert!(
@@ -189,7 +318,7 @@ mod tests {
     fn the_moon_is_up_exactly_while_the_sun_is_down() {
         let p = path();
         for step in 0..1440 {
-            let s = Sky::at(&p, step as f32, [1.0; 3]);
+            let s = at(step as f32);
             let (sun, moon) = (s.sun.direction.y, s.moon.direction.y);
             assert!(
                 sun * moon <= 1e-6,
@@ -197,9 +326,7 @@ mod tests {
             );
         }
         let midnight = 0.5 * (p.sunset + p.sunrise + 1440.0);
-        let m = Sky::at(&p, midnight.rem_euclid(1440.0), [1.0; 3])
-            .moon
-            .direction;
+        let m = at(midnight.rem_euclid(1440.0)).moon.direction;
         let elevation = m.y.asin().to_degrees();
         assert!(
             (elevation - MOON_PEAK_DEG).abs() < 0.01,
@@ -208,22 +335,77 @@ mod tests {
     }
 
     #[test]
-    fn the_direct_light_fades_out_at_the_horizon_and_never_jumps() {
+    fn at_noon_the_sun_adds_what_the_zone_light_added() {
+        let z = zone();
+        let want = added_light(z.noon.ambient, z.noon.diffuse);
+        assert!(close(at(NOON).sun.colour, want, 1e-4), "{:?}", at(NOON).sun);
+        let want = added_light(z.midnight.ambient, z.midnight.diffuse);
+        assert!(
+            close(at(MIDNIGHT).moon.colour, want, 1e-4),
+            "{:?}",
+            at(MIDNIGHT).moon
+        );
+        // And the sky's own light is the zone's ambient, made linear.
+        assert!(close(
+            at(NOON).sky_light,
+            srgb_to_linear(z.ambient_now),
+            1e-6
+        ));
+    }
+
+    #[test]
+    fn the_air_dims_and_reddens_a_low_sun() {
         let p = path();
-        let at = |m: f32| Sky::at(&p, m, [1.0; 3]);
-        // At the horizon crossing both are dark (to rounding: the height is ~1e-7, not 0).
-        for body in [at(p.sunset).sun, at(p.sunset).moon] {
-            assert!(body.colour.iter().all(|c| c.abs() < 1e-6), "{body:?}");
+        // The sun is highest halfway between sunrise and sunset (minute 800.5), not at noon.
+        let peak_minute = 0.5 * (p.sunrise + p.sunset);
+        let peak = at(peak_minute).sun.colour;
+        let mut prev = peak;
+        // From its peak toward sunset the light only falls and only reddens (blue over red).
+        let mut m = peak_minute + 10.0;
+        while m < p.sunset - 1.0 {
+            let c = at(m).sun.colour;
+            assert!(
+                c[2] / c[0] <= prev[2] / prev[0] + 1e-6,
+                "bluer at {m}: {c:?} after {prev:?}"
+            );
+            assert!(
+                c[0] <= prev[0] + 1e-6,
+                "brighter at {m}: {c:?} after {prev:?}"
+            );
+            prev = c;
+            m += 10.0;
         }
-        assert_eq!(at(720.0).sun.colour, [1.0; 3]);
-        assert_eq!(at(720.0).moon.colour, [0.0; 3]);
-        // A quarter-minute step never changes either body's light by more than a little.
+        assert!(
+            prev[2] / prev[0] < 0.5 * peak[2] / peak[0],
+            "a sunset is red: {prev:?}"
+        );
+    }
+
+    #[test]
+    fn a_body_set_below_the_horizon_sends_nothing() {
+        let p = path();
+        assert_eq!(at(p.sunset + 10.0).sun.colour, [0.0; 3]);
+        assert_eq!(at(NOON).moon.colour, [0.0; 3]);
+        assert_eq!(disc_share(0.0, 0.5), 0.5);
+        assert_eq!(disc_share(1.0, 0.5), 1.0);
+        assert_eq!(disc_share(-1.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn the_light_never_jumps() {
+        let noon = at(NOON).sun.colour[0];
+        let midnight = at(MIDNIGHT).moon.colour[0];
         let mut prev = at(0.0);
         for step in 1..=(1440 * 4) {
             let next = at(step as f32 * 0.25);
-            for (a, b) in [(prev.sun, next.sun), (prev.moon, next.moon)] {
-                assert!((a.colour[0] - b.colour[0]).abs() < 0.02, "jump at {step}");
-            }
+            assert!(
+                (prev.sun.colour[0] - next.sun.colour[0]).abs() < 0.05 * noon,
+                "sun jumps at {step}"
+            );
+            assert!(
+                (prev.moon.colour[0] - next.moon.colour[0]).abs() < 0.05 * midnight,
+                "moon jumps at {step}"
+            );
             prev = next;
         }
     }

@@ -2593,10 +2593,12 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // MODERN (lighting, step A): the interior lane's eight rows retired: 61 -> 53.
         // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired: 53 -> 51.
         // L0: Modern Fog is the only fog, so its row retired: 51 -> 50.
+        // M4b: the moon is a real light and night comes from the sun setting, so Moon Shadows,
+        // Night Darkness and Moonlight retired: 50 -> 47.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            50
+            47
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2611,8 +2613,9 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
             "RowVolumetricFogShadow"
         );
         // MODERN (lighting, step B): Outdoor Torch Shadows left the list above it — 23 -> 22.
+        // M4b: Moon Shadows left it too — 22 -> 21.
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[22]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[21]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -2721,9 +2724,7 @@ fn advanced_graphics_selects_its_locale_at_load_including_yards() {
             distance
         );
         assert!(s
-            .eval::<bool>(
-                "return BENILLA_TOOLTIP_NIGHT_DARKNESS == BENILLA_ADVGFX.tips.NIGHT_DARKNESS"
-            )
+            .eval::<bool>("return BENILLA_TOOLTIP_LAVA_GLOW == BENILLA_ADVGFX.tips.LAVA_GLOW")
             .unwrap());
         assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     }
@@ -2793,7 +2794,6 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     // The sliders, each on its own registry clamp with its own readout grammar.
     for (row, text) in [
         ("RowShadowDistance", "80 yd"),
-        ("RowMoonShadows", "35%"),
         ("RowFireFlicker", "30%"),
         ("RowSpellLights", "25%"),
         ("RowLavaGlow", "100%"),
@@ -2925,55 +2925,6 @@ fn the_recommended_entry_names_the_graded_rung_and_writes_one_word() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// **The two darkness dials read backwards, and that is the bug this row shape exists to avoid.**
-/// Their store is a GAIN — `nightGain` 0.2..1.5, where 0.2 is the darkest — while the rows are
-/// named for the darkness. Left is darker either way; without the `darkness` readout the NUMBER
-/// beside the label would climb as the world got lighter, under a label that says "Darkness".
-#[test]
-fn the_darkness_sliders_read_out_so_that_left_is_darker() {
-    formats::wow_data_or_skip!();
-    let mut s = harness_on(audio_harness());
-    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
-    s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
-        .unwrap();
-
-    // The registered default, 0.3 of 0.2..1.5, is (1.5 − 0.3) / 1.3 = 92 % of the way dark.
-    assert_eq!(
-        s.eval::<String>(&format!(
-            "return {ADVGFX}RowNightDarknessControlValue:GetText()"
-        ))
-        .unwrap(),
-        "92%"
-    );
-    // The darkest gain reads 100 %, the brightest 0 %; the reference night is gain 1.0.
-    for (value, text) in [
-        ("0.2", "100%"),
-        ("1.5", "0%"),
-        ("1.0", "38%"),
-        ("0.85", "50%"),
-    ] {
-        s.run(&format!(
-            "{ADVGFX}RowNightDarknessControlSlider:SetValue({value})"
-        ))
-        .unwrap();
-        assert_eq!(
-            s.eval::<String>(&format!(
-                "return {ADVGFX}RowNightDarknessControlValue:GetText()"
-            ))
-            .unwrap(),
-            text,
-            "nightGain {value}"
-        );
-    }
-    // …and the STORE keeps the gain, unchanged — the readout is a readout.
-    assert!(
-        s.take_cvar_changes()
-            .contains(&("nightGain".to_string(), "0.85".to_string())),
-        "the slider writes the gain the engine reads, not the percentage it shows"
-    );
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
 /// **The page's dependencies**, in the reference's own shape: a master's switch greys what it
 /// gates, and the CVars keep their values throughout so turning the master back on finds its
 /// children where they were left.
@@ -3038,7 +2989,6 @@ fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
     // What the host does when a preset's members land: a mirror write, with no CVAR_UPDATE and no
     // Lua write behind it.
     s.set_cvar_host("interiorShadows", "0");
-    s.set_cvar_host("moonShadowStrength", "0");
     s.set_cvar_host("waterQuality", "2");
     s.set_cvar_host("lavaLightGain", "0.5");
     // Under the poll interval: nothing has happened yet.
@@ -3055,13 +3005,6 @@ fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
             "return {ADVGFX}RowInteriorShadowsCheck:GetChecked()"
         ))
         .unwrap());
-    assert_eq!(
-        s.eval::<String>(&format!(
-            "return {ADVGFX}RowMoonShadowsControlValue:GetText()"
-        ))
-        .unwrap(),
-        "0%"
-    );
     assert_eq!(
         s.eval::<String>(&format!(
             "return {ADVGFX}RowWaterQualityDropdownText:GetText()"
@@ -3655,7 +3598,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_ZONE_SKYBOXES",
                 "AdvancedGraphicsRowZoneSkyboxes",
             ),
-            // GFX (volumetric light) / (moonlight)
+            // GFX (volumetric light)
             (
                 "BENILLA_TOOLTIP_VOLUMETRIC_LIGHT",
                 "AdvancedGraphicsRowVolumetricLight",
@@ -3664,7 +3607,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_VOLUMETRIC_LIGHT_STRENGTH",
                 "AdvancedGraphicsRowVolumetricLightStrength",
             ),
-            ("BENILLA_TOOLTIP_MOONLIGHT", "AdvancedGraphicsRowMoonLight"),
             (
                 "BENILLA_TOOLTIP_WATER_QUALITY",
                 "AdvancedGraphicsRowWaterQuality",
@@ -3809,10 +3751,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowShadowResolution",
             ),
             (
-                "BENILLA_TOOLTIP_MOON_SHADOWS",
-                "AdvancedGraphicsRowMoonShadows",
-            ),
-            (
                 "BENILLA_TOOLTIP_INTERIOR_SHADOWS",
                 "AdvancedGraphicsRowInteriorShadows",
             ),
@@ -3830,10 +3768,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             (
                 "BENILLA_TOOLTIP_SPELL_LIGHTS",
                 "AdvancedGraphicsRowSpellLights",
-            ),
-            (
-                "BENILLA_TOOLTIP_NIGHT_DARKNESS",
-                "AdvancedGraphicsRowNightDarkness",
             ),
             // The post, dither, fog and wind programmes' rows: all benilla mechanisms with no
             // 1.12 counterpart, so each carries its own key for the same reason as the rest of
@@ -3905,7 +3839,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
     // L0: Modern Fog and Improved Water are the only fog and water, so both rows retired. 137 -> 135.
-    assert_eq!(checked, 135, "every tipped row carries a live key");
+    // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
+    assert_eq!(checked, 132, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4022,7 +3957,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
     // L0: the Modern Fog and Improved Water rows retired. 137 -> 135.
-    assert_eq!(raised, 135, "every row but Auto Loot raises a description");
+    // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
+    assert_eq!(raised, 132, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

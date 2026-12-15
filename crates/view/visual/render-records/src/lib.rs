@@ -5,7 +5,8 @@
 //! same bytes. The design and its diagram are in `DESIGN.md` next to this crate.
 //!
 //! Step M1 holds the frame's light: [`FrameLight`] (sun, sky, fog, shadow weights) and the
-//! [`LightTable`] of point lights. Step M4a gives it the sun and the moon as [`SkySource`]s.
+//! [`LightTable`] of point lights. Step M4 gives it the sun and the moon as [`SkySource`]s, real
+//! lights in linear units (M4b).
 //! Step M3 adds a surface's material in general terms,
 //! [`MaterialData`]. Later steps add the rest of the frame description.
 
@@ -48,29 +49,26 @@ pub struct SkySource {
     pub kind: SourceKind,
     /// How wide the source looks, in degrees (the sun about 0.5°): the softness of its shadows.
     pub angular_size: f32,
-    /// The light it sends. Honest about M4a: the zone's Light.dbc direct colour, gamma-encoded,
-    /// already faded by the Model's twilight ramp and the night dim; M4b makes it linear and
-    /// physical.
+    /// The light it sends, linear, after the air it passed through (dimmed and reddened low in
+    /// the sky, zero below the horizon).
     pub colour: [f32; 3],
-    /// A scale on `colour` (1 in M4a; M4b's physical strength).
+    /// A scale on `colour` (the light sent is `colour × strength`).
     pub strength: f32,
 }
 
 /// The light of one frame, shared by every surface.
 ///
-/// Honest about today: the colours are the Light.dbc values in gamma encoding, already scaled by
-/// the night dim. Step M4b replaces them with physical sun and moon light in linear units.
+/// The sun and the moon are real lights in linear units (step M4b). The sky's light is linear too,
+/// but still WoW's colour by time of day (Light.dbc) until the physical atmosphere (step W1).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameLight {
-    /// The sky's light (gamma, Light.dbc, until M4b).
-    pub ambient: [f32; 3],
-    /// The sun (step M4a: one sun that rises and sets).
+    /// The sky's own light, linear (Light.dbc's colour by time of day until step W1).
+    pub sky: [f32; 3],
+    /// The sun, rising and setting.
     pub sun: SkySource,
     /// The moon, half a turn behind the sun.
     pub moon: SkySource,
-    /// The direct light's specular colour (gamma, Light.dbc, until M4b).
-    pub sun_specular: [f32; 3],
     /// The scene fog.
     pub fog: Fog,
     /// The fog of the room the camera stands in (LEFTOVERS row 21: goes with step W1).

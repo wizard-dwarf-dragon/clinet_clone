@@ -246,12 +246,6 @@ fn update_world_shadows(
         teardown(&mut lane, &mut commands, &mut meshes, &mut cutout_materials);
         return;
     }
-    // MONKEY (moon shadows): no receiver can use the off-night map. Preserve cached geometry,
-    // but suspend BOTH entity and retained-world rebuilds until a body can cast again.
-    if frame.suspended {
-        lane.env_rate.reset();
-        return;
-    }
     let Some(material) = frame.material.clone() else {
         return;
     };

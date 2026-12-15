@@ -181,8 +181,20 @@ mod tests {
     fn model_pane_light_is_the_reference_widget_light_across_the_view_axis() {
         let blob = model_pane_light();
         let rows = blob.header_rows();
-        assert_eq!(rows[0][..3], [0.7, 0.7, 0.7], "ambient (CGLight+0x30)");
-        assert_eq!(rows[1][..3], [0.8, 0.8, 0.64], "diffuse (CGLight+0x3c)");
+        // The rows are linear light (step M4b): the sky row is the ambient decoded, the sun row the
+        // light the diffuse adds over it, as the world's own rows are read.
+        use benilla_world::lighting::{added_light, srgb_to_linear};
+        let (ambient, diffuse) = ([0.7, 0.7, 0.7], [0.8, 0.8, 0.64]);
+        assert_eq!(
+            rows[0][..3],
+            srgb_to_linear(ambient),
+            "ambient (CGLight+0x30)"
+        );
+        assert_eq!(
+            rows[1][..3],
+            added_light(ambient, diffuse),
+            "diffuse (CGLight+0x3c)"
+        );
 
         // Row 2 is the propagation direction; the to-light is its negation.
         let sun = Vec3::from_slice(&rows[2][..3]);

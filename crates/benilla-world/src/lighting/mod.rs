@@ -15,10 +15,8 @@ pub use monkey_frame::{MonkeyFrame, MAX_BENDERS, MONKEY_FRAME_ROWS};
 pub mod fog_model; // MONKEY (fog): the fog's CPU half (scene fog pair, MonkeyFrame fog rows)
 mod lava_light; // MONKEY (lava light): magma surface fixtures and their independent gain
 mod modern; // MODERN (lighting): the linear recipe's light gains (MonkeyFrame row 20)
-pub use modern::ModernLight;
-mod moonlight; // GFX (moonlight): the moon as an additive night light (MonkeyFrame row 16)
 pub use lava_light::{LavaLight, LavaLightGain};
-pub use moonlight::{moon_light_intensity, MoonLight, MOON_LIGHT_BASE};
+pub use modern::ModernLight;
 mod normal_maps; // GFX (normal maps): the strength / fade row of MonkeyFrame (row 17)
 pub use normal_maps::{NormalMapStrength, NORMAL_FADE_END, NORMAL_FADE_START};
 mod relief; // GFX (height blend): the terrain relief row of MonkeyFrame (row 18)
@@ -30,8 +28,8 @@ pub use off_world::{OffWorldLightBuffers, OffWorldRegion, OffWorldRegions};
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
 pub use blob::LightBlob;
 // The two sun directions, read by the water's body optics (`benilla_water`).
-mod sky; // the Model's one sun and one moon (step M4a)
-pub use sky::{Sky, SkyBody, SkyPath};
+mod sky; // the Model's one sun and one moon, real lights through the air (step M4)
+pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
@@ -40,13 +38,9 @@ pub use global_light::{
     LightPack, LightReach, SceneLight, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
     SyntheticFireLight,
 };
-// MONKEY (moon shadows): the night directional-shadow strength dial (`moonShadowStrength`), the
-// one resource the settings registry writes for this feature (`0` = the pre-feature night render),
-// plus the two halves of the hand-over law the SHADOW RIG has to agree with the light packer
-// about — which body the one directional light is aimed at, and how much it may cast.
-pub use global_light::{
-    moon_shadow_weight, sun_shadow_strength, MoonShadowStrength, ShadowBody, ShadowHandover,
-};
+// The two halves of the shadow hand-over law the SHADOW RIG has to agree with the light packer
+// about: which body the one directional light is aimed at, and how much it may cast.
+pub use global_light::{moon_shadow_weight, sun_shadow_strength, ShadowBody, ShadowHandover};
 // MONKEY (merge 2026-09-17): upstream's world-light component, adopted as THE world light.
 pub use global_light::WorldPointLight;
 // MONKEY (spellLightGain): the spell lane's marker + its live gain — the two-word world-side
@@ -61,12 +55,26 @@ pub use resolve::DrySky;
 pub use resolve::WmoCrossfade;
 use resolve::{apply_sky_backdrop, setup_lighting, update_dry_sky, update_time_lighting};
 
+/// The zone's light at one moment, sRGB as `Light.dbc` authors it: the sky's ambient and the
+/// direct (sun) colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ZoneLightAt {
+    pub ambient: [f32; 3],
+    pub diffuse: [f32; 3],
+}
+
 /// Scene lighting sampled from `Light.dbc` for the time of day (the zone's light, Model data).
 /// Colours are sRGB 0..1. Where the sun and the moon are is the Model's [`Sky`], not this.
 #[derive(Resource, Clone, Copy, Default, PartialEq)]
 pub struct WowLighting {
     pub ambient: [f32; 3],
     pub diffuse: [f32; 3],
+    /// The zone's light at noon and at midnight, with the same area, weather, underwater and ghost
+    /// blends as the light of this moment: [`Sky`] reads the sun's strength from noon and the
+    /// moon's from midnight (step M4b). Sampled again only when the eye moves a yard, the map or
+    /// the blend's slot changes (`resolve::ZoneReference`).
+    pub noon: ZoneLightAt,
+    pub midnight: ZoneLightAt,
     /// The specular colour, `Light.dbc` IntBand row 9: the terrain and water sun sheen.
     pub spec: [f32; 3],
     /// Distance fog colour, `Light.dbc` IntBand row 7 raw, applied `GL_LINEAR` in-shader in gamma

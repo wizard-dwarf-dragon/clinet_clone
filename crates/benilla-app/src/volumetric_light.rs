@@ -16,9 +16,9 @@
 //!    in-scatter scalar and the marched distance.
 //! 2. **blur**, half resolution: a depth-aware 4x4 gather that averages the jitter pattern out
 //!    and never bleeds shafts across a depth edge.
-//! 3. **composite**, full resolution: a depth-aware 2x2 upsample, coloured by the light (sun
-//!    colour, or the cool moon tint and intensity from `benilla_world::lighting::moonlight`) and
-//!    tinted toward the zone fog colour, added with the same soft screen curve the fog pass uses.
+//! 3. **composite**, full resolution: a depth-aware 2x2 upsample, coloured by the light (the
+//!    zone's sun colour, or the moon's record, the light it sends) and tinted toward the zone fog
+//!    colour, added with the same soft screen curve the fog pass uses.
 //!
 //! Fog integration: the extinction per yard is the fog lane's own density (dawn mist, weather)
 //! scaled by how short the zone's authored fog end is; the in-scatter colour leans toward the
@@ -34,7 +34,7 @@ use crate::{
     volumetric_fog::FogLabel,
 };
 use benilla_world::{
-    lighting::{moon_light_intensity, SceneLight, ShadowHandover, WorldTime, WowLighting},
+    lighting::{SceneLight, ShadowHandover, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -91,10 +91,6 @@ const MARCH_MAX: f32 = 160.0;
 const ANISOTROPY: f32 = 0.6;
 /// The sun's shaft gain at `volumetricLightStrength 1` (gamma units per unit in-scatter).
 const SUN_SHAFT_GAIN: f32 = 9.0;
-/// The moon's shaft gain, applied on top of its (already dim) moonlight intensity: faint.
-const MOON_SHAFT_GAIN: f32 = 30.0;
-/// Cool moon tint; the same constant `benilla::moonlight_hook` lights surfaces with.
-const MOON_TINT: Vec3 = Vec3::new(0.62, 0.74, 1.0);
 /// How much the in-scatter colour leans toward the (luminance-normalised) zone fog colour.
 const FOG_TINT: f32 = 0.35;
 /// Reference fog end (yd): a zone authored foggier than this scatters more, clearer less.
@@ -195,14 +191,13 @@ impl Plugin for VolumetricLightPlugin {
 }
 
 /// The in-scatter colour and fade of the body the shadow rig holds this frame, or `None` when
-/// no body casts (daylight hand-over window, `moonShadowStrength 0` / `moonLight 0` at night).
+/// no body casts (the hand-over minutes around sunset and sunrise).
 /// GFX (froxel volumetrics) asks too: it needs to know whether a body casts at all, and this
 /// function IS the hand-over policy, so asking it is how the two lanes cannot disagree.
 pub(crate) fn light_body(
     lighting: &WowLighting,
     scene: &SceneLight,
     handover: &ShadowHandover,
-    moon_gain: f32,
 ) -> Option<(Vec3, Vec3)> {
     if handover.weight > 0.0 {
         // The sun: its lane weight already carries the elevation ramp and the hand-over ramp.
@@ -211,14 +206,16 @@ pub(crate) fn light_body(
             * (SUN_SHAFT_GAIN * handover.weight.clamp(0.0, 1.0));
         return (dir != Vec3::ZERO).then_some((dir, colour));
     }
-    let ramp = handover.moon_ramp();
-    if ramp <= 0.0 {
+    if handover.weight >= 0.0 {
         return None;
     }
+    // The moon: the light it sends (the delivered record, linear), under the same gain and its own
+    // lane weight. LEFTOVERS row 18: W2's one froxel volume replaces both branches.
     let dir = scene.to_moon().normalize_or_zero();
-    let intensity = moon_light_intensity(moon_gain, scene.to_sun().y, dir.y, lighting.storm());
-    (intensity > 0.0 && dir != Vec3::ZERO)
-        .then(|| (dir, MOON_TINT * (MOON_SHAFT_GAIN * intensity * ramp)))
+    let m = &scene.frame.moon;
+    let colour = Vec3::from_array(m.colour)
+        * (m.strength * SUN_SHAFT_GAIN * (-handover.weight).clamp(0.0, 1.0));
+    (dir != Vec3::ZERO && colour.max_element() > 0.0).then_some((dir, colour))
 }
 
 /// Extinction per yard: the fog lane's density law, scaled by the zone's authored fog end.
@@ -269,7 +266,7 @@ fn update_views(
     let strength = video.volumetric_light_strength.clamp(0.0, 2.0);
     let rig_live = suns.iter().any(|sun| sun.shadows_enabled);
     let body = (tier > 0 && strength > 0.0 && rig_live && interior.0.is_none())
-        .then(|| light_body(&lighting, &scene, &handover, video.moon_light))
+        .then(|| light_body(&lighting, &scene, &handover))
         .flatten();
     for (entity, camera, mut camera3d, old) in &mut cameras {
         let Some((dir, colour)) = body.filter(|_| camera.is_active) else {
@@ -727,8 +724,8 @@ mod tests {
         let lighting = WowLighting::default();
         // No sky delivered yet: no direction, nothing to scatter.
         let scene = SceneLight::default();
-        assert!(light_body(&lighting, &scene, &handover_sun(1.0), 1.0).is_none());
-        assert!(light_body(&lighting, &scene, &handover_sun(0.0), 1.0).is_none());
+        assert!(light_body(&lighting, &scene, &handover_sun(1.0)).is_none());
+        assert!(light_body(&lighting, &scene, &handover_sun(0.0)).is_none());
     }
 
     #[test]

@@ -27,6 +27,7 @@
 // M2: the scene's shared inputs (frame light, the point table, fog, the water swatches); bound in
 // this material's own group.
 #import benilla::scene
+#import benilla::light_hook
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var frames: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var frames_samp: sampler;
@@ -356,7 +357,7 @@ struct WaterReflect {
     // no water is near, or the eye is under the surface); z = UV distortion; w = the plane
     // tolerance a surface must be within to take the image.
     params: vec4<f32>,
-    // The sun the PLAYER CAN SEE, which is not `scene::sun_travel()`: xyz = the celestial to-sun
+    // The sun as the PLAYER SEES it (not its light, `scene::sun()`): xyz = the celestial to-sun
     // direction, w = how much of it gets through (horizon x clouds x terrain — the lens flare's own
     // envelope, republished as `benilla_world::sun::SunVisibility`). Written every frame, including
     // the frames the mirror above is off.
@@ -4226,9 +4227,9 @@ fn water_surface_s2(
 // One normalised GGX lobe per body on the surface's roughness tensor, which already holds every
 // slope the pixel does not resolve, so the path is a crisp glitter near the eye and widens into a
 // sheen with distance, gusts and the wind. The bodies are the visible ones (`water_reflect.sun`,
-// `.moon`); their light is the celestial tint (`scene::sun_specular()`, IntBand row 9, which tints
-// both discs) times a radiance over the display's white and the disc's solid angle; each is
-// reached as its lane's `w` says and seen through the pixel's open reflected sky.
+// `.moon`); the sun's light is its record (`scene::sun()`, linear, after the air) and the moon's
+// the hue of its own record, each times a radiance over the display's white and the disc's solid
+// angle; each is reached as its lane's `w` says and seen through the pixel's open reflected sky.
 
 /// The sun's and the moon's disc radius as the water reflects them, radians, overhead; toward the
 /// horizon the sun's doubles and the moon's grows by half (`WowLighting::sun_disc_scale`,
@@ -4240,7 +4241,7 @@ const WG_MOON_RADIUS: f32 = 0.03;
 const WG_SUN_HDR: f32 = 24.0;
 /// Round 3: twice round 2's, so the moon path breaks into glints over the mirror's soft disc.
 const WG_MOON_HDR: f32 = 22.0;
-/// The moon's cast over the celestial tint's hue: night vision reads moonlight cooler.
+/// The moon's cast over its light's hue: night vision reads moonlight cooler.
 const WG_MOON_COOL: vec3<f32> = vec3<f32>(0.80, 0.90, 1.0);
 /// The highlight's knee, linear: the brightest channel approaches it and the hue holds.
 const WG_SPEC_KNEE: f32 = 1.4;
@@ -4335,8 +4336,8 @@ fn wg_spec_shape(c: vec3<f32>, resolved: f32) -> vec3<f32> {
 }
 
 /// The glints in linear light, before the fog: the sun's and the moon's lobes ([`wg_ggx`]) on the
-/// normal `n` and the surface's roughness tensor, toward the eye `to_view`. The sun's light is the
-/// celestial tint, the moon's its hue at a fixed brightness cooled by [`WG_MOON_COOL`]; each times
+/// normal `n` and the surface's roughness tensor, toward the eye `to_view`. The sun's light is its
+/// record, the moon's its record's hue at a fixed brightness cooled by [`WG_MOON_COOL`]; each times
 /// its HDR radiance, its disc's solid angle and the glint weight's share, under its reach
 /// (`sun.w`, `moon.w`) and the pixel's open reflected sky `open` ([`wg_glint_open`]). None where
 /// `lit` is false ([`wg_lit_sky`]). Before the knee: the composite shapes every highlight once.
@@ -4353,7 +4354,7 @@ fn wg_glints_hdr(
         return vec3<f32>(0.0);
     }
     let weight = water_reflect.look.composite.y / WG_GLINT_WEIGHT_REF;
-    let tint = water_dec(scene::sun_specular());
+    let tint = scene::sun().colour;
     var c = vec3<f32>(0.0);
     let reach = pv_glint_reach();
     if (reach > 0.0) {
@@ -4364,9 +4365,10 @@ fn wg_glints_hdr(
     }
     if (water_reflect.moon.w > 0.0) {
         let r = wg_disc(WG_MOON_RADIUS, 1.5, to_moon.y);
-        // The tint's hue at unit luminance, whatever the night row's brightness; white without one.
-        let lum = luma709(tint);
-        let hue = select(vec3<f32>(1.0), tint / max(lum, 1e-4), lum > 1e-4);
+        // The moon's hue at unit luminance, whatever its brightness; white without one.
+        let moon_l = scene::moon().colour;
+        let lum = luma709(moon_l);
+        let hue = select(vec3<f32>(1.0), moon_l / max(lum, 1e-4), lum > 1e-4);
         let e = hue * WG_MOON_COOL
             * (WG_MOON_HDR * 3.14159265 * r * r * weight * water_reflect.moon.w);
         c += e * wg_ggx(n, to_view, to_moon, surf.a2, 0.25 * r * r);
@@ -4613,9 +4615,9 @@ const FLOOR_TONE_SUN: f32 = 0.6;
 
 /// The tone of what shuts the sky floor, linear, a world source (the owner's ruling: no colour read
 /// from the screen is reflected). The nearest captured probe cube along the reflected ray where one
-/// is in reach (`probe_l`, linear, its share `probe_k`); else the terrain light at the water: its
-/// ambient, and of its diffuse as much as the sky is open (`occ.v`), so water under cover reflects a
-/// darker underside. That light fogged as the mirror fogs it, at the eye Z of the occluder's image
+/// is in reach (`probe_l`, linear, its share `probe_k`); else the scene's light at the water: the
+/// sky's, and of the sun's and the moon's as much as the sky is open (`occ.v`), so water under cover
+/// reflects a darker underside. That light fogged as the mirror fogs it, at the eye Z of the occluder's image
 /// beyond the surface, its distance out of `rho_c` ([`floor_rho_c`]: `D = R·√(ρ/(1 − ρ))`); the
 /// scene's fog only, and not with the lane off (`refr.w`, `$WOW_WATER_FLOOR_REFOG`).
 fn floor_tone(
@@ -4625,8 +4627,10 @@ fn floor_tone(
     world_pos: vec3<f32>,
     to_view: vec3<f32>,
 ) -> vec3<f32> {
+    // In gamma, as the fog it mixes with: the linear light encoded once.
     var lit = clamp(
-        scene::ambient() + scene::sun_color() * (FLOOR_TONE_SUN * occ.v),
+        light_hook::linear_to_srgb_ext(scene::sky()
+            + (scene::sun().colour + scene::moon().colour) * (FLOOR_TONE_SUN * occ.v)),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     ) * FLOOR_TONE_ALBEDO;
@@ -5097,22 +5101,24 @@ fn body_lift(a_g: vec3<f32>, lift: f32) -> vec3<f32> {
     return lift * a_g / max(max(a_g.r, max(a_g.g, a_g.b)), max(lift, 1e-4));
 }
 
-/// Whether the lighting sun reaches the ground under the surface point `world_pos` over a water
-/// column `column` yards deep, 1 lit and 0 shadowed: the sun's shadow map at the point the sun's
-/// ray through the surface meets the column's floor (16 yd at most), faded at night and past the
-/// shadow range as every surface's sun shadow is.
+/// Whether the lighting body (the one in the sky, `scene::shadow_body`) reaches the ground under
+/// the surface point `world_pos` over a water column `column` yards deep, 1 lit and 0 shadowed: the
+/// shadow map at the point the body's ray through the surface meets the column's floor (16 yd at
+/// most), faded across the hand-over and past the shadow range as every surface's shadow is.
 fn water_sun_vis(world_pos: vec3<f32>, column: f32) -> f32 {
-    let l = normalize(scene::sun_travel());
+    let l = normalize(scene::shadow_travel());
     let g = world_pos + l * (min(max(column, 0.0), 16.0) / max(-l.y, 0.2));
     let p = vec4<f32>(g, 1.0);
-    return shadow_hook::realtime_shadow(
+    let vis = shadow_hook::realtime_shadow_bodies(
         p,
         vec3<f32>(0.0, 1.0, 0.0),
         (view.view_from_world * p).z,
         distance(g, view.world_position),
         scene::shadow_reach(),
         scene::sun_shadow_weight(),
+        scene::moon_shadow_weight(),
     );
+    return select(vis.y, vis.x, scene::sun_up());
 }
 
 /// The light on the body and on foam, linear: the sky's irradiance seen through the open share of
@@ -7559,7 +7565,7 @@ fn nwg_caustic_gain(
     if (!nwg_on(NWG_CAUSTICS) || !sb.known || bi.unlit || !nwg_above(world_pos)) {
         return 1.0;
     }
-    let travel = normalize(scene::sun_travel());
+    let travel = normalize(scene::shadow_travel());
     if (travel.y > -0.02) {
         return 1.0;
     }
@@ -8000,7 +8006,7 @@ fn nwg_crest_glow(
     let zone = select(vec3<f32>(1.0), s / max(lum, 1e-4), lum > 1e-4);
     let teal = water_dec(NWG_SSS_TEAL);
     let hue = mix(vec3<f32>(1.0), mix(teal / luma709(teal), zone, 0.5), 0.5);
-    let spec = water_dec(scene::sun_specular());
+    let spec = scene::sun().colour;
     let sl = luma709(spec);
     let tint = mix(vec3<f32>(sl), spec, 0.55);
     return hue * tint * (0.24 * face * face * back * near * low * sun.w * vis_b);
@@ -8048,14 +8054,14 @@ fn nwg_mist(world_pos: vec3<f32>, to_view: vec3<f32>, to_shore: f32) -> vec4<f32
     let b = water_reflect.look.body;
     let lit = b.e_sky_foam.rgb + b.e_sun_foam.rgb;
     var colour = water_dec(fog.color) * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
-        + water_dec(scene::sun_specular()) * (0.9 * forward);
+        + scene::sun().colour * (0.9 * forward);
     if (pv_grade()) {
         // Round 3: the veil is the horizon's air, the sky's colour low in the view's bearing
         // over the fog's, not grey (it greyed Menethil's sunset bay).
         let hz_dir = normalize(vec3<f32>(-to_view.x, 0.0, -to_view.z) + vec3<f32>(1e-5, 0.0, 0.0));
         let hz = sky_floor(normalize(hz_dir + vec3<f32>(0.0, 0.05, 0.0)), 0.2);
         colour = mix(water_dec(fog.color), hz, 0.6) * 0.95
-            + water_dec(scene::sun_specular()) * (0.6 * forward);
+            + scene::sun().colour * (0.6 * forward);
     }
     return vec4<f32>(colour, cover);
 }
@@ -9025,7 +9031,7 @@ fn stylised_water(
     if (pv_on(PV_GLINT)) {
         spec_glint = wg_glints_hdr(n, to_view, to_light, to_moon, surf, wg_open, wg_lit_sky(eye_above, room_fog));
     } else {
-        spec_glint = water_dec(scene::sun_specular())
+        spec_glint = scene::sun().colour
             * glint_lobe_p1(n, to_light, to_view, SPEC_POWER, lost2)
             * (gw * sun_reach)
             + water_dec(MOON_SPEC_COLOR)
@@ -9043,7 +9049,7 @@ fn stylised_water(
     let spec_l = spec_shown
         + nwg_crest_glow(world_pos, n_slide, to_view, bi.s, pv_vis_b) * ((1.0 - f_surf) * fog.f);
 #else
-    let spec_l = (water_dec(scene::sun_specular())
+    let spec_l = (scene::sun().colour
         * glint_lobe_p1(n, to_light, to_view, SPEC_POWER, lost2)
         * (gw * sun_reach)
         + water_dec(MOON_SPEC_COLOR)
