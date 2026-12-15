@@ -547,19 +547,28 @@ classDiagram
         Light.dbc night direct colour
         Light.dbc sky colour
     }
+    class RendererFeeder {
+        «Controller»
+        asks the Model
+        fills FrameLight
+        delivers it to the renderer
+    }
     Sky *-- SkyBody : sun, moon
     Sky ..> SkyPath : one path, moon half a day behind
     FrameLight *-- SkySource : sun, moon
-    Sky ..> FrameLight : describe
-    LightColours ..> FrameLight : describe
+    RendererFeeder ..> Sky : asks
+    RendererFeeder ..> LightColours : asks
+    RendererFeeder ..> FrameLight : fills, delivers
 ```
 
 In plain words:
 
 - **`Sky` belongs to the Model.** It turns the server's game time into a sun and a moon. It knows
-  nothing about shaders, shadow maps or the GPU. Every part of the game that wants the sun asks
-  `Sky`: the shading, the shadow rig, the sun and moon discs in the sky, the light shafts and the
-  sky dome's dawn glow.
+  nothing about shaders, shadow maps or the GPU, and it never talks to the renderer.
+- **The Controller carries it across.** The renderer feeder asks the Model for the sun, the moon
+  and the zone's light colours, fills `FrameLight`, and delivers it to the renderer. Every
+  rendering part that needs the sun reads it from that record: the shading, the shadow rig, the
+  sun and moon discs, the light shafts and the sky dome's dawn glow. None of them asks `Sky`.
 - **`SkyPath` is the one path.** It rises in the east at sunrise and sets in the west at sunset.
   Its height follows a smooth curve, peaking at noon about 55° above the southern horizon (45° for
   the moon). The moon uses the same path, shifted by half a day.
@@ -599,8 +608,11 @@ flowchart LR
         LC[(Light.dbc colours<br/>by zone)]
         T --> SKY
     end
+    subgraph Controller["«package» Controller"]
+        FEED[Renderer feeder<br/>asks the Model,<br/>fills FrameLight:<br/>sun + moon SkySources]
+    end
+    RIF{{"«interface» Renderer<br/>the door, built with<br/>the Appearance step"}}
     subgraph View["«package» View, Visual half"]
-        D[Describe<br/>FrameLight with<br/>sun + moon SkySources]
         subgraph Adapter["Bevy adapter"]
             P[Pack<br/>named rows]
             SC[scene.wgsl<br/>sun, moon, sky,<br/>glow_tier questions]
@@ -609,19 +621,29 @@ flowchart LR
             DISC[Sun + moon discs,<br/>shafts, dome glow]
         end
     end
-    SKY --> D
-    LC --> D
-    D --> P --> SC
+    FEED -- asks --> SKY
+    FEED -- asks --> LC
+    FEED -- "delivers FrameLight" --> RIF
+    RIF -- "passes the call to" --> P
+    P --> SC
     SH -- ask --> SC
-    SKY --> RIG
-    SKY --> DISC
+    P -- "sun, moon" --> RIG
+    P -- "sun, moon" --> DISC
 ```
 
+In plain words:
+
+- **The Model never talks to the View.** Calls go one way: the Controller asks the Model, then
+  delivers to the renderer. The renderer reads only what it is handed.
+- **The shadow rig and the discs read the delivered record**, not the Model: the same sun the
+  shaders get, in the same frame.
 - **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a day
   apart, so at most one is up. The hand-over between them stays as a short ramp (a map swap
   needs it), but no longer decides by the clock.
-- **Honest about today:** the shadow rig and the discs read `Sky` straight from the Model, not
-  through the records. They move behind the interface with L3 (the near map) and W1 (the sky).
+- **Honest about today:** the door is not built yet (it comes with the Appearance step). Until
+  then the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
+  since M1), and the feeder's code is today's describe step in the mixed `benilla-world` crate.
+  It moves to the Controller's folder when that crate splits.
 
 ### The light law after M4
 
@@ -656,8 +678,9 @@ in game (dawn, noon, dusk, midnight; `WOW_CLOCK` fixes the time locally), with a
 against the step before.
 
 **M4a: one `Sky`, the directions only.**
-1. `Sky` in the Model; every reader moved to it: the shading, the shadow rig, the discs, the
-   shafts, the dome's dawn glow. The three suns, the moon's direction and the 18°–65° clamp go;
+1. `Sky` in the Model; the feeder delivers its sun and moon as `SkySource` records (direction and
+   angular size now; colour and strength in M4b), and every rendering reader moves to the record:
+   the shading, the shadow rig, the discs, the shafts, the dome's dawn glow. The three suns, the moon's direction and the 18°–65° clamp go;
    `moon02` is deleted (row 33). The light *law* is untouched: today's colours, now arriving from
    the one moving sun. *Visible:* the sun rises and sets, and the shadows and the shading follow
    the disc.
