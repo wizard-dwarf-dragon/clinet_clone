@@ -570,6 +570,13 @@ classDiagram
     }
     class Renderer {
         <<interface>>
+        the only door
+        built with Appearance
+    }
+    class BevyAdapter {
+        translates the records
+        packs the named rows
+        shadow rig, discs, shafts
     }
     Sky ..> World : reads the server time
     Sky ..> SkyPath : one path, moon half a day behind
@@ -581,6 +588,8 @@ classDiagram
     RendererFeeder ..> FrameLight : fills from the snapshot
     RendererFeeder --> Renderer : submit, carrying FrameLight
     FrameLight *-- SkySource : sun, moon
+    Renderer --> BevyAdapter : passes calls
+    BevyAdapter ..> FrameLight : reads, translates
 ```
 
 In plain words:
@@ -628,7 +637,7 @@ sequenceDiagram
     C->>C: 4. translate: SkyBody to SkySource, fill FrameLight
     C->>R: 5. submit(FrameDescription with FrameLight)
     R->>A: 6. passes the call on
-    A->>A: 7. pack the named rows, aim the shadow rig at the body above the horizon, place discs, shafts, dome glow
+    A->>A: 7. pack the named rows<br/>aim the shadow rig at the body above the horizon<br/>place the discs, shafts, dome glow
     Note over A: every shader asks scene.wgsl, nothing on this side reads the Model
 ```
 
@@ -678,7 +687,7 @@ flowchart LR
     SCENE -- "2. snapshot (read only)" --> FEED
     FEED -- "3. submit FrameLight" --> IFACE
     IFACE -- "passes calls to" --> P
-    P --> SC
+    P -- "writes the rows" --> SC
     SH -- ask --> SC
     P -- "sun, moon" --> RIG
     P -- "sun, moon" --> DISC
