@@ -78,7 +78,21 @@ and the volumetric fog's light shafts stop with them.
    position (a flag: direction or point), so a nearby sun stays possible for other games; this
    client does not use it.
 3. **The sun's direction is a function of the server time.** It rises in the east and sets in the
-   west, as on the in-game map. Every player sees the same sun at the same moment.
+   west, as on the in-game map. Every player sees the same sun at the same moment. One fixed
+   path for the whole world: due east at sunrise, a peak of about 55° in the south at noon, due
+   west at sunset. Sunrise and sunset come from WoW's own dawn and dusk times in its light tables,
+   so the sun sets when the sky turns. No seasons for now: the date can be added later as one more
+   input to the same function, without changing the design.
+   The sun and the moon travel the same kind of tilted circle, so their height above the horizon
+   follows a sine curve: zero at rising, highest at the top, zero at setting. The moon runs half a
+   turn behind the sun (it rises in the east as the sun sets, sets in the west as it rises), with a
+   peak of about 45°. Lit by the sun from the opposite side of the sky, it is always full; phases
+   would come later by letting that half turn drift over a cycle of days.
+   Low in the sky, the sun and moon grow dimmer and redder, because their light crosses much more
+   air, which scatters the blue away. This is physics, not a colour curve: the same law for both,
+   for the disc we see and for the light it casts. Until the atmosphere step (W1) we use the plain
+   form (how much air the light crosses, how much each colour loses); W1 replaces it behind the
+   same function, and each zone's dust and haze set how orange or pink it turns.
 4. **The renderer asks one question, V(P, d).** In the shaders it is one named function in
    `scene.wgsl`. What answers it is the engine's business: our ray grids now, hardware ray tracing
    later.
@@ -107,12 +121,27 @@ and the volumetric fog's light shafts stop with them.
    answers from many points of the disc over frames. The far world is static and the sun moves
    slowly, so no re-projection is needed.
    (b) and (c) are the exact physical result (sampling the disc); (a) is a fast estimate of it.
-   We suggest (a) first: it reuses what exists and needs nothing new. (b) or (c) can follow, (b)
-   when temporal anti-aliasing or GI brings screen re-projection.
+   **Decided:** the rotating disc gives the soft edge by itself wherever its answers can wait
+   between frames, so the **far map uses (c)**: the far world is static, the answers are kept on
+   the ground, and the edge softens as the disc turns, with no extra work. **Near the player**
+   things move (characters, swaying trees, the camera), so answers kept from earlier frames would
+   go stale; the near map is computed whole every frame and uses **(a)**, the same code as the
+   torches. If near edges ever look wrong, the near map upgrades to several disc points every
+   frame (exact, no history, a few near maps' cost); (b) waits for temporal anti-aliasing.
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
-   use 7.5–11.5 ms of the GPU's 16.7). The first way of sending the rays is to draw the world
-   from the source into a depth image, which every GPU does fast. Hardware ray queries replace it
-   later. The fog volume and its light shafts read the same visibility, so they reach as far.
+   use 7.5–11.5 ms of the GPU's 16.7). The rays are sent by **drawing** the world from the source
+   into a depth image, which every GPU does fast, and the drawing is **GPU-driven** from the
+   start: one GPU table of every object in the world (its mesh, placement and bounds), a small
+   GPU program that picks what falls inside each view and writes its own draw list, and one
+   command from the CPU per map, however big the world. Characters are posed on the GPU from the
+   same bone data the main picture uses; the CPU copies nothing. Vulkan and DX12 do this
+   natively; on Metal wgpu replays it as ordinary draws (it works, the CPU saving is smaller).
+   Why drawing before hardware ray tracing: the world table is the foundation both need (ray
+   tracing builds its searchable copy of the world from the same table); ray tracing first would
+   need drawing as a fallback for cards without it, two answers to one question from day one;
+   and in our wgpu (27) ray queries are experimental and Vulkan-only. Hardware ray tracing comes
+   later as its own step, with GI, replacing the answer behind the same question. The fog volume
+   and its light shafts read the same visibility, so they reach as far.
 9. **Rain uses the same system.** Its direction is gravity plus the shared world wind (its slow
    heading and veer, not single gusts). Its spread of directions plays the part of the sun's disc.
    The falling drops and the wet surfaces use the same direction; the drops add the viewer's own
@@ -124,8 +153,8 @@ and the volumetric fog's light shafts stop with them.
    with its size, reaches P?"). **How** each kind of light gets its answer is the visibility
    system's choice, by cost: the estimate (way (a) in decision 7) for the many torches, whose
    small flames make it nearly exact and whose cached cube faces could not afford redrawing from
-   many points; the exact ways (b) or (c) for the sun and moon, whose long shadows show the
-   estimate's error most and which are only two. With hardware ray tracing later, every light
+   many points; for the sun and moon, the estimate near the player (where things move) and the
+   exact way (c) in the far map (where the rotating disc fills it by itself). With hardware ray tracing later, every light
    uses the same exact method (a ray per pixel toward a random point of the light, built up over
    frames), as a change inside the visibility system only.
 
@@ -235,10 +264,14 @@ classDiagram
 
 - **SkySource** is one record for anything that arrives from the sky: the sun, the moon, rain,
   snow. Visibility treats them all the same way; only lights carry a colour.
-- **The moon** is a source with its own direction from the time, lit by the sun (its phase follows
-  from where the sun is). Whether it is drawn as a lit sphere is open (section 9).
+- **The moon** is a source with its own direction from the time, drawn as a sphere lit by the sun
+  (its phase follows from where the sun is: always full while it runs half a turn behind).
 - **PointLight gains a radius,** its real size. It sets how soft that light's shadows are,
-  under the same law as the sun's angular size (decision 10).
+  under the same law as the sun's angular size (decision 10). The size comes from data, in this
+  order: the light's own authored size (mod lights made in Blender carry one); else the size of
+  its flame, the spawn area of the fire effect on its model (a light placed on its own in a
+  building takes the nearest flame's, found at load); else one small default, about a hand's
+  width, tuned in game. No guessing a light's kind from file names.
 - **FrameLight's other fields** (sky colours, fog, exposure) are M4's and later steps' business.
   This design only replaces `sun_direction`, `directional_shadow` and `shadow_distance`.
 
@@ -251,15 +284,20 @@ flowchart TB
     C --> D[Send them from this frame's point<br/>on the source's disc]
     D --> E[Keep each ray's first hit]
     E --> F[Write the first hits into<br/>the far map's lanes;<br/>the old map stays until<br/>its replacement is complete]
-    F --> G[Shaders read V from the<br/>near map close by,<br/>the far map beyond,<br/>soft edge from the source's size]
+    F --> F2[Each far ground point adds<br/>its lit-or-not answer<br/>from this disc point<br/>to its running average]
+    F2 --> G[Shaders read V: near map close by<br/>soft edge estimated from the size;<br/>beyond it the far ground's average,<br/>other far surfaces estimated<br/>from the far map]
     H[Source moved, or<br/>geometry streamed in] -.-> F
 ```
 
 - **Over a few frames every lane is refreshed.** The current map keeps serving until its
   replacement is complete, then they cross-fade, the same rule the torch shadows follow (a light
   never loses its shadow for a frame).
-- **The soft edge** comes from the source's size (way (a) in decision 7): where an object blocks
-  only part of the disc, the pixel is partly lit, wider the further the shadow falls.
+- **The soft edge** comes from the disc itself (way (c) in decision 7): each lane is sent from a
+  different point of the disc, and each point of the far ground averages the lit-or-not answers
+  it receives, so where an object blocks only part of the disc the ground is partly lit, wider
+  the further the shadow falls. Far surfaces that are not ground (a wall, a room seen through a
+  door) have no point in that cache; they read the far map's latest first hits with the estimate
+  (a), the same code the near map uses.
 - **The sun's next direction is known** (it is a function of the time), so the map is always
   built for where the sun is going. A source that changes suddenly (a weather change) fades in
   over a few frames.
@@ -306,36 +344,45 @@ rain rule then rests on real visibility everywhere.
 
 ```mermaid
 flowchart LR
-    M4[M4: one sun and moon<br/>in the Model, physical lights,<br/>rows 13 + 15] --> L3[L3: our own GPU near map<br/>from the one sun, disc softening,<br/>row 6]
+    M4[M4: one sun and moon<br/>in the Model, physical lights,<br/>rows 13 + 15] --> L3[L3: the GPU world table,<br/>GPU-driven drawing,<br/>our own near map from the one sun,<br/>row 6]
     L3 --> L3b[L3b: the far map,<br/>the rotating disc,<br/>row 32 for the sun]
     L3b --> L3c[L3c: rain and snow<br/>on the same system,<br/>wind-slanted; CPU shelter grid deleted]
     L3c --> M3b[M3b: rows 17 + 30,<br/>the indoor gates go]
-    L3 --> L4[L4: torch cubes on<br/>L3's depth-view system]
+    L3 --> L4[L4: torch cubes on<br/>L3's GPU-driven drawing;<br/>characters posed on the GPU,<br/>row 8]
 ```
 
 Each step is a visible change, judged in game, with an FPS journal against the step before.
 M4 is the most visible: the shading sun starts to rise and set.
 
-## 9. Open questions
+## 9. Questions (all decided)
 
-1. **How high the sun climbs at noon.** One fixed arc (we suggest a peak of about 55°), or
-   seasons from the server date later?
-2. **The moon's path and phase,** and whether it is drawn as a sphere lit by the sun (its light and
-   shadows follow the sun's rules either way).
-3. **The soft edge: way (a) or (b) first?** We suggest (a) (decision 7).
-4. **Rays by drawing or by hardware ray queries first?** We suggest drawing (every GPU), with ray
-   queries as a later upgrade behind the same question.
-5. **Does night come only from the sun setting?** M4 decides how the sky's colours and the moon
-   take over once the sun is below the horizon.
-6. **Where a lamp's size comes from.** WoW's light data gives position, colour and reach, but no
-   size. Either a sensible default per kind of light (candle, torch, brazier, lantern), or the
-   size of the light's own fire effect, where it has one.
+1. ~~How high the sun climbs at noon.~~ Decided: one fixed path, peak about 55°, sunrise and
+   sunset from WoW's dawn and dusk (decision 3). Seasons later if wanted.
+2. ~~The moon's path and phase.~~ Decided: the same sine-curve path, half a turn behind the sun,
+   always full for now; low in the sky it dims and reddens by the same air law as the sun
+   (decision 3).
+3. ~~The soft edge.~~ Decided: (c) in the far map (the rotating disc), (a) near the player
+   (decision 7).
+4. ~~Rays by drawing or by hardware ray tracing first?~~ Decided: drawing, GPU-driven from the
+   start, on one GPU world table that ray tracing reuses later (decision 8).
+5. ~~Does night come only from the sun setting?~~ Decided: yes. Night is caused, not painted:
+   the sun really sets (dimming and reddening by the air law, no light below the horizon); the
+   sky stays lit for a while after sunset (twilight: W1's atmosphere; until then WoW's colour
+   tables, which turn at the same dusk as our sun); the moon takes over as the night's
+   directional light, always on, shadows by the sun's rules. Night's blue is the eye's night
+   vision (the Purkinje shift), applied in step H's tone step by how dark the scene is, the same
+   for moonlight, caves and dark rooms; WoW's blue night colours become data W1 fits each zone's
+   air to, never a tint on the light. The moon keeps its real ratio to the sun (about
+   1 : 400,000); H's eye adaptation brings night to a playable level, its range tuned in game.
+6. ~~Where a lamp's size comes from.~~ Decided: from data (section 4): the authored size, else
+   its flame's spawn area, else one small default.
 
 ## 10. Tuned while building, not decided here
 
-The ray spacing near and far, the ring's size and the view wedge, how many lanes each frame
+The sun's and moon's peak heights (about 55° and 45° to start), the ray spacing near and far, the ring's size and the view wedge, how many lanes each frame
 sends, how fast old samples fade, the seam width, the self-shadow margin (it grows as the source
-gets lower), and the rain's spread.
+gets lower), the rain's spread, the default lamp size, and (in H) how far the eye adapts at
+night.
 
 ## 11. Modding check
 
