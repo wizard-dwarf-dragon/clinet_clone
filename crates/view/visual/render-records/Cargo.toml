@@ -8,7 +8,7 @@ description = "The renderer interface's records: what the game hands a renderer 
 [lints]
 workspace = true
 
-# No dependencies, on purpose: this crate is the door between the game and any renderer (Bevy's
-# today, a wgpu or C++ one later), so it may know neither Bevy nor wgpu.
-# docs/architecture/renderer-interface.md, section 1b.
+# No dependencies, on purpose: these are the records of the rendering interface, shared by every
+# adapter (Bevy's today, our own C++ engine later), so they may know neither Bevy nor wgpu.
+# docs/architecture/renderer-interface.md, section 1b; enforced by crates/tools/build-check.
 [dependencies]

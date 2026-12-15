@@ -122,6 +122,9 @@ else
          "corpus=$([ -d "$root/wow-addons-vanilla" ] && echo yes || echo no)):" \
          "data-gated tests skip silently on this machine"
 fi
+# The build check (renderer-interface.md, section 1b) first, on its own, so a failing crate earlier
+# in the workspace run can never hide it.
+run build-check cargo test -p build-check
 run test env ${require_data:+BENILLA_REQUIRE_DATA=1} BENILLA_SKIP_LOG="$skips" cargo test --workspace
 report_skips test
 

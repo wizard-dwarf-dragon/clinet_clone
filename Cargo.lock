@@ -2126,6 +2126,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-check"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "buildstamp"
 version = "0.2.0"
 

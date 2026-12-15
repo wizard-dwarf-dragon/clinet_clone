@@ -115,6 +115,9 @@ run() {
 }
 
 run fmt cargo fmt --all -- --check
+# The build check (renderer-interface.md, section 1b) runs every time, whatever changed: it reads
+# the whole workspace, so a change in any crate can break it.
+run build-check cargo test -p build-check
 run clippy cargo clippy $pflags --all-targets -- -D warnings
 run test env BENILLA_SKIP_LOG="$skips" cargo test $pflags
 # Data-gated tests skip without the install or the addon corpus and libtest swallows their line,

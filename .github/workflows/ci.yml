@@ -42,6 +42,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: build-check
+        run: cargo test -p build-check
       - name: test
         run: cargo test --workspace
       - name: doc-links
