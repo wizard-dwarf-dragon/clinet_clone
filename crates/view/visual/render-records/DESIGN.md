@@ -504,75 +504,101 @@ that lights the world starts to rise and set.
 
 ### The design
 
+This follows the approved split in
+[renderer-interface.md](../../../../docs/architecture/renderer-interface.md): the **Model decides**
+what is seen and builds the scene snapshot; the **renderer feeder** (Controller) triggers it,
+translates it into records and delivers them through the door, with **no game decisions**; the
+**adapter** translates the records into its engine.
+
 ```mermaid
 classDiagram
     direction LR
-    class Sky {
-        «Model»
-        sun : SkyBody
-        moon : SkyBody
-        from(server time) Sky
+    namespace Model {
+        class World {
+            server time
+            the zone the camera is in
+        }
+        class Sky {
+            sun : SkyBody
+            moon : SkyBody
+            at(server time) Sky
+        }
+        class SkyPath {
+            sunrise, sunset : game minutes
+            peak : degrees above the south
+            at(minute) direction
+        }
+        class SkyBody {
+            direction : toward the body
+            angular_size : degrees
+            colour, strength : after the air
+        }
+        class ZoneLight {
+            Light.dbc data of the zone
+            day direct colour
+            night direct colour
+            sky colour by time
+        }
+        class SceneSnapshot {
+            what is seen, in game terms
+            sun, moon : SkyBody
+            sky light colour
+        }
     }
-    class SkyBody {
-        direction : toward the body
-        height : sine of its elevation
-        angular_size : degrees
-        air : light left after the air, per colour
+    namespace Controller {
+        class RendererFeeder {
+            triggers, receives the snapshot
+            translates, no game decisions
+        }
     }
-    class SkyPath {
-        sunrise, sunset : game minutes
-        peak : degrees above the south
-        at(minute) direction
+    namespace Records {
+        class FrameLight {
+            sun : SkySource
+            moon : SkySource
+            sky : colour
+            fog, room_fog, far_clip, night
+            directional_shadow, shadow_distance
+            glow_tier
+        }
+        class SkySource {
+            direction
+            kind : direction or point
+            angular_size : degrees
+            colour : linear
+            strength
+        }
     }
-    class FrameLight {
-        «record»
-        sun : SkySource
-        moon : SkySource
-        sky : colour
-        fog, room_fog, far_clip, night
-        directional_shadow, shadow_distance
-        glow_tier
+    class Renderer {
+        <<interface>>
     }
-    class SkySource {
-        «record»
-        direction
-        kind : direction or point
-        angular_size : degrees
-        colour : linear
-        strength
-    }
-    class LightColours {
-        «Model, WoW data»
-        Light.dbc day direct colour
-        Light.dbc night direct colour
-        Light.dbc sky colour
-    }
-    class RendererFeeder {
-        «Controller»
-        asks the Model
-        fills FrameLight
-        delivers it to the renderer
-    }
-    Sky *-- SkyBody : sun, moon
+    Sky ..> World : reads the server time
     Sky ..> SkyPath : one path, moon half a day behind
+    Sky *-- SkyBody : sun, moon
+    Sky ..> ZoneLight : reads the colours
+    SceneSnapshot ..> Sky : reads
+    SceneSnapshot ..> ZoneLight : reads the sky colour
+    RendererFeeder --> SceneSnapshot : triggers, receives
+    RendererFeeder ..> FrameLight : fills from the snapshot
+    RendererFeeder --> Renderer : submit, carrying FrameLight
     FrameLight *-- SkySource : sun, moon
-    RendererFeeder ..> Sky : asks
-    RendererFeeder ..> LightColours : asks
-    RendererFeeder ..> FrameLight : fills, delivers
 ```
 
 In plain words:
 
-- **`Sky` belongs to the Model.** It turns the server's game time into a sun and a moon. It knows
-  nothing about shaders, shadow maps or the GPU, and it never talks to the renderer.
-- **The Controller carries it across.** The renderer feeder asks the Model for the sun, the moon
-  and the zone's light colours, fills `FrameLight`, and delivers it to the renderer. Every
-  rendering part that needs the sun reads it from that record: the shading, the shadow rig, the
-  sun and moon discs, the light shafts and the sky dome's dawn glow. None of them asks `Sky`.
+- **`Sky` belongs to the Model's World.** It turns the server time into a sun and a moon, and it
+  makes every decision about them: the path, the air rule, and which of the zone's colours each body
+  takes. It knows nothing about shaders, shadow maps or the GPU.
+- **`ZoneLight` is the zone's Light.dbc data,** already in the Model today (the WoW loaders fill
+  it). `Sky` reads its colours; the snapshot reads the sky colour.
+- **The scene snapshot carries the sun and the moon** in the Model's own terms, beside everything
+  else that is seen this frame.
+- **The feeder only translates.** It triggers the snapshot, copies the sun and the moon into
+  `SkySource` records (and the sky colour into `FrameLight`), and submits them through the door. It
+  decides nothing.
 - **`SkyPath` is the one path.** It rises in the east at sunrise and sets in the west at sunset.
   Its height follows a smooth curve, peaking at noon about 55° above the southern horizon (45° for
   the moon). The moon uses the same path, shifted by half a day.
-- **`SkyBody.air` is the air rule.** Light coming through more air loses more blue than red. The
+- **The air rule lives in `Sky`.** Light coming through more air loses more blue than red. The
   amount of air depends only on how high the body is (the standard air-mass formula), and
   each colour has its own loss (plain Beer–Lambert, using the textbook values for clean air). One
   rule dims and reddens the disc and its light the same way, for the sun and the moon. Step W1
@@ -581,9 +607,30 @@ In plain words:
   records: direction, kind (direction now; a point stays possible for our own games), angular
   size (about 0.5°, used for soft shadows from L3 on), linear colour and strength. The old
   `sun_color`, `sun_specular` and `sun_direction` go. The sky's own light (ambient) stays WoW's
-  colour by time of day until W1, now converted to linear once, in the describe step.
+  colour by time of day until W1, made linear by the Model.
 - **The glow tier gets its own named field** in the packed rows, read through `scene::glow_tier()`.
   The borrowed `light_diffuse.w` lane goes (row 15).
+
+### One frame, in order
+
+```mermaid
+sequenceDiagram
+    box Game side
+        participant C as «package» Controller (renderer feeder)
+        participant M as «package» Model
+    end
+    participant R as «interface» Renderer (the door, built with Appearance)
+    participant A as Bevy adapter
+    Note over C,A: frame N
+    C->>M: 1. build this frame's scene snapshot
+    M->>M: 2. Sky: server time to sun + moon (path, air rule, zone colours)
+    M-->>C: 3. snapshot, incl. sun, moon, sky colour (game terms)
+    C->>C: 4. translate: SkyBody to SkySource, fill FrameLight
+    C->>R: 5. submit(FrameDescription with FrameLight)
+    R->>A: 6. passes the call on
+    A->>A: 7. pack the named rows, aim the shadow rig at the body above the horizon, place discs, shafts, dome glow
+    Note over A: every shader asks scene.wgsl, nothing on this side reads the Model
+```
 
 ### One question for the review
 
@@ -603,28 +650,34 @@ reddened twice. The options:
 ```mermaid
 flowchart LR
     subgraph Model["«package» Model"]
-        T[(Server game time)]
-        SKY[Sky<br/>sun + moon]
-        LC[(Light.dbc colours<br/>by zone)]
-        T --> SKY
+        subgraph World["World"]
+            T[(Server time)]
+            ZL[(ZoneLight<br/>Light.dbc data)]
+            SKY[Sky<br/>sun + moon,<br/>path, air rule]
+            T --> SKY
+            ZL --> SKY
+        end
+        SCENE[Scene snapshot<br/>sun, moon, sky colour<br/>in game terms]
+        SKY -- read --> SCENE
+        ZL -- read --> SCENE
     end
     subgraph Controller["«package» Controller"]
-        FEED[Renderer feeder<br/>asks the Model,<br/>fills FrameLight:<br/>sun + moon SkySources]
+        FEED[Renderer feeder<br/>triggers the snapshot;<br/>translates, no game decisions]
     end
-    RIF{{"«interface» Renderer<br/>the door, built with<br/>the Appearance step"}}
+    IFACE{{"«interface» Renderer<br/>THE ONLY DOOR<br/>built with Appearance"}}
     subgraph View["«package» View, Visual half"]
         subgraph Adapter["Bevy adapter"]
             P[Pack<br/>named rows]
             SC[scene.wgsl<br/>sun, moon, sky,<br/>glow_tier questions]
             SH[Every surface shader:<br/>one law for sun and moon]
-            RIG[Shadow rig<br/>follows the body above<br/>the horizon]
+            RIG[Shadow rig<br/>aims at the body<br/>above the horizon]
             DISC[Sun + moon discs,<br/>shafts, dome glow]
         end
     end
-    FEED -- asks --> SKY
-    FEED -- asks --> LC
-    FEED -- "delivers FrameLight" --> RIF
-    RIF -- "passes the call to" --> P
+    FEED -- "1. build this frame's snapshot" --> SCENE
+    SCENE -- "2. snapshot (read only)" --> FEED
+    FEED -- "3. submit FrameLight" --> IFACE
+    IFACE -- "passes calls to" --> P
     P --> SC
     SH -- ask --> SC
     P -- "sun, moon" --> RIG
@@ -633,8 +686,8 @@ flowchart LR
 
 In plain words:
 
-- **The Model never talks to the View.** Calls go one way: the Controller asks the Model, then
-  delivers to the renderer. The renderer reads only what it is handed.
+- **The Model never talks to the View.** Calls go one way: the feeder asks the Model for the
+  snapshot, then delivers through the door. The renderer reads only what it is handed.
 - **The shadow rig and the discs read the delivered record**, not the Model: the same sun the
   shaders get, in the same frame.
 - **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a day
@@ -642,8 +695,10 @@ In plain words:
   needs it), but no longer decides by the clock.
 - **Honest about today:** the door is not built yet (it comes with the Appearance step). Until
   then the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
-  since M1), and the feeder's code is today's describe step in the mixed `benilla-world` crate.
-  It moves to the Controller's folder when that crate splits.
+  since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
+  there is no general scene snapshot yet: in M4 the snapshot's sky part is one small Model
+  question (sun, moon, sky colour) that the describe step calls. Both move to their package
+  folders when that crate splits; the full snapshot comes with the Appearance step.
 
 ### The light law after M4
 
@@ -659,13 +714,13 @@ sun is below the horizon and the moon is much dimmer.
 
 | Today | After M4 |
 |---|---|
-| `daynight::sun_direction` (never sets, fixed 225° bearing) | `Sky.sun` |
-| `daynight::celestial_sun_direction` (the disc's own sun) | `Sky.sun` |
-| `shadow_core::shadow_sun_travel` (18°–65° clamp) | `Sky.sun`; low suns cast long shadows out to the shadow distance (the far map comes in L3b) |
-| `daynight::moon_direction` (22:00–04:00, fixed bearing) | `Sky.moon` |
+| `daynight::sun_direction` (never sets, fixed 225° bearing) | `Sky.sun` in the Model, delivered as `FrameLight.sun` |
+| `daynight::celestial_sun_direction` (the disc's own sun) | the discs read `FrameLight.sun` |
+| `shadow_core::shadow_sun_travel` (18°–65° clamp) | the shadow rig reads `FrameLight.sun`; low suns cast long shadows out to the shadow distance (the far map comes in L3b) |
+| `daynight::moon_direction` (22:00–04:00, fixed bearing) | `Sky.moon` in the Model, delivered as `FrameLight.moon` |
 | `moon02` (row 33) | deleted |
-| The sun and moon disc size curves (2× at the horizon) | the real angular size, dimmed and reddened by the air rule |
-| `moonlight.rs`, `moonlight_hook.wgsl`, `MOON_TINT` (also the shafts' copy), `MOON_LIGHT_BASE`, `moonLight` | the moon as a `SkySource` |
+| The sun and moon disc size curves (2× at the horizon) | the real angular size from the record; `Sky`'s air rule dims and reddens it |
+| `moonlight.rs`, `moonlight_hook.wgsl`, `MOON_TINT` (also the shafts' copy), `MOON_LIGHT_BASE`, `moonLight` | the moon as a `SkySource` in `FrameLight` |
 | `nightGain` (the 70 % night dim) | gone: night comes from the sun setting |
 | `moonShadowStrength` (a dial on the moon's shadow) | gone: the moon's shadow is as strong as its light |
 | `sun_l` fitted to the old sum, `extra_g`, `night_vis` | one direct-light law for sun and moon |
@@ -678,17 +733,19 @@ in game (dawn, noon, dusk, midnight; `WOW_CLOCK` fixes the time locally), with a
 against the step before.
 
 **M4a: one `Sky`, the directions only.**
-1. `Sky` in the Model; the feeder delivers its sun and moon as `SkySource` records (direction and
-   angular size now; colour and strength in M4b), and every rendering reader moves to the record:
-   the shading, the shadow rig, the discs, the shafts, the dome's dawn glow. The three suns, the moon's direction and the 18°–65° clamp go;
-   `moon02` is deleted (row 33). The light *law* is untouched: today's colours, now arriving from
-   the one moving sun. *Visible:* the sun rises and sets, and the shadows and the shading follow
+1. `Sky` in the Model, with the snapshot's sky part. The feeder delivers the sun and the moon as
+   `SkySource` records (direction and angular size now; colour and strength in M4b), and every
+   rendering reader moves to the record: the shading, the shadow rig, the discs, the shafts, the
+   dome's dawn glow. The three suns, the moon's direction and the 18°–65° clamp go; `moon02` is
+   deleted (row 33). The light *law* is untouched: today's colours, now arriving from the one
+   moving sun (by night, from the moon: which body the colours shine from is `Sky`'s decision,
+   not the shader's). *Visible:* the sun rises and sets, and the shadows and the shading follow
    the disc.
 2. The glow tier's own named field (row 15). *Pixel-identical.*
 
 **M4b: sun and moon as real lights (row 13).**
-3. The `SkySource` records, the air rule, colours from the data as decided above, one law in the
-   shaders, and everything in the "deletes" table that is not already gone. Adds the leftovers
+3. `Sky` gains the air rule and the colours as decided above; the feeder fills the records'
+   colour and strength; one law in the shaders; and everything in the "deletes" table that is not already gone. Adds the leftovers
    row for the moon's brightness until H. *Visible:* new dawn, dusk and night.
 
 **Honest about M4a alone:** between M4a and M4b, nights still use today's recipe (WoW's night
