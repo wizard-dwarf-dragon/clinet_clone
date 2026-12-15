@@ -5,7 +5,8 @@
 //! same bytes. The design and its diagram are in `DESIGN.md` next to this crate.
 //!
 //! Step M1 holds the frame's light: [`FrameLight`] (sun, sky, fog, shadow weights) and the
-//! [`LightTable`] of point lights. Step M3 adds a surface's material in general terms,
+//! [`LightTable`] of point lights. Step M4a gives it the sun and the moon as [`SkySource`]s.
+//! Step M3 adds a surface's material in general terms,
 //! [`MaterialData`]. Later steps add the rest of the frame description.
 
 mod material;
@@ -26,21 +27,50 @@ pub struct Fog {
     pub end: f32,
 }
 
+/// What a [`SkySource`] is: light (or rain) from a direction at infinity, or from a point.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceKind {
+    /// Parallel rays from `direction` (the sun and the moon in this client).
+    #[default]
+    Direction,
+    /// Rays fanning out from a point (kept possible for our own games; nothing sends it yet).
+    Point,
+}
+
+/// Anything that arrives from the sky: the sun, the moon (and later rain and snow).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkySource {
+    /// Unit vector from the world toward the source (world space).
+    pub direction: [f32; 3],
+    /// A direction at infinity, or a point.
+    pub kind: SourceKind,
+    /// How wide the source looks, in degrees (the sun about 0.5°): the softness of its shadows.
+    pub angular_size: f32,
+    /// The light it sends. Honest about M4a: the zone's Light.dbc direct colour, gamma-encoded,
+    /// already faded by the Model's twilight ramp and the night dim; M4b makes it linear and
+    /// physical.
+    pub colour: [f32; 3],
+    /// A scale on `colour` (1 in M4a; M4b's physical strength).
+    pub strength: f32,
+}
+
 /// The light of one frame, shared by every surface.
 ///
 /// Honest about today: the colours are the Light.dbc values in gamma encoding, already scaled by
-/// the night dim. Step M4 replaces them with physical sun and moon light in linear units.
+/// the night dim. Step M4b replaces them with physical sun and moon light in linear units.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameLight {
-    /// The sky's light (gamma, Light.dbc, until M4).
+    /// The sky's light (gamma, Light.dbc, until M4b).
     pub ambient: [f32; 3],
-    /// The sun's diffuse colour (gamma, Light.dbc, until M4).
-    pub sun_color: [f32; 3],
-    /// The sun's specular colour (gamma, Light.dbc, until M4).
+    /// The sun (step M4a: one sun that rises and sets).
+    pub sun: SkySource,
+    /// The moon, half a turn behind the sun.
+    pub moon: SkySource,
+    /// The direct light's specular colour (gamma, Light.dbc, until M4b).
     pub sun_specular: [f32; 3],
-    /// The direction the sunlight travels (world space, unit length).
-    pub sun_direction: [f32; 3],
     /// The scene fog.
     pub fog: Fog,
     /// The fog of the room the camera stands in (LEFTOVERS row 21: goes with step W1).

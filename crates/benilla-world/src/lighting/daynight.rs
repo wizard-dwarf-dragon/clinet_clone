@@ -1,104 +1,34 @@
-//! Day/night math ported from the 1.12 client's `DayNight` tables: the lighting sun, the visible
-//! sun and moons (the sky-bodies builder `0x6d3b80`), the celestial curves and their interpolator.
+//! Day/night curves ported from the 1.12 client's `DayNight` tables (sizes, envelopes, the sky
+//! warp, stars, clouds) and their interpolator. The sun and the moon themselves are the Model's
+//! [`super::sky::Sky`] (step M4a); the visible-sun table stays here as the data for sunrise and
+//! sunset.
 
-use bevy::math::Vec3;
+/// The visible sun's elevation table `0xce8d64` of the 1.12 sky-bodies builder `0x6d3b80`
+/// (dayProgression, polar angle φ): 100° is 10° below the horizon, 5° near the zenith. Step M4a
+/// keeps it only as DATA: where it crosses the horizon (φ = 90°) gives the one sunrise and sunset
+/// of [`super::sky::SkyPath`].
+const VISIBLE_SUN_ELEVATION: [(f32, f32); 5] = [
+    (0.2291667, 1.7453293), // 100°  (near the horizon, sunrise)
+    (0.4965278, 0.0872665), //   5°  (near the zenith, rising into noon)
+    (0.5, 0.0872665),       //   5°  (solar noon)
+    (0.5034722, 0.0872665), //   5°  (near the zenith, falling out of noon)
+    (0.8958333, 1.7453293), // 100°  (near the horizon, sunset)
+];
 
-use benilla_assets::coords::wow_to_bevy;
-
-/// The lighting sun, `DayNight::SetDirection` (wowdev.wiki Rendering/DayNight): azimuth fixed at
-/// 225° and polar angle wobbling between ~110° and ~127°, so the sun never sets and night comes
-/// from the colours. Returns the Bevy-space travel direction; `minute` is the game minute of day.
-pub fn sun_direction(minute: f32) -> Vec3 {
-    // `(dayProgression, φ)`; the client's half-minute / 2880 equals minute / 1440.
-    const PHI_TABLE: [(f32, f32); 4] = [
-        (0.0, 2.2165682),
-        (0.25, 1.9198623),
-        (0.5, 2.2165682),
-        (0.75, 1.9198623),
-    ];
-    const THETA: f32 = 3.926991; // 225°, constant across the day
-    let dp = minute / 1440.0;
-    let phi = interp_daynight(&PHI_TABLE, dp);
-    let (sp, cp) = (phi.sin(), phi.cos());
-    let wow_dir = [sp * THETA.cos(), sp * THETA.sin(), cp];
-    wow_to_bevy(wow_dir).normalize()
-}
-
-/// The visible sun, body 0 of `0x6d3b80`: on the lighting sun's 45° bearing it rises and sets,
-/// polar angle 5° at solar noon to 100° (10° below the horizon) at night, offset from the camera in
-/// world space with no rotation. Returns the Bevy-space to-sun direction.
-pub fn celestial_sun_direction(minute: f32) -> Vec3 {
-    // Elevation table `0xce8d64` (dayProgression, polar φ): 100° is 10° below the horizon, 5° near
-    // the zenith, held across noon; the azimuth table `0xce8d4c` is a constant 45°.
-    const ELEV_TABLE: [(f32, f32); 5] = [
-        (0.2291667, 1.7453293), // 100°  (near the horizon, sunrise)
-        (0.4965278, 0.0872665), //   5°  (near the zenith, rising into noon)
-        (0.5, 0.0872665),       //   5°  (solar noon)
-        (0.5034722, 0.0872665), //   5°  (near the zenith, falling out of noon)
-        (0.8958333, 1.7453293), // 100°  (near the horizon, sunset)
-    ];
-    const THETA: f32 = std::f32::consts::FRAC_PI_4; // 45°, the lighting sun's bearing
-    let dp = minute / 1440.0;
-    let phi = interp_daynight(&ELEV_TABLE, dp);
-    let (sp, cp) = (phi.sin(), phi.cos());
-    // to-sun = (cosθ·sinφ, sinθ·sinφ, cosφ) in WoW space, not negated: the builder offsets the
-    // disc toward the sun.
-    let wow_to_sun = [sp * THETA.cos(), sp * THETA.sin(), cp];
-    wow_to_bevy(wow_to_sun).normalize()
-}
-
-/// The white moon (`moon.blp`), camera to moon in Bevy space (`0x6d3b80`): elevation table
-/// `0xce8d24` puts it overhead at midnight (φ 35°, +55°) and parks it 10° below the horizon from
-/// 04:00 to 22:00; azimuth a constant 45°, the sun's bearing (table `0xce8d0c`).
-pub(super) fn moon_direction(minute: f32) -> Vec3 {
-    // Elevation table (dayProgression, polar φ rad): 35° = π·0.19444, 100° = π·0.55556.
-    const ELEV_TABLE: [(f32, f32); 5] = [
-        (0.000000, 0.6108652), // 35°, midnight (overhead, +55°)
-        (0.003472, 0.6108652), // 35°
-        (0.166667, 1.7453293), // 100°, 04:00 (below the horizon, −10°)
-        (0.916667, 1.7453293), // 100°, 22:00 (still below the horizon)
-        (0.996528, 0.6108652), // 35°, risen again before midnight
-    ];
-    let dp = minute / 1440.0;
-    let phi = interp_daynight(&ELEV_TABLE, dp);
-    let theta = std::f32::consts::FRAC_PI_4; // 45°, the sun's bearing
-    let (sp, cp) = (phi.sin(), phi.cos());
-    let wow_to_moon = [sp * theta.cos(), sp * theta.sin(), cp];
-    wow_to_bevy(wow_to_moon).normalize()
-}
-
-/// `moon02` (`moon02.blp`), the third sky body: its Bevy direction and size multiplier. It is drawn
-/// every frame but vertex-black, since its colour field `[0xce98a4]` has no writer, so it never
-/// shows as a second moon. Its tracks run on `fmod(dayCounter + todPhase, 1.7)` (`0x6d41b9`;
-/// `day_continuous` is that sum), which the track kernel `0x6cf6c0` clamps to [0, 1], so the whole
-/// [1.0, 1.7) leg parks at azimuth 135°, elevation +55°. Azimuth `0xce8ccc` sweeps 135° to 165°,
-/// elevation `0xce8ce4` has the white moon's shape, and the size samples `0xce8c8c` at base ×1.0.
-pub(super) fn moon02_state(day_continuous: f64) -> (Vec3, f32) {
-    // (dayFraction, azimuth rad): 135° = π·0.75 [0x8012cc], 150° = π·0.8333 [0x810018],
-    // 165° = π·0.9167 [0x811644]; key times 04:00 / 22:00 like the elevation track.
-    const AZ_TABLE: [(f32, f32); 3] = [
-        (0.000000, 2.3561945), // 135°
-        (0.166667, 2.6179938), // 150°
-        (0.916667, 2.8797932), // 165°
-    ];
-    // (dayFraction, polar φ rad): the white moon's shape on moon02's own clock.
-    const ELEV_TABLE: [(f32, f32); 5] = [
-        (0.000000, 0.6108652), // 35°, phase 0 (overhead, +55°)
-        (0.003472, 0.6108652), // 35°
-        (0.166667, 1.7453293), // 100°, below the horizon (clipped away)
-        (0.916667, 1.7453293), // 100°
-        (0.996528, 0.6108652), // 35°
-    ];
-    // The kernel clamp: past 1.0 the phase evaluates at 1.0 (`0x6cf6c0`).
-    let phase = (day_continuous.rem_euclid(1.7) as f32).min(1.0);
-    let theta = interp_daynight(&AZ_TABLE, phase);
-    let phi = interp_daynight(&ELEV_TABLE, phase);
-    let (sp, cp) = (phi.sin(), phi.cos());
-    let wow_to_body = [sp * theta.cos(), sp * theta.sin(), cp];
-    (
-        wow_to_bevy(wow_to_body).normalize(),
-        interp_daynight(&MOON_SIZE_CURVE, phase),
-    )
+/// The game minutes at which the visible-sun table crosses the horizon, rising then setting
+/// (about 06:10 and 20:30), found on the table's own straight segments.
+pub(super) fn visible_sun_horizon_crossings() -> (f32, f32) {
+    let horizon = std::f32::consts::FRAC_PI_2;
+    let mut crossings = VISIBLE_SUN_ELEVATION.windows(2).filter_map(|w| {
+        let ((t0, p0), (t1, p1)) = (w[0], w[1]);
+        let crosses = (p0 - horizon) * (p1 - horizon) < 0.0;
+        crosses.then(|| (t0 + (t1 - t0) * (horizon - p0) / (p1 - p0)) * 1440.0)
+    });
+    let rise = crossings
+        .next()
+        .expect("the visible sun rises in its table");
+    let set = crossings.next().expect("the visible sun sets in its table");
+    (rise, set)
 }
 
 /// The dawn/dusk sky-warp strength curve (table `0xce9b2c`, written by `0x6ce120`, gating the warp
@@ -131,7 +61,7 @@ pub(super) fn sun_disc_scale(minute: f32) -> f32 {
 }
 
 /// The moon discs' size multiplier, table `0xce8c8c`, shared by both: 1.5× at moonrise and moonset
-/// (about 22:00 and 04:00), 1× overhead, times the disc's base (white ×1.75, moon02 ×1.0).
+/// (about 22:00 and 04:00), 1× overhead, times the disc's base (×1.75).
 const MOON_SIZE_CURVE: [(f32, f32); 4] = [
     (0.041667, 1.0), // 01:00, overhead (smallest)
     (0.166667, 1.5), // 04:00, moonset
@@ -269,21 +199,6 @@ mod tests {
         assert!(!cloud_glow_is_sun(0.95 * 1440.0));
     }
 
-    // The `DayNight::SetDirection` φ keyframes.
-    #[test]
-    fn daynight_phi_matches_client_keyframes() {
-        const PHI: [(f32, f32); 4] = [
-            (0.0, 2.2165682),
-            (0.25, 1.9198623),
-            (0.5, 2.2165682),
-            (0.75, 1.9198623),
-        ];
-        assert!((interp_daynight(&PHI, 0.0) - 2.2165682).abs() < 1e-5); // midnight
-        assert!((interp_daynight(&PHI, 0.25) - 1.9198623).abs() < 1e-5); // 06:00
-        assert!((interp_daynight(&PHI, 0.5) - 2.2165682).abs() < 1e-5); // noon
-        assert!((interp_daynight(&PHI, 0.125) - 2.0682153).abs() < 1e-4); // halfway: the midpoint
-    }
-
     // The SIDN track `0xce9a34`: 1 overnight, 0 by day, ramps 20:30 to 21:30 and 06:00 to 07:00.
     #[test]
     fn sidn_night_fraction_matches_the_client_track() {
@@ -297,79 +212,6 @@ mod tests {
         assert!((f(21.0, 0.0) - 0.5).abs() < 1e-5, "21:00: halfway in");
         assert!((f(21.0, 30.0) - 1.0).abs() < 1e-4, "21:30: full glow");
         assert!((f(23.0, 0.0) - 1.0).abs() < 1e-5, "23:00: full (wrap leg)");
-    }
-
-    #[test]
-    fn sun_is_always_above_the_horizon() {
-        // Bevy +Y is up, so the travel direction points down at every minute.
-        for minute in (0..1440).step_by(30) {
-            assert!(
-                sun_direction(minute as f32).y < 0.0,
-                "sun below horizon at minute {minute}"
-            );
-        }
-    }
-
-    #[test]
-    fn sun_azimuth_is_fixed_all_day() {
-        let heading = |m: f32| {
-            let d = sun_direction(m);
-            d.x.atan2(d.z)
-        };
-        let noon = heading(720.0);
-        for minute in (0..1440).step_by(30) {
-            assert!(
-                (heading(minute as f32) - noon).abs() < 1e-4,
-                "azimuth drifted at minute {minute}"
-            );
-        }
-    }
-
-    // Elevation above the Bevy horizon (+Y up) of a to-sun direction.
-    fn elev_deg(dir: Vec3) -> f32 {
-        dir.normalize().y.asin().to_degrees()
-    }
-
-    #[test]
-    fn celestial_sun_rises_and_sets_in_elevation() {
-        let noon = elev_deg(celestial_sun_direction(720.0)); // φ 5°  → +85°
-        let dawn = elev_deg(celestial_sun_direction(0.0)); // φ 100° → −10°
-        let morning = elev_deg(celestial_sun_direction(480.0)); // 08:00, φ 63° → +27°
-        assert!((noon - 85.0).abs() < 1.0, "solar noon ~+85°, got {noon}");
-        assert!((dawn + 10.0).abs() < 1.0, "midnight ~−10°, got {dawn}");
-        assert!((morning - 27.0).abs() < 2.0, "08:00 ~+27°, got {morning}");
-        assert!(noon > morning + 30.0, "should climb steeply toward noon");
-        assert!(noon > dawn + 80.0, "midnight far below noon");
-    }
-
-    #[test]
-    fn celestial_sun_dips_below_horizon_at_night() {
-        assert!(
-            celestial_sun_direction(0.0).y < 0.0,
-            "midnight below horizon"
-        );
-        assert!(
-            celestial_sun_direction(1380.0).y < 0.0,
-            "23:00 below horizon"
-        );
-        assert!(celestial_sun_direction(720.0).y > 0.0, "noon above horizon");
-    }
-
-    #[test]
-    fn celestial_sun_shares_the_lighting_bearing() {
-        let heading = |d: Vec3| d.x.atan2(d.z);
-        let light_to_sun = -sun_direction(600.0); // lighting to-sun
-        let celes = celestial_sun_direction(600.0);
-        let dh = (heading(celes) - heading(light_to_sun)).abs();
-        assert!(
-            dh < 1e-3,
-            "celestial & lighting suns share a bearing, Δ={dh}"
-        );
-        // At 10:00 the visible sun rides higher, 56° against 31°.
-        assert!(
-            elev_deg(celes) > elev_deg(light_to_sun) + 15.0,
-            "visible sun should ride higher than the lighting sun"
-        );
     }
 
     #[test]
@@ -453,47 +295,10 @@ mod tests {
         assert!((m(60) - 1.0).abs() < 1e-3, "01:00 overhead = 1×");
     }
 
-    // moon02's precessed clock (`0x6d41b9`'s fmod by 1.7, then `0x6cf6c0`'s clamp): the normal
-    // leg follows the white moon's shape on its own bearing, and [1.0, 1.7) parks at the clamp.
     #[test]
-    fn moon02_precesses_and_parks_on_the_clamp_leg() {
-        // Phase 0, day 0 midnight: up at +55°, azimuth on the 135° key.
-        let (dir, scale) = moon02_state(0.0);
-        assert!(dir.y > 0.5, "phase 0: up");
-        assert!((scale - 1.0).abs() < 1e-3, "phase 0: overhead size 1×");
-        assert!(moon02_state(0.5).0.y < 0.0, "phase 0.5: below horizon");
-        // Any remainder in [1.0, 1.7) evaluates at 1.0: parked up, one state.
-        let (park_a, sa) = moon02_state(1.05);
-        let (park_b, sb) = moon02_state(1.65);
-        assert!(park_a.y > 0.5, "clamp leg: parked above the horizon");
-        assert!(
-            (park_a - park_b).length() < 1e-6 && (sa - sb).abs() < 1e-6,
-            "clamp leg: frozen"
-        );
-        // The same time on consecutive days lands on different phases: day 10 midnight is
-        // fmod(10, 1.7) ≈ 1.5 (parked up), day 11 is ≈ 0.8 (below the horizon).
-        assert!(moon02_state(10.0).0.y > 0.5, "day 10 midnight: parked leg");
-        assert!(
-            moon02_state(11.0).0.y < 0.0,
-            "day 11 midnight: below horizon"
-        );
-        // moon02's bearing is its own (135° to 165°), never the white moon's 45°.
-        let heading = |d: Vec3| d.x.atan2(d.z).to_degrees();
-        let h02 = heading(moon02_state(0.0).0);
-        let hw = heading(moon_direction(0.0));
-        assert!(
-            (h02 - hw).abs() > 30.0,
-            "moon02 sits on a different bearing"
-        );
-    }
-
-    #[test]
-    fn moon_rises_at_night_sets_by_day() {
-        // The white moon: +55° at midnight, −10° at noon.
-        assert!(moon_direction(0.0).y > 0.5, "moon up at midnight");
-        assert!(
-            moon_direction((12 * 60) as f32).y < 0.0,
-            "moon below horizon at noon"
-        );
+    fn the_visible_sun_table_crosses_the_horizon_at_six_ten_and_eight_thirty() {
+        let (rise, set) = visible_sun_horizon_crossings();
+        assert!((rise - 370.5).abs() < 0.5, "sunrise {rise}");
+        assert!((set - 1230.5).abs() < 0.5, "sunset {set}");
     }
 }

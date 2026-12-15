@@ -264,7 +264,8 @@ fn debug_panel_ui(
     stamp: Res<benilla_world::build_id::BuildId>,
     mut debug: ResMut<DebugState>,
     clock: Res<GameClock>,
-    lighting: Res<WowLighting>,
+    // The zone's light and the delivered frame light (for the sun's direction).
+    (lighting, scene): (Res<WowLighting>, Res<benilla_world::lighting::SceneLight>),
     parts: Query<&ModelPart>,
     anim_hosts: Query<&benilla_world::doodad_anim::DoodadAnimHost>,
     mat_anims: Query<&benilla_world::doodad_anim::MatAnim>,
@@ -445,10 +446,10 @@ fn debug_panel_ui(
                             swatch(ui, "specular (row 9)", lighting.spec);
                             // The fog colour (row 7) is also `ClearColor` behind the dome.
                             swatch(ui, "fog / backdrop (row 7)", lighting.fog_color);
-                            let d = lighting.sun_dir;
-                            ui.label(
+                            let d = scene.to_sun();
+                                ui.label(
                                 egui::RichText::new(format!(
-                                    "sun dir  ({:+.2}, {:+.2}, {:+.2})",
+                                    "to sun  ({:+.2}, {:+.2}, {:+.2})",
                                     d.x, d.y, d.z
                                 ))
                                 .weak(),

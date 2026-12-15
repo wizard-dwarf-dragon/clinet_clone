@@ -36,7 +36,11 @@ pub(crate) struct DynamicInteriorPlugin;
 
 impl Plugin for DynamicInteriorPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, bridge);
+        // The dials feed this frame's light: published before the light resolve reads them.
+        app.add_systems(
+            Update,
+            bridge.before(benilla_world::lighting::LightingResolveSet),
+        );
     }
 }
 

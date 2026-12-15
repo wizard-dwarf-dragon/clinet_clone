@@ -312,6 +312,7 @@ pub(super) fn follow_cloud_dome(
 /// direction on the sheet worth marching, as in WarcraftXL) and by the kernel's own glow envelope.
 pub(super) fn update_cloud_fx(
     light: Res<crate::lighting::WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     quality: Res<crate::sky_fx::SkyQuality>,
     layer: Option<Res<CloudLayer>>,
     mut materials: ResMut<Assets<CloudMaterial>>,
@@ -320,7 +321,7 @@ pub(super) fn update_cloud_fx(
         return;
     };
     let (fx, lit) = if quality.high() {
-        let body = light.cloud_glow_dir;
+        let body = super::glow_dir(&light, &scene);
         let flat = Vec2::new(body.x, body.z);
         let len = flat.length();
         let d = if len > 1e-3 { flat / len } else { Vec2::ZERO };

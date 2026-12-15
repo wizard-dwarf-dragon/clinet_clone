@@ -14,16 +14,16 @@ use formats::LiquidKind;
 
 // MONKEY (flame flicker): the wobble's component + evaluator, folded into the packed colour below.
 use super::flicker::{FlameFlicker, FlickerMod};
-use super::WowLighting;
+use super::{Sky, SkyBody, WowLighting};
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
-use render_records::{Fog, FrameLight, LightTable, PointLight, NO_SHADOW};
+use render_records::{Fog, FrameLight, LightTable, PointLight, SkySource, SourceKind, NO_SHADOW};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
 /// `static_gx`) mirrors this row order as a prefix; keep them in sync.
-///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w=clamp on) · 2 light_sun (w=dir enable) ·
+///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w unread, the old clamp marker) · 2 light_sun (w=dir enable) ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) · 5 fog_params (x=start y=end
 ///      w=farclip; MONKEY (moon shadows) `.z` = the SIGNED directional-shadow weight — `+sun_w`
 ///      by day, `−(moon weight × moonShadowStrength)` at night, 0 when neither body casts. The
@@ -31,9 +31,9 @@ use render_records::{Fog, FrameLight, LightTable, PointLight, NO_SHADOW};
 ///      [`pack_shadow_lane`]) ·
 ///   6-12 reserved (the retired 1.12 SH sun lobe; M compacts the layout) ·
 ///   13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean {shallow,deep} (w=alpha) ·
-///   17 grade — `.x` = the SIDN night fraction (`WowLighting::sidn_night`: 1 overnight, 0 all day;
-///      `wow_model.wgsl` scales every WMO SIDN material's authored emissive by it); `.yzw`
-///      reserved ·
+///   17 night — `.x` = the SIDN night fraction (`WowLighting::sidn_night`: 1 overnight, 0 all day;
+///      `wow_model.wgsl` scales every WMO SIDN material's authored emissive by it); `.y` = the
+///      `bloom` glow tier (`FrameLight::glow_tier`, LEFTOVERS row 15); `.zw` reserved ·
 ///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end) — the INTERIOR fog triple (the 4 s
 ///      camera-in-WMO MFOG crossfade; == the scene fog outdoors). Read only by `wow_model.wgsl`'s
 ///      interior lanes (round-6 Q-I consumer map); terrain mirrors the rows for layout only ·
@@ -299,8 +299,7 @@ impl Default for FireLightGain {
     }
 }
 
-/// MONKEY (post): live `bloom` tier. The packer adds it to `light_diffuse.w`, whose old value 1
-/// was an unread clamp marker, so the 8784-byte per-frame prefix and every existing decode stay put.
+/// MONKEY (post): live `bloom` tier, delivered as `FrameLight::glow_tier` (header row 17 `.y`).
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct EmissiveTier(pub u8);
 
@@ -431,6 +430,25 @@ pub struct SceneLight {
     pub table: LightTable,
 }
 
+impl SceneLight {
+    /// The delivered sun's direction, toward the sun (step M4a: the rendering side reads the sun
+    /// here, never from the Model).
+    pub fn to_sun(&self) -> Vec3 {
+        Vec3::from_array(self.frame.sun.direction)
+    }
+
+    /// The delivered moon's direction, toward the moon.
+    pub fn to_moon(&self) -> Vec3 {
+        Vec3::from_array(self.frame.moon.direction)
+    }
+
+    /// M4a: the travel direction of today's one direct-light slot (the source carrying light),
+    /// for the passes that still light by that one slot (the water body).
+    pub fn direct_travel(&self) -> Vec3 {
+        direct_slot(&self.frame).1
+    }
+}
+
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 struct WowLightData(LightStd430);
@@ -551,10 +569,10 @@ pub(crate) fn per_frame_blob_bytes() -> u64 {
 fn pack_monkey_frame(
     frame: Res<super::MonkeyFrame>,
     clock: Res<super::GameClock>,
-    light: Res<WowLighting>,
+    scene_light: Res<SceneLight>,
     mut data: ResMut<WowLightData>,
 ) {
-    let night = 1.0 - sun_shadow_strength(light.celestial_dir.y);
+    let night = 1.0 - sun_shadow_strength(scene_light.frame.sun.direction[1]);
     let packed = frame.pack(clock.minute as f32 / 1440.0, night);
     if data.0.monkey != packed {
         data.0.monkey = packed;
@@ -581,7 +599,7 @@ pub fn sun_shadow_strength(sun_height: f32) -> f32 {
 
 /// MONKEY (moon shadows): the NIGHT half of the one shadow rig's HAND-OVER LAW, in `[0,1]`.
 ///
-/// `sun_height` / `moon_height` are `celestial_dir.y` / `moon_dir.y` — the SINE of each body's
+/// `sun_height` / `moon_height` are the delivered `FrameLight.sun` / `.moon` directions' `y` — the SINE of each body's
 /// elevation, Bevy space. Returns how much the moon is allowed to cast, BEFORE
 /// [`MoonShadowStrength`] scales it.
 ///
@@ -594,17 +612,14 @@ pub fn sun_shadow_strength(sun_height: f32) -> f32 {
 /// the moon clears the same 12° ramp.
 ///
 /// **The gate never actually clips anything**, which is what makes it continuous rather than a
-/// step: with the shipped `DayNight` tables the celestial sun crosses the horizon at ≈20:30 and the
-/// white moon does not clear it until ≈22:17, so `sun_w` and the moon's elevation ramp are never
-/// both positive (asserted over the whole game day by
-/// `the_two_shadow_weights_never_overlap_and_neither_jumps`). The gate is therefore an INVARIANT
-/// guard, not a shaping term: it keeps the single-light rule true even if a zone or a retuned table
-/// ever put the two in the sky together.
+/// step: the moon rides half a turn from the sun (`lighting::Sky`), so it clears the horizon as
+/// the sun sets and `sun_w` and the moon's elevation ramp are never both positive (asserted over
+/// the whole game day by `the_two_shadow_weights_never_overlap_and_neither_jumps`). The gate is
+/// therefore an INVARIANT guard, not a shaping term.
 ///
 /// The elevation ramp is [`sun_shadow_strength`]'s own curve, evaluated on the moon's height —
 /// deliberately the same smoothstep over the same 0..sin(12°) band, so a body low on the horizon
-/// casts nothing (which is also what keeps a moonrise shadow from stretching to infinity; the RIG
-/// clamps the basis at 18° for the same reason, `shadow_core::MIN_SHADOW_SUN_ELEVATION`).
+/// casts nothing (which is also what keeps a moonrise shadow from stretching to infinity).
 pub fn moon_shadow_weight(sun_height: f32, moon_height: f32) -> f32 {
     if sun_shadow_strength(sun_height) > 0.0 {
         return 0.0;
@@ -778,9 +793,43 @@ impl Default for DynamicInteriors {
 }
 
 /// The light pack ([`build_light_data`] and the per-frame blocks chained after it): a light
-/// source that changes a light this frame runs `.before` it.
+/// source that changes a light this frame runs `.before` it; a reader of the finished
+/// `FrameLight` (the celestial discs) runs `.after` it.
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct LightPack;
+pub struct LightPack;
+
+/// MONKEY (darkness gains, until M4b deletes `nightGain`): the night dim factor, `mix(1, gain,
+/// night)` with night = 1 − [`sun_shadow_strength`] of the sun's height, so daylight multiplies
+/// by an exact 1.0.
+fn night_dim_factor(sun_height: f32, gain: f32) -> f32 {
+    1.0 + (gain - 1.0) * (1.0 - sun_shadow_strength(sun_height))
+}
+
+/// RENDERER FEEDER (step M4a): asks the Model's [`Sky`] for this frame's sun and moon and delivers
+/// them into [`SceneLight`]'s `FrameLight` as [`SkySource`] records. Runs in the light resolve,
+/// before every reader (the shadow rig, the discs, the clouds, the shafts, the water), so they all
+/// see this frame's sun; [`build_light_data`] fills the rest of the record later in the frame.
+/// It translates and decides nothing: the colours carry the live `nightGain` dim, a dial applied
+/// here until M4b deletes it.
+pub(super) fn describe_sky(
+    sky: Res<Sky>,
+    dynamic_interiors: Res<DynamicInteriors>,
+    mut scene_light: ResMut<SceneLight>,
+) {
+    let night_k = night_dim_factor(sky.sun.direction.y, dynamic_interiors.night_gain);
+    let source = |b: &SkyBody| SkySource {
+        direction: b.direction.to_array(),
+        kind: SourceKind::Direction,
+        angular_size: b.angular_size,
+        colour: b.colour.map(|c| c * night_k),
+        strength: 1.0,
+    };
+    let (sun, moon) = (source(&sky.sun), source(&sky.moon));
+    if scene_light.frame.sun != sun || scene_light.frame.moon != moon {
+        scene_light.frame.sun = sun;
+        scene_light.frame.moon = moon;
+    }
+}
 
 /// Pack this frame's light: the header rows and the ONE point-light table every shader reads.
 #[allow(clippy::type_complexity)]
@@ -822,7 +871,7 @@ fn build_light_data(
     // The live light dials (reach scale, flicker, night dim).
     dynamic_interiors: Res<DynamicInteriors>,
     // MONKEY (integration): one tuple param, so the system stays within Bevy's 16-param limit.
-    // - MONKEY (post): the 0/1/2 tier rides the unused `light_diffuse.w` marker.
+    // - MONKEY (post): the 0/1/2 glow tier (`FrameLight::glow_tier`).
     // - MONKEY (fire GO lights): the live gain on synthesised fire lights (0 = the lane off).
     // - MONKEY (spellLightGain): and the spell lane's own, which overrides it on a spell row.
     (emissive, fire_gain, spell_gain): (Res<EmissiveTier>, Res<FireLightGain>, Res<SpellLightGain>),
@@ -841,8 +890,8 @@ fn build_light_data(
     // three WGSL structs) — and a pack-time fold costs the GPU exactly nothing anyway.
     //
     // The ramp is the DUSK CLOCK every other night feature already fades on: `sun_w` is
-    // `sun_shadow_strength(celestial_dir.y)` — 1 in daylight, smoothstepping to 0 as the celestial
-    // sun reaches the horizon — so `night_w = 1 - sun_w` is 0 all day and 1 after dark. Written as
+    // `sun_shadow_strength` of the delivered sun's height — 1 in daylight, smoothstepping to 0 as
+    // the sun reaches the horizon — so `night_w = 1 - sun_w` is 0 all day and 1 after dark. Written as
     // `1 + (g - 1)·night_w` (== `mix(1, g, night_w)`) so daylight multiplies by an EXACT 1.0 and
     // every daytime frame stays bit-identical to before the feature: a gain that perturbed the day
     // in the last ulp would move the `WOW_LIGHT_DUMP` row hash, which is the instrument three
@@ -850,8 +899,10 @@ fn build_light_data(
     //
     // POINT lights are deliberately NOT scaled by it. Dimming the sky law alone is the whole point:
     // a campfire should read BRIGHTER against a darker night, not equally dim.
-    let sun_w = sun_shadow_strength(l.celestial_dir.y);
-    let night_k = 1.0 + (dynamic_interiors.night_gain - 1.0) * (1.0 - sun_w);
+    let night_k = night_dim_factor(
+        scene_light.frame.sun.direction[1],
+        dynamic_interiors.night_gain,
+    );
     let night_dim = |c: [f32; 3]| c.map(|v| v * night_k);
     // DESCRIBE: the frame's light as the renderer interface's record.
     // MONKEY (darkness gains): the specular colour takes the night dim because it IS the sun — the
@@ -862,9 +913,10 @@ fn build_light_data(
     // core packs from them is LINEAR in that pair, so one multiply at the input dims all of them.
     let frame = FrameLight {
         ambient: night_dim(l.ambient),
-        sun_color: night_dim(l.diffuse),
+        // The sun and the moon were delivered earlier this frame by [`describe_sky`].
+        sun: scene_light.frame.sun,
+        moon: scene_light.frame.moon,
         sun_specular: night_dim(l.spec),
-        sun_direction: l.sun_dir.to_array(),
         fog: Fog {
             color: l.fog_color,
             start: l.fog_start,
@@ -1183,25 +1235,34 @@ fn pack_header_rows(
     let mut rows = [[0.0; 4]; LIGHT_HEADER_ROWS];
     let fog_enable = if frame.fog_enabled { 1.0 } else { 0.0 };
     let (spec, fog, room) = (frame.sun_specular, frame.fog, frame.room_fog);
-    // Rows 0-2: the shared model-light core (also the portrait booth's packer).
-    pack_model_core_rows(
-        &mut rows,
-        frame.ambient,
-        frame.sun_color,
-        Vec3::from_array(frame.sun_direction),
-    );
-    // MONKEY (post): the glow tier rides the `light_diffuse.w` marker; 1 = tier Off.
-    rows[1][3] = 1.0 + frame.glow_tier as f32;
+    // Rows 0-2: the shared model-light core (also the portrait booth's packer). Today's law has
+    // ONE direct-light slot: the source that carries light fills it (the Model's twilight ramp
+    // never lets both carry light at once). M4b gives the shaders a slot for each.
+    let (colour, travel) = direct_slot(frame);
+    pack_model_core_rows(&mut rows, frame.ambient, colour, travel);
     rows[3] = [spec[0], spec[1], spec[2], 20.0]; // 3 light_spec (w = terrain shininess 20)
     rows[4] = [fog.color[0], fog.color[1], fog.color[2], fog_enable]; // 4 fog_color (w = enable)
                                                                       // 5 fog_params: z = the signed directional-shadow weight ([`pack_shadow_lane`]), w = farclip.
     rows[5] = [fog.start, fog.end, frame.directional_shadow, frame.far_clip];
     rows[13..17].copy_from_slice(water); // 13-16 water: river shallow/deep, ocean shallow/deep
-    rows[17][0] = frame.night; // 17.x the SIDN night fraction; .yzw free
+    rows[17] = [frame.night, frame.glow_tier as f32, 0.0, 0.0]; // 17 night fraction, glow tier
     rows[18] = [room.color[0], room.color[1], room.color[2], fog_enable]; // 18-19 the room fog
     rows[19] = [room.start, room.end, frame.shadow_distance, 0.0]; // 19.z the shadow distance
     rows[20] = [point_count as f32, 0.0, 0.0, 0.0]; // 20.x the live point count
     rows
+}
+
+/// PACK (M4a): the one direct-light slot of today's law, `(colour, travel direction)`: the moon
+/// when it carries more light than the sun, else the sun.
+fn direct_slot(frame: &FrameLight) -> ([f32; 3], Vec3) {
+    let light = |s: &SkySource| s.colour.iter().sum::<f32>() * s.strength;
+    let source = if light(&frame.moon) > light(&frame.sun) {
+        &frame.moon
+    } else {
+        &frame.sun
+    };
+    let colour = source.colour.map(|c| c * source.strength);
+    (colour, -Vec3::from_array(source.direction))
 }
 
 /// PACK: the light table into the point rows, two per light: position + reach, then colour +
@@ -1260,6 +1321,7 @@ fn upload_scene_law_mirrors(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lighting::SkyPath;
 
     /// The mirrored rows are the ones the module docs of `monkey_frame` name `surf`..`modern`.
     #[test]
@@ -1408,9 +1470,6 @@ mod tests {
             ambient: [0.11, 0.12, 0.13],
             diffuse: [0.21, 0.22, 0.23],
             spec: [0.31, 0.32, 0.33],
-            sun_dir: Vec3::new(0.6, -0.8, 0.0),
-            // Broad daylight, so the night dim is an exact 1.
-            celestial_dir: Vec3::Y,
             fog_color: [0.41, 0.42, 0.43],
             fog_start: -5.0,
             fog_end: 450.0,
@@ -1426,6 +1485,10 @@ mod tests {
         };
         let mut app = packer_app();
         app.world_mut().insert_resource(lit);
+        // The Model's sun high (broad daylight, so the night dim is an exact 1), carrying the
+        // zone's direct colour; the moon below the horizon and dark.
+        app.world_mut()
+            .insert_resource(test_sky(Vec3::new(-0.6, 0.8, -0.0), [0.21, 0.22, 0.23]));
         app.world_mut().insert_resource(EmissiveTier(2));
         app.world_mut().insert_resource(ShadowDistance(123.0));
         app.world_mut().resource_mut::<ShadowHandover>().weight = -0.35;
@@ -1440,7 +1503,7 @@ mod tests {
         let (os, od, osa, oda) = lit.water_colors(LiquidKind::Ocean);
         let mut want = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
         want[0] = [0.11, 0.12, 0.13, 1.0];
-        want[1] = [0.21, 0.22, 0.23, 3.0];
+        want[1] = [0.21, 0.22, 0.23, 1.0];
         want[2] = [0.6, -0.8, 0.0, 1.0];
         want[3] = [0.31, 0.32, 0.33, 20.0];
         want[4] = [0.41, 0.42, 0.43, 1.0];
@@ -1449,7 +1512,7 @@ mod tests {
         want[14] = [rd[0], rd[1], rd[2], rda];
         want[15] = [os[0], os[1], os[2], osa];
         want[16] = [od[0], od[1], od[2], oda];
-        want[17] = [0.625, 0.0, 0.0, 0.0];
+        want[17] = [0.625, 2.0, 0.0, 0.0];
         want[18] = [0.51, 0.52, 0.53, 1.0];
         want[19] = [7.0, 90.0, 123.0, 0.0];
         want[20] = [1.0, 0.0, 0.0, 0.0];
@@ -1487,6 +1550,22 @@ mod tests {
         assert_eq!(points[4], [9.0; 4], "rows past the table are left alone");
     }
 
+    /// A Model sky with the sun toward `to_sun` carrying `colour`, the moon opposite and dark.
+    fn test_sky(to_sun: Vec3, colour: [f32; 3]) -> Sky {
+        Sky {
+            sun: SkyBody {
+                direction: to_sun,
+                angular_size: 0.53,
+                colour,
+            },
+            moon: SkyBody {
+                direction: -to_sun,
+                angular_size: 0.52,
+                colour: [0.0; 3],
+            },
+        }
+    }
+
     fn packer_app() -> App {
         let mut app = App::new();
         // GFX (light fade): these tests spin ONE frame and read the packed colour, and an arriving
@@ -1501,6 +1580,7 @@ mod tests {
             .init_resource::<crate::view::ViewDistance>()
             .init_resource::<WowLightData>()
             .init_resource::<SceneLight>()
+            .init_resource::<Sky>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
             .init_resource::<ShadowDistance>()
@@ -1512,7 +1592,8 @@ mod tests {
             // MONKEY (post): the packer reads the live HDR tier too.
             .init_resource::<EmissiveTier>()
             .init_resource::<SpellLightGain>()
-            .add_systems(Update, build_light_data);
+            // The feeder's two halves, in the plugin's order: the sky, then the rest.
+            .add_systems(Update, (describe_sky, build_light_data).chain());
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         app
@@ -1942,16 +2023,18 @@ mod tests {
             ambient: [0.30, 0.32, 0.38],
             diffuse: [0.85, 0.70, 0.45],
             spec: [0.60, 0.55, 0.50],
-            sun_dir: Vec3::new(0.3, -0.8, 0.52).normalize(),
             ..default()
         };
         // `sun_shadow_strength` saturates at `sin(12°)`: y = 1 is broad daylight, y = 0 the horizon.
         let pack = |celestial_y: f32| {
             let mut app = packer_app();
-            app.world_mut().insert_resource(WowLighting {
-                celestial_dir: Vec3::new(0.0, celestial_y, 0.0),
-                ..base
-            });
+            app.world_mut().insert_resource(base);
+            // The sun at that height carries the zone's direct colour (the Model's choice; the
+            // dial is the feeder's, applied in `describe_sky`).
+            app.world_mut().insert_resource(test_sky(
+                Vec3::new(0.0, celestial_y, 1.0 - celestial_y),
+                base.diffuse,
+            ));
             // MONKEY (moon shadows): this gain test models an already-settled sun rig; the
             // packer now consumes its publication instead of manufacturing a clock-only weight.
             app.world_mut().resource_mut::<ShadowHandover>().weight =
@@ -2030,16 +2113,15 @@ mod tests {
     /// 3. **Continuity.** No minute-to-minute jump in either weight, at dusk or at dawn. The
     ///    threshold is deliberately loose (0.1 per game minute): the point is "no pop", not a
     ///    derivative bound, and the smoothsteps are far smoother than that.
-    /// 4. **The window is real and it is the blob's.** Between the sun's set and the moon's rise
-    ///    NEITHER casts. That is not a bug to be crossfaded away — the moon is genuinely under the
-    ///    horizon then — and the oval blob covers it at full strength (`blob_shadow::blob_weight`
-    ///    of a zero lane is 1.0). The test pins the window's existence so a future table edit that
-    ///    closed or inverted it has to say so here.
+    /// 4. **The hand-over is at the horizon.** The moon rides half a turn from the sun
+    ///    (`lighting::Sky`, step M4a), so it rises as the sun sets: neither casts only for a
+    ///    moment, and the swap stays safe because [`ShadowHandover`] holds the published weight at
+    ///    zero across the re-aim.
     #[test]
     fn the_two_shadow_weights_never_overlap_and_neither_jumps() {
         let sample = |minute: f32| {
-            let sun_h = super::super::daynight::celestial_sun_direction(minute).y;
-            let moon_h = super::super::daynight::moon_direction(minute).y;
+            let sky = Sky::at(&SkyPath::from_game_data(), minute, [0.0; 3]);
+            let (sun_h, moon_h) = (sky.sun.direction.y, sky.moon.direction.y);
             (
                 sun_shadow_strength(sun_h),
                 moon_shadow_weight(sun_h, moon_h),
@@ -2088,9 +2170,8 @@ mod tests {
             "the moon should cast most of the night: {moon_minutes} min"
         );
         assert!(
-            dark_minutes > 60,
-            "the sun sets ~1h45m before the moon rises — the oval blob owns that window, and a \
-             zero here would mean the two bodies had been made to overlap: {dark_minutes} min"
+            dark_minutes <= 4,
+            "the moon rises as the sun sets: the dark window is a moment, not {dark_minutes} min"
         );
     }
 
@@ -2151,19 +2232,15 @@ mod tests {
     #[test]
     fn the_moon_strength_dial_is_packed_cpu_side_and_zero_restores_the_old_night() {
         // Midnight: the sun is 10 degrees under, the white moon is overhead (+55 degrees).
-        let sun_h = super::super::daynight::celestial_sun_direction(0.0).y;
-        let moon_h = super::super::daynight::moon_direction(0.0).y;
+        let midnight = Sky::at(&SkyPath::from_game_data(), 0.0, [0.0; 3]);
+        let (sun_h, moon_h) = (midnight.sun.direction.y, midnight.moon.direction.y);
         assert!(
             sun_h < 0.0 && moon_h > 0.3,
             "midnight: sun down, moon high ({sun_h}, {moon_h})"
         );
         let pack = |strength: f32| {
             let mut app = packer_app();
-            app.world_mut().insert_resource(WowLighting {
-                celestial_dir: Vec3::new(0.0, sun_h, 0.0),
-                moon_dir_white: Vec3::new(0.0, moon_h, 0.0),
-                ..default()
-            });
+            app.world_mut().insert_resource(midnight);
             app.world_mut()
                 .insert_resource(MoonShadowStrength(strength));
             let mut handover = app.world_mut().resource_mut::<ShadowHandover>();

@@ -280,7 +280,8 @@ fn apply_sky_visibility(
 
 /// The dome's seven uniform rows (`sky0..sky4`, `fog`, `warp`): the dome material's, and the water
 /// march's for its sky hits, which agree with the dome only on the same bytes.
-pub fn dome_uniforms(light: &WowLighting) -> [Vec4; 7] {
+/// `to_sun` is the delivered direction toward the sun (`SceneLight::to_sun`).
+pub fn dome_uniforms(light: &WowLighting, to_sun: Vec3) -> [Vec4; 7] {
     // Quantized to bytes: Light.dbc stops are byte colours.
     let sky = light.sky.map(|c| col(benilla_assets::quant255(c)));
     let f = benilla_assets::quant255(light.fog_color);
@@ -288,7 +289,7 @@ pub fn dome_uniforms(light: &WowLighting) -> [Vec4; 7] {
     let fog = Vec4::new(f[0], f[1], f[2], 0.0);
     // Dawn/dusk warp: strength S and the sun's azimuth `atan2(z, x)`, quantized to 1/4096; S = 0
     // (midday, or a `highlightSky` 0 zone) leaves the gradient untouched.
-    let s = light.celestial_dir;
+    let s = to_sun;
     let sun_az = s.z.atan2(s.x);
     let warp = Vec4::new(
         benilla_assets::quantize(light.sky_warp, 4096.0),
@@ -303,6 +304,7 @@ pub fn dome_uniforms(light: &WowLighting) -> [Vec4; 7] {
 #[allow(clippy::too_many_arguments)]
 fn update_sky_colors(
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     // MONKEY (sky): the cloud cover over the sun.
     clouds: Res<crate::clouds::CloudCoverage>,
     // MONKEY (fog): the fog rows for the shared horizon colour.
@@ -317,10 +319,10 @@ fn update_sky_colors(
     // `dome_uniforms`, the one function the water march also reads them through: the march asks
     // the dome for the sky along a reflected ray, and that is only the sky on screen if both run
     // the same law on the same bytes.
-    let [sky0, sky1, sky2, sky3, sky4, fog, warp] = dome_uniforms(&light);
+    let [sky0, sky1, sky2, sky3, sky4, fog, warp] = dome_uniforms(&light, scene.to_sun());
     let sky = [sky0, sky1, sky2, sky3, sky4];
     // MONKEY (sky): the glow and night-sky inputs.
-    let (fx, sun_v, glow) = sky_fx_inputs(&light, &clouds);
+    let (fx, sun_v, glow) = sky_fx_inputs(&light, scene.to_sun(), &clouds);
     // MONKEY (fog): rows B-D as packed for the light buffer; clock lanes are not read here.
     let rows = monkey.pack(0.0, 0.0);
     let mf_fog = [
@@ -365,8 +367,12 @@ fn update_sky_colors(
 }
 
 /// MONKEY (sky): the dome's glow and night-sky uniforms, `(fx, sun, glow)`.
-fn sky_fx_inputs(light: &WowLighting, clouds: &crate::clouds::CloudCoverage) -> (Vec4, Vec4, Vec4) {
-    let sun = light.celestial_dir.normalize_or(Vec3::Y);
+fn sky_fx_inputs(
+    light: &WowLighting,
+    to_sun: Vec3,
+    clouds: &crate::clouds::CloudCoverage,
+) -> (Vec4, Vec4, Vec4) {
+    let sun = to_sun.normalize_or(Vec3::Y);
     // The cover at the glare point, the same sample the flare's occlusion reads.
     let cover = clouds.coverage(sun * 12.0);
     let strength = crate::sky_fx::glow_strength(sun.y, cover, light.storm_bcc);

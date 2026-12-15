@@ -92,9 +92,20 @@ impl Plugin for CloudsPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CloudTick;
 
+/// The cloud glow's body (`0x6cfb00`): the zone light says WHICH (the sun by day, the moon by
+/// night), the delivered `FrameLight` says WHERE.
+pub(super) fn glow_dir(light: &WowLighting, scene: &crate::lighting::SceneLight) -> Vec3 {
+    if light.cloud_glow_sun {
+        scene.to_sun()
+    } else {
+        scene.to_moon()
+    }
+}
+
 fn tick_clouds(
     mut cov: ResMut<CloudCoverage>,
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     time: Res<Time>,
     clock: Option<Res<layer::CloudLayer>>,
     mut images: ResMut<Assets<Image>>,
@@ -114,7 +125,7 @@ fn tick_clouds(
         slope: light.cloud_colors[1],
         gbase: light.cloud_colors[2],
         bcc: light.storm_bcc,
-        glow_dir: light.cloud_glow_dir,
+        glow_dir: glow_dir(&light, &scene),
         glow_track: light.cloud_glow_track,
     };
     static CLOUD_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

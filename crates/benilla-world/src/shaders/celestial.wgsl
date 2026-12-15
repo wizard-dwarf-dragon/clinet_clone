@@ -1,4 +1,4 @@
-// Celestial discs (sun, white moon, moon02) and their glares, blended in gamma space as the
+// Celestial discs (sun, moon) and their glares, blended in gamma space as the
 // reference blends onto gamma bytes. Discs take its horizon clip and fade (`0x6d1960`): clipped
 // at height 0 with alpha 0 there, `clamp(2.5 * height, 0, 1)` in the 0.4-unit band above
 // (`0x6d1ac5`), the colour's alpha byte beyond. Glares skip the clip (`0x7e57e0`) and add,
@@ -14,7 +14,7 @@
 
 // `CelestialExt::fade`: `.x` the ramp slope in sin-elevation (`2.5 * height` at the reference's
 // radius 12 is `30 * y`), `.y` the brightness on RGB only, `.z` 0 for a disc and 1 for a glare,
-// `.w` the colour's alpha byte above the band, 0 for moon02 in clear weather (no writer).
+// `.w` the colour's alpha byte above the band (the weather seed lowers it).
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> celestial: vec4<f32>;
 // The disc quad's vertical span in sin-elevation, `.x` bottom edge and `.y` top edge, per frame.
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> span: vec4<f32>;

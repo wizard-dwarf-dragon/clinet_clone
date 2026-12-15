@@ -212,7 +212,7 @@ pub(crate) struct WaterReflect {
 ///   — no plane, no water near, an eye under the surface, or the reference look), `z` = the UV
 ///   distortion, `w` = the plane tolerance.
 /// - `4..8` — **the sun the player can actually see**: `xyz` = the to-sun direction
-///   ([`crate::lighting::WowLighting::celestial_dir`]) and `w` = [`crate::sun::SunVisibility`].
+///   (the delivered `FrameLight` sun, `SceneLight::to_sun`) and `w` = [`crate::sun::SunVisibility`].
 /// - `8..12` / `12..16` — **the sky the underside reflects**: the zenith and horizon stops of the
 ///   dome's own gradient (`WowLighting::sky` rows 0 and 4 — the same colours the dome is drawn
 ///   with). The water seen from below reads them at the reflected view ray's elevation; from above
@@ -1222,7 +1222,10 @@ fn strength_lane() -> f32 {
 
 pub(super) fn drive_reflection(
     dev: Res<crate::dev_state::DebugState>,
-    light: Res<crate::lighting::WowLighting>,
+    (light, scene): (
+        Res<crate::lighting::WowLighting>,
+        Res<crate::lighting::SceneLight>,
+    ),
     sun_visible: Res<crate::sun::SunVisibility>,
     moon_visible: Res<crate::sun::MoonVisibility>,
     mut reflect: ResMut<WaterReflect>,
@@ -1245,13 +1248,13 @@ pub(super) fn drive_reflection(
 ) {
     // The look rows and the sun lanes first and unconditionally: they are not the mirror's, and
     // every path out of this system below is a frame on which the water still has to draw.
-    let mut dome = crate::sky::dome_uniforms(&light);
-    data.0[LOOK_LANES].copy_from_slice(&look.lanes(&light, &dome));
+    let mut dome = crate::sky::dome_uniforms(&light, scene.to_sun());
+    data.0[LOOK_LANES].copy_from_slice(&look.lanes(&light, &scene, &dome));
     // The preview's rows, zero where it is off (`super::preview`).
     data.0[PREVIEW_LANES].copy_from_slice(&preview.0);
-    let to_sun = light.celestial_dir.normalize_or_zero();
+    let to_sun = scene.to_sun().normalize_or_zero();
     data.0[4..8].copy_from_slice(&[to_sun.x, to_sun.y, to_sun.z, sun_visible.0]);
-    let to_moon = light.moon_dir_white.normalize_or_zero();
+    let to_moon = scene.to_moon().normalize_or_zero();
     data.0[20..24].copy_from_slice(&[to_moon.x, to_moon.y, to_moon.z, moon_visible.0]);
     // The flag row: `x` the mirror capture's blur radius in capture texels, `y` the debug view
     // (`WaterDebug::view`, read only by the `WATER_VIEW` variant), `z` and `w` spare (`z` was the

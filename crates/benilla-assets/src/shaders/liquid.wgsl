@@ -8764,13 +8764,9 @@ fn stylised_water(
     // into pieces; the exponent and the weight decide how hard and how bright those pieces are —
     // which is to say, how ROUGH the water is. See [`SPEC_POWER`].
     //
-    // **Against the VISIBLE sun, not the lighting one.** The engine carries two (see
-    // `lighting::daynight`): `light_sun` is pinned at compass 225 deg and never sets — it exists so
-    // MCSH shadows can be baked once — while the disc in the sky rides `celestial_sun_direction`
-    // at compass 45 deg and genuinely rises and sets. They measure 25-32 deg apart, so a highlight
-    // aimed by `light_sun` lands in a different part of the water than the sun it is supposed to be
-    // a reflection of, and it lands there at midnight too. `water_reflect.sun` is the one you can
-    // point at.
+    // **Against the sun in the sky.** `water_reflect.sun` is the direction toward the one sun
+    // (`lighting::Sky`, delivered as `FrameLight.sun`, step M4a), the disc the highlight is a
+    // reflection of.
     // Guarded: the lanes are zero for one frame at startup, before the sun pass has run, and
     // `normalize` of a zero vector is a NaN that would survive the multiply by a zero reach.
     let sun_len = length(water_reflect.sun.xyz);
@@ -9592,10 +9588,10 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // the same texture on an unboosted doodad — measures 0.93 of the sheet (grom's own
         // screenshot, luminance quantiles `(206, 92, 21)` .. `(233, 190, 65)`).
         let boosted = emissive_hook::emissive_boost(
-            full, emissive_hook::EMISSIVE_MAGMA, scene::glow_marker(), 1.0);
+            full, emissive_hook::EMISSIVE_MAGMA, scene::glow_tier(), 1.0);
         let hot = select(boosted, full, own);
         return vec4<f32>(mix(fogged, hot,
-            emissive_hook::magma_fog_resist(scene::glow_marker())), 1.0);
+            emissive_hook::magma_fog_resist(scene::glow_tier())), 1.0);
     }
 
     // V, from the authored depth byte CPU-side: clamp(byte/42) on river/lake (LUT `0xc81768`,

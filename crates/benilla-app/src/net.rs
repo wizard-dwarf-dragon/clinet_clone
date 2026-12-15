@@ -504,7 +504,6 @@ pub(crate) fn publish_world_time(
         Some(gt) => benilla_world::lighting::WorldTime {
             minute: gt.minute_of_day(),
             minute_f: gt.minute_of_day_f32(),
-            day: gt.day_continuous(),
             live: true,
         },
         None => benilla_world::lighting::WorldTime::default(),

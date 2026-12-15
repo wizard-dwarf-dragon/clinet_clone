@@ -1,11 +1,10 @@
 //! GFX (moonlight): the MOON as a light, on top of the stock night.
 //!
-//! 1.12 has no moon light. Its night is the `Light.dbc` night colours on the lighting sun, whose
-//! direction never sets (`daynight::sun_direction`), so a night scene is lit from the same
-//! compass point as noon, only darker and bluer. This module keeps that stock night as the base
-//! and ADDS a cool, dim directional term from the visible white moon (`daynight::moon_direction`,
-//! the disc the sky draws), which the receivers evaluate per fragment with N·L and shadow with the
-//! moon's own shadow map when the shadow rig holds it (`ShadowHandover::moon_ramp`).
+//! 1.12 has no moon light. Since step M4a the night's `Light.dbc` colours shine from the moon
+//! (`lighting::Sky`, delivered as `FrameLight.moon`). This module ADDS a cool, dim directional
+//! term from the same moon, which the receivers evaluate per fragment with N·L and shadow with
+//! the moon's own shadow map when the shadow rig holds it (`ShadowHandover::moon_ramp`). Step M4b
+//! deletes this module: the moon becomes one real light under the same law as the sun.
 //!
 //! Packed into the programme block (`MonkeyFrame` row 16 + `misc.w`, see `monkey_frame.rs`); the
 //! WGSL half is `benilla::moonlight_hook`. [`MoonLight`] `0` is exactly the pre-feature render:
@@ -17,7 +16,7 @@
 
 use bevy::prelude::*;
 
-use super::{sun_shadow_strength, MonkeyFrame, ShadowHandover, WowLighting};
+use super::{sun_shadow_strength, MonkeyFrame, SceneLight, ShadowHandover, WowLighting};
 
 /// The moonlight dial (`moonLight`, 0..2): a multiplier on [`MOON_LIGHT_BASE`]. 0 = off (the
 /// pre-feature night, bit for bit), 1 = the shipped look. The settings bridge writes it.
@@ -42,8 +41,8 @@ const MOON_STORM_DIM: f32 = 0.75;
 
 /// The moonlight intensity for one frame (before the tint the shader applies).
 ///
-/// `sun_height` / `moon_height` are the SINE of each body's elevation (`celestial_dir.y`,
-/// `moon_dir().y`); `storm` is the resolved storm blend `0..1`.
+/// `sun_height` / `moon_height` are the SINE of each body's elevation (the delivered sun and moon,
+/// step M4a); `storm` is the resolved storm blend `0..1`.
 pub fn moon_light_intensity(gain: f32, sun_height: f32, moon_height: f32, storm: f32) -> f32 {
     if gain <= 0.0 {
         return 0.0;
@@ -58,16 +57,12 @@ pub fn moon_light_intensity(gain: f32, sun_height: f32, moon_height: f32, storm:
 pub(super) fn update_moonlight(
     gain: Res<MoonLight>,
     lighting: Res<WowLighting>,
+    scene: Res<SceneLight>,
     handover: Res<ShadowHandover>,
     mut frame: ResMut<MonkeyFrame>,
 ) {
-    let moon = lighting.moon_dir().normalize_or_zero();
-    let intensity = moon_light_intensity(
-        gain.0,
-        lighting.celestial_dir().y,
-        moon.y,
-        lighting.storm_bcc,
-    );
+    let moon = scene.to_moon().normalize_or_zero();
+    let intensity = moon_light_intensity(gain.0, scene.to_sun().y, moon.y, lighting.storm_bcc);
     let (dir, intensity) = if intensity > 0.0 && moon != Vec3::ZERO {
         (moon.to_array(), intensity)
     } else {

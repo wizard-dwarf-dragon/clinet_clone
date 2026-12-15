@@ -117,33 +117,6 @@ pub(super) fn setup_sun(
             part: MoonPart::Disc,
         },
     ));
-    // moon02, `moon02.blp`: its colour dword (`[0xce98a4]`) has no writer, so above the horizon
-    // band the reference draws it every frame at alpha 0; only the band's ramp and the weather
-    // seed ever show it.
-    let moon02_tex = world_assets
-        .as_mut()
-        .and_then(|a| a.sprite_texture("textures\\moon02.blp", &mut images))
-        .unwrap_or_else(|| images.add(radial_sprite(128, 0.7, 0.97)));
-    let moon02 = disc_mats.add(clip(
-        StandardMaterial {
-            base_color: Color::BLACK, // the unwritten [0xce98a4], BSS zero
-            base_color_texture: Some(moon02_tex),
-            unlit: true,
-            cull_mode: None,
-            alpha_mode: AlphaMode::Premultiplied,
-            depth_bias: sky_order::MOON02_BIAS, // fourth sky draw, the last disc
-            ..default()
-        },
-        0.0, // its colour's alpha is unwritten too (`0xce98a4`)
-    ));
-    commands.spawn((
-        Mesh3d(mesh.clone()),
-        MeshMaterial3d(moon02),
-        Transform::default(),
-        MoonSprite {
-            part: MoonPart::Moon02,
-        },
-    ));
     // The moon glare, the `moonglare.blp` ring, warm under the same band; the teal rim is the
     // dome's night bands through the disc's feathered edge.
     let white_glare_tex = world_assets
@@ -302,8 +275,8 @@ mod tests {
         }
         assert_eq!(
             (glares, bodies),
-            (2, 4),
-            "sun and moon glares; sun, moon, moon02, stars"
+            (2, 3),
+            "sun and moon glares; sun, moon, stars"
         );
     }
 }

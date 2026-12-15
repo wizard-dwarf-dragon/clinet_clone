@@ -99,9 +99,9 @@ pub fn oct_encode(v: Vec3) -> [f32; 2] {
     }
 }
 
-/// Write the FOG rows of `frame` for `band` under the resolved light.
-pub fn fill_frame(frame: &mut MonkeyFrame, l: &WowLighting, band: &FogBand) {
-    let sun = l.celestial_dir;
+/// Write the FOG rows of `frame` for `band` under the resolved light, `sun` the delivered
+/// direction toward the sun.
+pub fn fill_frame(frame: &mut MonkeyFrame, l: &WowLighting, sun: Vec3, band: &FogBand) {
     frame.fog_scene_end = l.fog_end;
     frame.height_fog_density = band.height_density.max(0.0);
     // WoW Z is Bevy Y.
@@ -137,6 +137,7 @@ pub(super) fn load_fog_bands(mut commands: Commands, world_assets: Option<ResMut
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_fog_model(
     lighting: Res<WowLighting>,
+    scene: Res<super::SceneLight>,
     table: Option<Res<FogBandTable>>,
     sampler: Option<Res<LightSampler>>,
     clock: Res<super::GameClock>,
@@ -175,7 +176,7 @@ pub(super) fn update_fog_model(
         _ => derived,
     };
     let mut next = *frame;
-    fill_frame(&mut next, &lighting, &band);
+    fill_frame(&mut next, &lighting, scene.to_sun(), &band);
     // MONKEY (leftovers): a `0x10` skybox fades the sun-fog lobe out by its weight.
     let no_sun = sky.map_or(0.0, |s| s.flag_weight(formats::SKYBOX_NO_SUN_FOG));
     next.sun_fog_strength *= 1.0 - no_sun.clamp(0.0, 1.0);
@@ -210,18 +211,16 @@ mod tests {
 
     #[test]
     fn the_rows_mark_the_scene_end_and_fade_the_sun_at_night() {
-        let mut l = WowLighting {
+        let l = WowLighting {
             fog_end: 444.0,
-            celestial_dir: Vec3::new(0.0, 0.8, 0.6),
             ..Default::default()
         };
         let mut f = MonkeyFrame::default();
-        fill_frame(&mut f, &l, &derived_band(&l));
+        fill_frame(&mut f, &l, Vec3::new(0.0, 0.8, 0.6), &derived_band(&l));
         assert_eq!(f.fog_scene_end, 444.0);
         assert_eq!(f.end_fog_distance, 444.0);
         assert!((f.sun_fog_strength - DERIVED_SUN_FOG_STRENGTH).abs() < 1e-6);
-        l.celestial_dir = Vec3::new(0.0, -0.5, 0.86);
-        fill_frame(&mut f, &l, &derived_band(&l));
+        fill_frame(&mut f, &l, Vec3::new(0.0, -0.5, 0.86), &derived_band(&l));
         assert_eq!(f.sun_fog_strength, 0.0);
     }
 

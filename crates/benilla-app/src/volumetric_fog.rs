@@ -317,7 +317,7 @@ fn update_fog(
             continue;
         }
         camera3d.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
-        let sun = lighting.celestial_dir();
+        let sun = scene_light.to_sun();
         let daylight = ((sun.y + 0.02) / 0.15).clamp(0.0, 1.0);
         let weather_amount = weather
             .sky_density

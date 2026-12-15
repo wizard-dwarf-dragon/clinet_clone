@@ -233,7 +233,7 @@ fn drive_under_lanes(
     quality: Res<WaterQuality>,
     eye: EyeLiquid,
     cam: Query<(&GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
-    lighting: Res<benilla_world::lighting::WowLighting>,
+    scene: Res<benilla_world::lighting::SceneLight>,
     dry: Option<Res<benilla_world::lighting::DrySky>>,
     data: Option<Res<WaterReflectData>>,
     pass: Option<Res<WaterPassImages>>,
@@ -333,8 +333,8 @@ fn drive_under_lanes(
     row(9, [zen[0], zen[1], zen[2], e_sky[3]]);
     row(10, [hor[0], hor[1], hor[2], luma(e_sky)]);
     row(11, [sun[0], sun[1], sun[2], luma(e_sun)]);
-    // The lighting sun refracted into the water, pointing up toward it.
-    let to_sun = -lighting.sun_dir.normalize_or(Vec3::NEG_Y);
+    // The direct light refracted into the water, pointing up toward its source.
+    let to_sun = -scene.direct_travel().normalize_or(Vec3::NEG_Y);
     let xz = Vec2::new(to_sun.x, to_sun.z) / 1.333;
     let y = (1.0 - xz.length_squared()).max(0.0).sqrt();
     // Its w: the caustic net's clock, the weather clock's phase (`preview.clocks.y`).

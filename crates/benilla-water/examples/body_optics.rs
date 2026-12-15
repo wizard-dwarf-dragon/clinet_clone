@@ -7,7 +7,7 @@
 //! `cargo run --release -p benilla-water --example body_optics [-- <map> <x> <y> <z> <minute>]`
 
 use benilla_water::body::{body_light, deep_stop, kind_optics, luma, BodyLook};
-use benilla_world::lighting::{celestial_sun_direction, sun_direction, WowLighting};
+use benilla_world::lighting::{Sky, SkyPath, WowLighting};
 use benilla_world::sky::dome_uniforms;
 use formats::{LightCatalog, LiquidKind, Submersion};
 
@@ -141,20 +141,29 @@ fn main() -> anyhow::Result<()> {
             );
         }
         let minute_f = minute as f32;
+        // The Model's sun and moon at the scene's minute; the direct light shines from the body
+        // that carries it (the moon by night), as the light packer's one slot does (step M4a).
+        let sky = Sky::at(&SkyPath::from_game_data(), minute_f, now.sun_diffuse);
+        let lit_by = |b: &benilla_world::lighting::SkyBody| b.colour.iter().sum::<f32>();
+        let carrier = if lit_by(&sky.moon) > lit_by(&sky.sun) {
+            sky.moon
+        } else {
+            sky.sun
+        };
+        let travel = -carrier.direction;
         // The terrain's lit on flat water, `liquid.wgsl`'s `lit` (the body's interim light).
-        let mu_s = (-sun_direction(minute_f).normalize_or_zero().y).max(0.0);
+        let mu_s = (-travel.normalize_or_zero().y).max(0.0);
         let lit: [f32; 3] =
             std::array::from_fn(|c| (now.ambient[c] + now.sun_diffuse[c] * mu_s).clamp(0.0, 1.0));
         let mut light = WowLighting::default();
         light.sky = now.sky;
         light.fog_color = now.fog_color;
-        light.celestial_dir = celestial_sun_direction(minute_f);
         let e = body_light(
             now.ambient,
             now.sun_diffuse,
-            sun_direction(minute_f),
-            light.celestial_dir,
-            &dome_uniforms(&light),
+            travel,
+            sky.sun.direction,
+            &dome_uniforms(&light, sky.sun.direction),
             &look,
         );
         let enc = |c: [f32; 3]| bytes(c.map(|v| v.max(0.0).powf(1.0 / 2.2)));

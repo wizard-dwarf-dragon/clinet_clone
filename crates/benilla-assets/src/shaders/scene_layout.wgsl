@@ -21,9 +21,17 @@
 #import benilla::light_shadow::TorchTable
 
 // The frame's light: rows 0-20, the point table, the frame settings and the rain shelter grid.
+// Row 17, field by field.
+struct NightRow {
+    night: f32,     // the night fraction (1 overnight, 0 by day)
+    glow_tier: f32, // the `bloom` glow tier: 0 Off, 1, 2 (FrameLight.glow_tier)
+    _free_z: f32,
+    _free_w: f32,
+}
+
 struct FrameRows {
     ambient: vec4<f32>,      // 0  rgb the sky's ambient (gamma); w Mod2x scale (unread)
-    sun: vec4<f32>,          // 1  rgb the sun's diffuse (gamma); w 1 + the glow tier
+    sun: vec4<f32>,          // 1  rgb the sun's diffuse (gamma); w unread (the old clamp marker)
     sun_dir: vec4<f32>,      // 2  xyz the sun's TRAVEL direction (to-sun = −xyz); w directional on
     sun_spec: vec4<f32>,     // 3  rgb the celestial specular colour (gamma); w unread
     fog: vec4<f32>,          // 4  rgb the scene fog (gamma); w fog on (> 0.5)
@@ -32,7 +40,7 @@ struct FrameRows {
     // 13-16: the water's colour swatches (river shallow, deep; ocean shallow, deep; w = alpha).
     // Not frame light: they ride here until step W3 moves water's inputs.
     water: array<vec4<f32>, 4>,
-    night: vec4<f32>,        // 17 x the night fraction (1 overnight, 0 by day); yzw free
+    night: NightRow,         // 17 the night fraction and the glow tier
     room_fog: vec4<f32>,     // 18 rgb the camera's room fog (gamma); w fog on (LEFTOVERS row 21)
     room_fog_params: vec4<f32>, // 19 x start yd, y end yd, z the sun shadow's reach yd; w free
     point_count: vec4<f32>,  // 20 x the live point lights

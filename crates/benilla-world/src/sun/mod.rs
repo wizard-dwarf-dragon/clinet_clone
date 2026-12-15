@@ -1,10 +1,10 @@
-//! The celestial layer over the sky dome: the sun and white moon (each a disc and an additive
-//! glare), moon02 and the `Stars.m2` stars. The reference's setup `0x6d1ba0` builds the six
-//! bodies, the builder `0x6d3b80` places each at `cam + 12·dir`, `CSky::Render` (`0x6d4940`) draws
-//! stars, sun, white moon and moon02 in a far depth slice without depth writes, and every disc
+//! The celestial layer over the sky dome: the sun and the moon (each a disc and an additive
+//! glare) and the `Stars.m2` stars. Each body sits along the direction the renderer feeder
+//! delivered in `FrameLight` (step M4a: the Model's one sun and moon). `CSky::Render`
+//! (`0x6d4940`) draws stars, sun and moon in a far depth slice without depth writes, and every disc
 //! takes the horizon clip and fade `0x6d1960`. One broadcast celestial diffuse (`[0xce9c2c]`,
-//! LightIntBand sub-9, alpha 0xFF) tints every disc and glare but moon02, which has no colour
-//! writer; the white moon's teal rim is the dome's night bands (sub-3..6) through its feathered
+//! LightIntBand sub-9, alpha 0xFF) tints every disc and glare (the 1.12 third body, moon02, was
+//! drawn black and is gone since M4a); the moon's teal rim is the dome's night bands (sub-3..6) through its feathered
 //! edge. Every body takes the sky's far-depth pin. The bodies are placed in plain world space, so
 //! they project through our camera's 45° fovy, where the reference's is 44.1° at 16:9.
 
@@ -36,16 +36,13 @@ struct SunSprite {
     part: SunPart,
 }
 
-/// Which moon sprite: the white moon's disc, its additive glare ring, or moon02.
+/// Which moon sprite: the moon's disc or its additive glare ring.
 #[derive(Clone, Copy)]
 enum MoonPart {
     /// The `moon.blp` disc (alpha-blended, band-tinted, horizon clip+fade).
     Disc,
     /// The additive `moonglare.blp` ring: scale `2.0 ×` the size curve, view-lerped 0.1→1.
     Glare,
-    /// The third disc (`moon02.blp`), drawn every frame on its own phase-precessed bearing
-    /// (az 135–165°) at colour alpha 0, as its colour has no writer; the weather seed surfaces it.
-    Moon02,
 }
 
 #[derive(Component)]
@@ -151,13 +148,16 @@ impl Plugin for SunPlugin {
                     follow::publish_sun_visibility,
                     follow::publish_moon_visibility,
                 )
-                    .in_set(crate::billboard::BillboardPlace),
+                    .in_set(crate::billboard::BillboardPlace)
+                    // They read the delivered sun and moon from the finished frame light.
+                    .after(crate::lighting::LightPack),
             )
             // The preview glint's own gate, only while it runs.
             .add_systems(
                 PostUpdate,
                 follow::publish_sun_glint_visibility
                     .in_set(crate::billboard::BillboardPlace)
+                    .after(crate::lighting::LightPack)
                     .run_if(|| benilla_assets::preview::on(benilla_assets::preview::GLINT)),
             )
             // After both resolves, so the skybox, the murk and these bodies agree within a frame.
@@ -171,7 +171,7 @@ impl Plugin for SunPlugin {
 }
 
 /// Hide the sky pass's elements while a WMO skybox owns the sky or the eye is submerged.
-/// `CSky::Render` gates stars, sun disc, white moon, moon02, gradient and cloud dome on one
+/// `CSky::Render` gates stars, sun disc, moon, gradient and cloud dome on one
 /// boolean: `0x6d49cd` sets it, a skybox slot whose weight exceeds `[0x808aac]` = 0.99 clears it
 /// (`0x6d49fb`/`0x6d4a2e`), and `0x6d4a3b` then skips all six; through the 4 s crossfade they
 /// draw under the skybox. A submerged eye skips `CSky::Render` whole (`0x6812a4`), or the discs
@@ -204,10 +204,7 @@ fn apply_celestial_visibility(
         set(&mut vis, want(matches!(sprite.part, SunPart::Disc)));
     }
     for (sprite, mut vis) in &mut moons {
-        set(
-            &mut vis,
-            want(matches!(sprite.part, MoonPart::Disc | MoonPart::Moon02)),
-        );
+        set(&mut vis, want(matches!(sprite.part, MoonPart::Disc)));
     }
     for mut vis in &mut stars {
         set(&mut vis, want(true));

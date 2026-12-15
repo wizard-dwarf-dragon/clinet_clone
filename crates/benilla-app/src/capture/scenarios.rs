@@ -330,8 +330,9 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 0,
         ui: None,
     },
-    // MONKEY (volumetric fog): celestial_sun_direction(420) has WoW azimuth
-    // 45 degrees and elevation 12.20778 degrees: dz = hypot(70,70)*tan(elevation).
+    // MONKEY (volumetric fog): aimed at the 1.12 visible sun at 07:00 (WoW azimuth 45 degrees,
+    // elevation 12.20778 degrees: dz = hypot(70,70)*tan(elevation)). Since step M4a the one sun
+    // rises in the east (`lighting::Sky`): this view needs re-aiming before it is used again.
     // The Goldshire lake bank has sunlit air behind the gaps between the trees.
     Scenario {
         name: "volfog-sun",
@@ -1897,7 +1898,8 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
     },
     // The sea at night: the Savage Coast beach at (-12727.1, -2.1, 0.4), 115 yd from the teleport
     // spot, whose 45° bearing runs out over open sea, at 22:44, facing the white moon at +14.9° on
-    // that bearing (`daynight::moon_direction`; the capture log prints it). Flake: sea-bed plants
+    // that bearing (the 1.12 moon path; since step M4a the moon follows `lighting::Sky`, so this
+    // view needs re-aiming before it is used again). Flake: sea-bed plants
     // at x505-769 y520-635, above the moon's path (y650 on), appear in some runs only.
     Scenario {
         name: "water-savage-night",
@@ -2059,8 +2061,8 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         ui: None,
     },
     // A lake under a low moon: Loch Modan from its south-east shore (-5444.4, -3504.4, 299.29) at
-    // 02:30, facing the white moon at +14.9° on its 45° bearing (`daynight::moon_direction`), the
-    // lake 286 yd deep ahead.
+    // 02:30, facing where the 1.12 white moon stood (+14.9° on a 45° bearing; since step M4a the
+    // moon follows `lighting::Sky`, so this view needs re-aiming), the lake 286 yd deep ahead.
     Scenario {
         name: "water-low-moon",
         map: Some(MAP_AZEROTH),

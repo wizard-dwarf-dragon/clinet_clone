@@ -2,7 +2,7 @@
 //! biases.
 //!
 //! The 1.12 client draws `sky → opaque world → weather → glare`. Its sky pass (`CSky::Render`,
-//! `0x6d4940`) paints stars, sun disc, white moon, moon02, the additive gradient strip and the
+//! `0x6d4940`) paints stars, sun disc, moon, the additive gradient strip and the
 //! cloud dome, in that order, depth-write off in the slice `[0.975, 0.98]`; the glare quads take
 //! `[0.995, 1.0]` and draw last. Our sky is camera-anchored and Bevy sorts transparents back to
 //! front by `view-z + depth_bias`, so its rungs sit far below any world view-z. Rain has no bias:
@@ -44,8 +44,6 @@ pub(crate) const WMO_SKYBOX_BIAS: f32 = -6.0e4;
 pub(crate) const SUN_DISC_BIAS: f32 = -8.2e5;
 /// The white moon, third: where the discs cross, it paints over the sun.
 pub(crate) const WHITE_MOON_BIAS: f32 = -8.1e5;
-/// moon02, fourth: invisible in clear weather, ordered for when the weather seed surfaces it.
-pub(crate) const MOON02_BIAS: f32 = -8.0e5;
 /// The cloud dome, the sky pass's last draw (`0x6d4a71`): clouds blend over a setting sun.
 pub(crate) const CLOUDS_BIAS: f32 = -6.0e5;
 /// Far-side model transparents, the water-plane interleave's early half: the reference splits M2
@@ -132,8 +130,8 @@ impl Rung {
 /// are checked against their neighbours.
 const _: () = {
     assert!(SUN_DISC_BIAS - STARS_BIAS > 1.0e4);
-    assert!(WHITE_MOON_BIAS > SUN_DISC_BIAS && MOON02_BIAS > WHITE_MOON_BIAS);
-    assert!(CLOUDS_BIAS - MOON02_BIAS > 1.0e4);
+    assert!(WHITE_MOON_BIAS > SUN_DISC_BIAS);
+    assert!(CLOUDS_BIAS - WHITE_MOON_BIAS > 1.0e4);
     // sky < far-side transparents < water < near-side transparents; a far-side draw's own offsets
     // (zfill −8, owner rung, batch eps) stay far under 1e4.
     assert!(FAR_SIDE_BIAS - CLOUDS_BIAS > 1.0e4);

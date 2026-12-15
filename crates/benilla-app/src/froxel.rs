@@ -409,7 +409,8 @@ fn update_views(
         && rig_live
         && !indoors
         && tune.debug != 3
-        && volumetric_light::light_body(&lighting, &handover, video.moon_light).is_some();
+        && volumetric_light::light_body(&lighting, &scene_light, &handover, video.moon_light)
+            .is_some();
     let weather_amount = weather
         .sky_density
         .max(weather.effect_density)
@@ -422,7 +423,7 @@ fn update_views(
     let lamp_strength = if !live || lamp_tier == 0 || tune.debug == 4 {
         0.0
     } else {
-        volumetric_fog::lamp_haze_strength(lighting.celestial_dir().y, weather_amount, indoors)
+        volumetric_fog::lamp_haze_strength(scene_light.to_sun().y, weather_amount, indoors)
     };
     // The medium is the shaft lane's: the same dawn/weather law and the same zone scaling, so a
     // lamp's halo and a shaft's air agree about how thick the night is. Independent of the shaft

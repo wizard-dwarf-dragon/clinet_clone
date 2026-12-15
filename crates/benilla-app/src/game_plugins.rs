@@ -728,7 +728,9 @@ pub(crate) mod schedule_tests {
     // removal; the earlier shadow lanes' own count dropped with them).
     // 2026-12-13, 417 -> 383: L2b's deleted lanes (entity shade, the interior bake law) and the
     // model twin syncs ordered by `ModelTwinSync`.
-    const POST_UPDATE_CEILING: usize = 383;
+    // 2026-12-14, 383 -> 380: step M4a, the celestial discs read the finished frame light
+    // (`.after(LightPack)`); the moon02 sprite is gone.
+    const POST_UPDATE_CEILING: usize = 380;
     /// particle `EffectQuads` are most of it. The water cameras and the ripple window against the rig
     /// and pose writers are `Transform` on disjoint lanes. The water's surface summary
     /// (`floor_share::summarise_surfaces`) reads the liquid surfaces' `Mesh3d` against the zfill
@@ -1032,7 +1034,11 @@ pub(crate) mod schedule_tests {
     /// memo repushes whatever moved on the next frame.
     /// 2026-12-13, 4994 -> 4926: L2b's deleted lanes (entity shade, prop probes, the interior
     /// bake law).
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_926;
+    /// 2026-12-14, +2: step M4a's two new resolve systems, `lighting::sky::update_sky` (the
+    /// Model's sun and moon) and `global_light::describe_sky` (the feeder), each against the
+    /// exclusive collider finisher, the same pair every resolve system already has; neither
+    /// touches colliders.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_928;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

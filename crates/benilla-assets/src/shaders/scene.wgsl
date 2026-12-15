@@ -57,13 +57,12 @@ fn sun_on() -> bool {
 
 // The night fraction: 1 overnight, 0 by day (what drives the authored night glow).
 fn night() -> f32 {
-    return blob.frame.night.x;
+    return blob.frame.night.night;
 }
 
-// The glow tier's marker, `1 + tier` (1 = Off), as `emissive_hook` takes it. LEFTOVERS row 15:
-// it becomes a named field in M4.
-fn glow_marker() -> f32 {
-    return blob.frame.sun.w;
+// The `bloom` glow tier, 0 (Off), 1 or 2, as `emissive_hook` takes it.
+fn glow_tier() -> f32 {
+    return blob.frame.night.glow_tier;
 }
 
 // ---- The sun shadow -------------------------------------------------------------------------

@@ -119,8 +119,6 @@ pub(super) fn setup_lighting(
         ambient: atmo.ambient,
         diffuse: atmo.sun_diffuse,
         spec: atmo.sun_color,
-        sun_dir: daynight::sun_direction(720.0),
-        celestial_dir: daynight::celestial_sun_direction(720.0),
         fog_color: atmo.fog_color,
         fog_start,
         fog_end,
@@ -139,18 +137,15 @@ pub(super) fn setup_lighting(
         sky_warp: daynight::sky_warp(720.0, atmo.highlight_sky),
         sun_disc_scale: daynight::sun_disc_scale(720.0),
         sun_flare_dn: daynight::sun_flare_dn(720.0),
-        moon_dir_white: daynight::moon_direction(720.0),
         moon_disc_scale: daynight::moon_disc_scale(720.0),
         moon_flare_dn: daynight::moon_flare_dn(720.0),
-        moon_dir_02: daynight::moon02_state(0.5).0, // day 0, noon
-        moon02_disc_scale: daynight::moon02_state(0.5).1,
         star_alpha: daynight::star_alpha(720.0),
         sidn_night: daynight::sidn_night_fraction(720.0),
         celestial_tint: atmo.sun_color,
         cloud_density: atmo.cloud_density,
         cloud_colors: atmo.cloud_colors,
         storm_bcc: 0.0,
-        cloud_glow_dir: daynight::celestial_sun_direction(720.0), // noon: the sun
+        cloud_glow_sun: true, // noon: the sun
         cloud_glow_track: daynight::cloud_glow_track(720.0),
     });
 }
@@ -319,12 +314,8 @@ pub(super) fn update_time_lighting(
         let m = debug.lighting.manual_minute.min(1439);
         (m, m as f32, ClockSource::Manual)
     };
-    // moon02's phase clock: the continuous day count, or under the manual scrub the day fraction.
-    let day_f: f64 = match debug.lighting.follow_server_time {
-        true => world_time.day,
-        false => debug.lighting.manual_minute.min(1439) as f64 / 1440.0,
-    };
     clock.minute = minute;
+    clock.minute_f = minute_f;
     clock.source = source;
 
     // The area-light blend samples the camera eye, not the character, every frame, as the
@@ -362,8 +353,6 @@ pub(super) fn update_time_lighting(
             }
         })
         .unwrap_or(Atmosphere::DEFAULT);
-    let sun_dir = daynight::sun_direction(minute_f);
-    let celestial_dir = daynight::celestial_sun_direction(minute_f);
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
     // the near veil, and the short storm end whites out the middle distance.
@@ -385,7 +374,6 @@ pub(super) fn update_time_lighting(
             time.delta_secs(),
         )
     };
-    let moon02 = daynight::moon02_state(day_f);
     // The ocean depth ramp, ocean only: ambient (`DNState+0x178`) × `fac1` down to 0.5 (`0x6d28e0`)
     // and diffuse (`+0x174`) × `fac2` down to 0.75 (`0x6d28fe`) over the first 30 yd. The block's
     // fog-colour commit is dead, overwritten from the bands.
@@ -396,8 +384,6 @@ pub(super) fn update_time_lighting(
         ambient: hsv_value_scale(atmo.ambient, fac1),
         diffuse: hsv_value_scale(atmo.sun_diffuse, fac2),
         spec: atmo.sun_color, // row 9, the specular colour
-        sun_dir,
-        celestial_dir,
         fog_color: atmo.fog_color,
         fog_start,
         fog_end,
@@ -416,11 +402,8 @@ pub(super) fn update_time_lighting(
         sky_warp: daynight::sky_warp(minute_f, atmo.highlight_sky),
         sun_disc_scale: daynight::sun_disc_scale(minute_f),
         sun_flare_dn: daynight::sun_flare_dn(minute_f),
-        moon_dir_white: daynight::moon_direction(minute_f),
         moon_disc_scale: daynight::moon_disc_scale(minute_f),
         moon_flare_dn: daynight::moon_flare_dn(minute_f),
-        moon_dir_02: moon02.0,
-        moon02_disc_scale: moon02.1,
         star_alpha: daynight::star_alpha(minute_f),
         sidn_night: daynight::sidn_night_fraction(minute_f),
         celestial_tint: atmo.sun_color,
@@ -428,12 +411,8 @@ pub(super) fn update_time_lighting(
         cloud_colors: atmo.cloud_colors,
         // The one `bcc` that also weighted the storm blend above (`0x6d4500`).
         storm_bcc: storm,
-        // The sun by day, the white moon by night (`0x6cfb00`).
-        cloud_glow_dir: if daynight::cloud_glow_is_sun(minute_f) {
-            celestial_dir
-        } else {
-            daynight::moon_direction(minute_f)
-        },
+        // The sun by day, the moon by night (`0x6cfb00`).
+        cloud_glow_sun: daynight::cloud_glow_is_sun(minute_f),
         cloud_glow_track: daynight::cloud_glow_track(minute_f),
     };
     // Assigned only on a change: the deref marks the resource changed, and readers gate on that.
@@ -474,14 +453,13 @@ pub(super) fn update_time_lighting(
         let b = |c: [f32; 3]| [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0].map(|v| v.round() as i32);
         eprintln!(
             // The tail prints the ocean ramp's factors and the eye depth they came from.
-            "[light] map {map} at ({:.1}, {:.1}, {:.1}) minute {minute} ({source:?}) ambient {:?} diffuse {:?} spec {:?} sun_dir {:.3} fog {:?} start/end {:.0}/{:.0} submersion {submerged:?} eye_z {:.1} ocean_fac {:.4}/{:.4}",
+            "[light] map {map} at ({:.1}, {:.1}, {:.1}) minute {minute} ({source:?}) ambient {:?} diffuse {:?} spec {:?} fog {:?} start/end {:.0}/{:.0} submersion {submerged:?} eye_z {:.1} ocean_fac {:.4}/{:.4}",
             wow_pos[0],
             wow_pos[1],
             wow_pos[2],
             b(resolved.ambient),
             b(resolved.diffuse),
             b(resolved.spec),
-            resolved.sun_dir,
             b(resolved.fog_color),
             resolved.fog_start,
             resolved.fog_end,

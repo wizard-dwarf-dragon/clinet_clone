@@ -7,7 +7,7 @@ use benilla_assets::AssetSet;
 use formats::{LightCatalog, LiquidKind};
 
 mod blob; // the off-world light-blob builder (booth studio, body pane, glue scene)
-mod daynight; // the two sun directions + day/night interp + the dawn/dusk warp curve
+mod daynight; // the 1.12 day/night curves + their interp (the visible-sun table is sunrise/sunset data)
 mod flicker; // MONKEY (flame flicker): the per-light fire wobble folded in at pack time
 mod global_light; // the one shared global-light storage buffer (replaces the per-material push)
 mod monkey_frame; // MONKEY (p0 MonkeyFrame): the programme's per-frame block after the point table
@@ -30,13 +30,14 @@ pub use off_world::{OffWorldLightBuffers, OffWorldRegion, OffWorldRegions};
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
 pub use blob::LightBlob;
 // The two sun directions, read by the water's body optics (`benilla_water`).
-pub use daynight::{celestial_sun_direction, sun_direction};
+mod sky; // the Model's one sun and one moon (step M4a)
+pub use sky::{Sky, SkyBody, SkyPath};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
 pub use global_light::{
     interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors, FireLightGain,
-    LightReach, SceneLight, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
+    LightPack, LightReach, SceneLight, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
     SyntheticFireLight,
 };
 // MONKEY (moon shadows): the night directional-shadow strength dial (`moonShadowStrength`), the
@@ -60,17 +61,14 @@ pub use resolve::DrySky;
 pub use resolve::WmoCrossfade;
 use resolve::{apply_sky_backdrop, setup_lighting, update_dry_sky, update_time_lighting};
 
-/// Scene lighting sampled from `Light.dbc` for the time of day. Colours are sRGB 0..1; `sun_dir` is
-/// the Bevy-space direction the sun's light travels.
+/// Scene lighting sampled from `Light.dbc` for the time of day (the zone's light, Model data).
+/// Colours are sRGB 0..1. Where the sun and the moon are is the Model's [`Sky`], not this.
 #[derive(Resource, Clone, Copy, Default, PartialEq)]
 pub struct WowLighting {
     pub ambient: [f32; 3],
     pub diffuse: [f32; 3],
     /// The specular colour, `Light.dbc` IntBand row 9: the terrain and water sun sheen.
     pub spec: [f32; 3],
-    pub sun_dir: Vec3,
-    /// The visible sun, camera to sun in Bevy space; unlike the lighting sun it rises and sets.
-    pub celestial_dir: Vec3,
     /// Distance fog colour, `Light.dbc` IntBand row 7 raw, applied `GL_LINEAR` in-shader in gamma
     /// space; Bevy's `DistanceFog` blends in linear and would break the gamma invariant.
     pub fog_color: [f32; 3],
@@ -108,16 +106,10 @@ pub struct WowLighting {
     pub(crate) sun_disc_scale: f32,
     /// The sun lens-flare day envelope (`0xce9818`): 1 from 07:30 to 19:30, 0 at night.
     pub(crate) sun_flare_dn: f32,
-    /// The white moon, camera to moon in Bevy space: up at night, below the horizon by day.
-    pub moon_dir_white: Vec3,
     /// The moon disc size multiplier (`0xce8c8c`): 1 overhead, 1.5 at moonrise and moonset.
     pub(crate) moon_disc_scale: f32,
     /// The moon lens-flare night envelope (`0xce9768`): 0 from 03:15 to 22:45, full after midnight.
     pub(crate) moon_flare_dn: f32,
-    /// `moon02`, camera to body in Bevy space: drawn vertex-black, it only occludes the stars.
-    pub(crate) moon_dir_02: Vec3,
-    /// `moon02`'s size multiplier, the `0xce8c8c` curve on its own phase clock (base ×1.0).
-    pub(crate) moon02_disc_scale: f32,
     /// The star field's global alpha (`0xce9a98`): 1 in deep night, 0 all day.
     pub(crate) star_alpha: f32,
     /// The SIDN night fraction (`DNState+0x1ac`, `0xce9a34`) scaling the WMO windows' night glow.
@@ -136,20 +128,14 @@ pub struct WowLighting {
     /// never `C`: the storm `LightParams` weight, the seed `floor(255·(1−bcc))` of the five body
     /// alphas (`0x6d2c74`) and the cloud glow dim `1 − 0.75·bcc`.
     pub(crate) storm_bcc: f32,
-    /// The cloud glow's body (`0x6cfb00`): the sun from about 04:50 to 22:10, else the moon.
-    pub(crate) cloud_glow_dir: Vec3,
+    /// The cloud glow's body (`0x6cfb00`): `true` = the sun (about 04:50 to 22:10), else the moon.
+    /// The body's direction is the delivered `FrameLight` sun or moon.
+    pub(crate) cloud_glow_sun: bool,
     /// The cloud glow's day envelope (`0xce9ab8`), times `1 − 0.75·bcc` for the glow intensity.
     pub(crate) cloud_glow_track: f32,
 }
 
 impl WowLighting {
-    /// The visible **celestial sun** direction (camera→sun, Bevy space) — the body that genuinely
-    /// rises and sets over the day. Exposed for the shadow rig, which aims its basis at this MOVING
-    /// sun (with an elevation clamp) rather than the near-fixed lighting `sun_dir`.
-    pub fn celestial_dir(&self) -> Vec3 {
-        self.celestial_dir
-    }
-
     /// GFX (volumetric light): the scene fog end (yd) the zone's light resolved to, so a post pass
     /// can scale its density with how foggy the zone is authored to be.
     pub fn fog_end(&self) -> f32 {
@@ -159,23 +145,6 @@ impl WowLighting {
     /// GFX (volumetric light): the storm blend `0..1` (see the field), for the shafts' dimming.
     pub fn storm(&self) -> f32 {
         self.storm_bcc
-    }
-
-    /// MONKEY (moon shadows): the visible **white moon** direction (camera→moon, Bevy space) — the
-    /// body the one shadow rig re-aims at after dark.
-    ///
-    /// This is the renderer's REAL moon, not a stand-in for the sun: [`daynight::moon_direction`]
-    /// is its own `DayNight` track pair off `WoW.exe`'s sky-bodies builder (elevation table
-    /// `0xce8d24`, φ 35°↔100° — overhead at midnight, parked 10° under the horizon 04:00→22:00).
-    /// Its AZIMUTH, however, is the constant 45° the celestial sun also uses (table `0xce8d0c`), so
-    /// a moon shadow falls along the same compass line a midday sun shadow does, only from a lower
-    /// and slower-moving elevation. That is the reference's own geometry, not an approximation
-    /// here.
-    ///
-    /// Exposed beside [`Self::celestial_dir`] and for the same reason: the shadow rig lives in
-    /// `benilla-app` and must aim at the same body the light packer is weighting.
-    pub fn moon_dir(&self) -> Vec3 {
-        self.moon_dir_white
     }
 
     /// Per-kind **water swatch endpoints**: `(shallow_rgb, deep_rgb, shallow_alpha, deep_alpha)`. These
@@ -263,21 +232,18 @@ pub enum ClockSource {
 pub struct WorldTime {
     /// Minute of the game day (`0..1440`), for the `Light.dbc` sample, the clock and the log.
     pub minute: u32,
-    /// The same, fractional, so the sun and moons glide rather than step each game minute.
+    /// The same, fractional, so the sun and the moon glide rather than step each game minute.
     pub minute_f: f32,
-    /// The continuous day count for moon02's phase clock (days plus day fraction, unwrapped).
-    pub day: f64,
     /// Whether a real clock has landed; `false` means the noon fallback (`ClockSource::Fallback`).
     pub live: bool,
 }
 
 impl Default for WorldTime {
-    /// Noon, half a day in, not live.
+    /// Noon, not live.
     fn default() -> Self {
         Self {
             minute: 720,
             minute_f: 720.0,
-            day: 0.5,
             live: false,
         }
     }
@@ -288,6 +254,8 @@ impl Default for WorldTime {
 pub struct GameClock {
     /// Minute of the game day (`0..1440`) being rendered.
     pub minute: u32,
+    /// The same, fractional, so the sun and the moon glide rather than step each game minute.
+    pub minute_f: f32,
     pub source: ClockSource,
 }
 
@@ -317,6 +285,7 @@ impl Plugin for LightingPlugin {
         // Readers of the resolve run after it.
         configure_lighting_sets(app);
         app.init_resource::<WowLighting>()
+            .init_resource::<Sky>()
             .init_resource::<DrySky>()
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()
@@ -325,7 +294,15 @@ impl Plugin for LightingPlugin {
             .add_systems(Startup, setup_lighting.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (update_time_lighting, apply_sky_backdrop, update_dry_sky)
+                // The zone's light and the clock, then the Model's sky, then the renderer feeder
+                // delivers the sun and the moon (step M4a) before any reader runs.
+                (
+                    update_time_lighting,
+                    sky::update_sky,
+                    global_light::describe_sky,
+                    apply_sky_backdrop,
+                    update_dry_sky,
+                )
                     .chain()
                     .in_set(LightingResolveSet)
                     // The storm blend reads this frame's weather densities.
@@ -341,7 +318,8 @@ impl Plugin for LightingPlugin {
             .add_systems(
                 Update,
                 fog_model::update_fog_model
-                    .after(update_time_lighting)
+                    // It reads the sun the feeder delivered this frame.
+                    .after(global_light::describe_sky)
                     .in_set(LightingResolveSet),
             );
         // The shared light buffer, packed after the resolve and uploaded in the render world.
@@ -403,6 +381,10 @@ mod ordering_tests {
         /// Readers already after the resolve by schedule: file, reason.
         const ALLOWED: &[(&str, &str)] = &[
             (
+                "lighting/sky.rs",
+                "update_sky is .chain()ed onto the resolve (step M4a)",
+            ),
+            (
                 "lighting/resolve.rs",
                 "apply_sky_backdrop is .chain()ed onto the resolve",
             ),
@@ -422,7 +404,7 @@ mod ordering_tests {
             // MONKEY (fog)
             (
                 "lighting/fog_model.rs",
-                "update_fog_model: in the resolve set, .after(update_time_lighting)",
+                "update_fog_model: in the resolve set, .after(global_light::describe_sky)",
             ),
             // MONKEY (daylight fixtures / portal bleed): both systems are PostUpdate.
             (

@@ -50,8 +50,8 @@ use formats::ModelBlend;
 // this one directional light is aimed at. Imported rather than mirrored so the aim and the packed
 // weight can never disagree about which map the receivers are reading.
 use benilla_world::lighting::{
-    moon_shadow_weight, sun_shadow_strength, MoonShadowStrength, ShadowBody, ShadowDistance,
-    ShadowFilterGaussian, ShadowHandover, WowLighting,
+    moon_shadow_weight, sun_shadow_strength, MoonShadowStrength, SceneLight, ShadowBody,
+    ShadowDistance, ShadowFilterGaussian, ShadowHandover,
 };
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
@@ -200,14 +200,6 @@ const SHADOW_REACH_CAP: f32 = 120.0;
 /// (~9,300 units out). Held between snaps the basis is bit-stable; only the shadow basis steps.
 const SUN_SNAP_RADIANS: f32 = 8.0e-4;
 
-/// The daytime elevation band (radians above the horizon) the shadow sun is clamped to. The visible
-/// celestial sun sweeps roughly −10°..+85° and dips below the horizon at night; unclamped that would
-/// INVERT the shadow (a set sun's travel points upward) or DEGENERATE the `looking_to` basis at high
-/// noon (travel nearly ∥ up). Pinning to ~18°..65° keeps shadows visible, right-way-up and bounded
-/// while the AZIMUTH still tracks the real sun — so shadows sweep through the day ("moving sun").
-const MIN_SHADOW_SUN_ELEVATION: f32 = 0.314; // ~18°
-const MAX_SHADOW_SUN_ELEVATION: f32 = 1.134; // ~65°
-
 fn shadow_reach_extension(sun_travel: Vec3) -> f32 {
     // `sun_travel` is the direction the light TRAVELS (downward): -y is the vertical drop.
     let down = -sun_travel.y;
@@ -238,34 +230,13 @@ fn sun_snap_due(held: Option<Vec3>, live: Vec3) -> bool {
     }
 }
 
-/// The shadow sun's TRAVEL direction (light propagation — points AWAY from the sun) from the visible
-/// celestial TO-sun direction, elevation clamped to [`MIN_SHADOW_SUN_ELEVATION`,
-/// `MAX_SHADOW_SUN_ELEVATION`]. Azimuth is preserved so shadows sweep with the real sun; only the
-/// height is tamed so a set/zenith sun can't invert or degenerate the basis.
-///
-/// MONKEY (moon shadows): the MOON is aimed through this same function, unchanged. The clamp is
-/// exactly what a moonrise needs — the white moon climbs from −10° through 0° to +55°, and an
-/// unclamped basis at 1° of elevation stretches the cascade's footprint toward the horizon until
-/// every shadow in it is a smear. The moon also has no separate azimuth problem to solve: its
-/// bearing is the SAME constant 45° the celestial sun uses (`daynight::moon_direction`), so a moon
-/// shadow falls along a midday sun shadow's compass line, only longer.
-fn shadow_sun_travel(to_sun: Vec3) -> Vec3 {
-    let s = to_sun.normalize_or_zero();
-    if s == Vec3::ZERO {
-        return Vec3::NEG_Z;
-    }
-    let horizontal = Vec3::new(s.x, 0.0, s.z);
-    let bearing = if horizontal.length() > 1e-4 {
-        horizontal.normalize()
-    } else {
-        Vec3::NEG_Z
-    };
-    let elevation =
-        s.y.clamp(-1.0, 1.0)
-            .asin()
-            .clamp(MIN_SHADOW_SUN_ELEVATION, MAX_SHADOW_SUN_ELEVATION);
-    let to_sun_clamped = bearing * elevation.cos() + Vec3::Y * elevation.sin();
-    -to_sun_clamped
+/// The light's TRAVEL direction (it points away from the body) from the delivered direction toward
+/// the sun or the moon (`FrameLight`, step M4a). Nothing is clamped: a low sun casts long shadows,
+/// out to the shadow distance. Neither body's path reaches the zenith (peaks 55° and 45°), so the
+/// `looking_to` basis never degenerates; a body under the horizon casts at weight 0. An empty
+/// record (no sky delivered yet) aims straight north.
+fn shadow_travel(to_body: Vec3) -> Vec3 {
+    -to_body.normalize_or(Vec3::Z)
 }
 
 /// Marks a layer-31 caster mesh (either lane's). Kept for teardown/inspection symmetry.
@@ -463,7 +434,7 @@ fn apply_shadow_quality(
 fn manage_rig(
     state: Res<State<ClientState>>,
     video: Res<VideoConfig>,
-    lighting: Res<WowLighting>,
+    scene: Res<SceneLight>,
     time: Res<Time>,
     mut handover: ResMut<ShadowHandover>,
     mut demand: ResMut<ShadowDemand>,
@@ -501,10 +472,11 @@ fn manage_rig(
     demand.0 = false;
     // MONKEY (moon shadows): publish zero immediately on a body change. Only the actual write
     // below acknowledges the basis; fresh spawns may need a deferred-command frame to get here.
-    let sun_w = sun_shadow_strength(lighting.celestial_dir().y);
+    let (to_sun, to_moon) = (scene.to_sun(), scene.to_moon());
+    let sun_w = sun_shadow_strength(to_sun.y);
     handover.request(
         sun_w,
-        moon_shadow_weight(lighting.celestial_dir().y, lighting.moon_dir().y),
+        moon_shadow_weight(to_sun.y, to_moon.y),
         moon_strength.0,
         wanted,
         time.delta_secs(),
@@ -544,7 +516,7 @@ fn manage_rig(
         *handover = ShadowHandover::default();
         handover.request(
             sun_w,
-            moon_shadow_weight(lighting.celestial_dir().y, lighting.moon_dir().y),
+            moon_shadow_weight(to_sun.y, to_moon.y),
             moon_strength.0,
             wanted,
             0.0,
@@ -628,11 +600,7 @@ fn manage_rig(
     // The published weight stays zero across the write and its propagation frame, including a
     // noon-to-midnight jump, login and a strength-zero-to-enabled transition at midnight.
     let aim_at_moon = handover.wanted == Some(ShadowBody::Moon);
-    let sun_direction = shadow_sun_travel(if aim_at_moon {
-        lighting.moon_dir()
-    } else {
-        lighting.celestial_dir()
-    });
+    let sun_direction = shadow_travel(if aim_at_moon { to_moon } else { to_sun });
     // MONKEY (sun shadow perf): `shadowCasterReach` scales BOTH reaches by the same factor, after
     // the reach law rather than inside it — the law's terms (resolve range, rebuild margin, the
     // sun-elevation extension) each mean something, and a dial that rewrote one of them would
@@ -895,9 +863,8 @@ fn append_skinned(
 mod tests {
     use super::{
         append_triangles, casts_realtime_shadow, clamp_shadow_map_size, shadow_reach_extension,
-        shadow_sun_travel, static_collection_reach, sun_snap_due, RebuildRate,
-        DEFAULT_SHADOW_DISTANCE, DEFAULT_SHADOW_MAP_SIZE, MAX_CASTER_HEIGHT,
-        MAX_SHADOW_SUN_ELEVATION, MIN_SHADOW_SUN_ELEVATION, SHADOW_MAP_SIZES, SHADOW_REACH_CAP,
+        shadow_travel, static_collection_reach, sun_snap_due, RebuildRate, DEFAULT_SHADOW_DISTANCE,
+        DEFAULT_SHADOW_MAP_SIZE, MAX_CASTER_HEIGHT, SHADOW_MAP_SIZES, SHADOW_REACH_CAP,
         STATIC_REBUILD_STEP, SUN_SNAP_RADIANS,
     };
     use benilla_world::model_render::ModelKind;
@@ -949,30 +916,27 @@ mod tests {
         ));
     }
 
+    /// Step M4a: the rig aims along the delivered body, unclamped: a low sun's light travels
+    /// nearly level (long shadows), and the bearing is the body's own.
     #[test]
-    fn the_moving_sun_is_clamped_in_elevation_but_keeps_its_bearing() {
-        // A SET sun (to-sun below the horizon) is lifted to the floor; travel still points DOWN.
-        let set = Vec3::new(0.6, -0.5, 0.6).normalize();
-        let t = shadow_sun_travel(set);
-        assert!(t.y < 0.0, "travel points down even for a set sun");
+    fn the_shadow_travels_straight_away_from_the_body() {
+        let low = Vec3::new(1.0, 0.05, 0.0).normalize();
+        let t = shadow_travel(low);
         assert!(
-            ((-t.y).asin() - MIN_SHADOW_SUN_ELEVATION).abs() < 1e-3,
-            "a set sun is pinned to the floor elevation"
+            (t + low).length() < 1e-6,
+            "travel is exactly away from the body"
         );
-        // A near-ZENITH sun is capped so `looking_to(travel, Y)` never degenerates.
-        let high = Vec3::new(0.02, 0.999, 0.02).normalize();
-        assert!(
-            ((-shadow_sun_travel(high).y).asin() - MAX_SHADOW_SUN_ELEVATION).abs() < 1e-2,
-            "a near-zenith sun is capped at the ceiling elevation"
-        );
-        // AZIMUTH preserved: a sun bearing due +X throws its travel toward -X.
         let east = Vec3::new(1.0, 0.4, 0.0).normalize();
-        let te = shadow_sun_travel(east);
+        let te = shadow_travel(east);
         assert!(
-            te.x < 0.0 && te.z.abs() < 1e-3,
-            "travel points away from the sun's horizontal bearing"
+            te.x < 0.0 && te.z.abs() < 1e-6,
+            "a body in the east throws shadows west"
         );
-        assert_eq!(shadow_sun_travel(Vec3::ZERO), Vec3::NEG_Z);
+        assert_eq!(
+            shadow_travel(Vec3::ZERO),
+            Vec3::NEG_Z,
+            "no record yet: north"
+        );
     }
 
     /// MONKEY (moon shadows): the RIG's half of the hand-over — WHICH body the one directional
@@ -987,10 +951,8 @@ mod tests {
     /// aiming side of the same contract, and the reason the two are not one test is that the aim
     /// lives in this crate and the weights in that one.)
     ///
-    /// The third assertion is the one a reviewer should look at hardest: a moon at or under the
-    /// horizon must still produce a DOWNWARD, elevation-clamped basis. Unclamped, a moonrise aim
-    /// either inverts (a below-horizon body's travel points up, so every shadow falls the wrong
-    /// way) or stretches the cascade's footprint toward the horizon until the map resolves nothing.
+    /// The third assertion: a moon under the horizon is aimed straight away from itself (its
+    /// light would travel upward), which is harmless only because its weight is 0 there.
     #[test]
     fn the_rig_hands_over_to_the_moon_only_where_neither_body_casts() {
         use benilla_world::lighting::{moon_shadow_weight, sun_shadow_strength};
@@ -1019,13 +981,13 @@ mod tests {
         );
         // A high midnight moon does cast, and at full weight (the strength dial scales it later).
         assert_eq!(moon_shadow_weight(sun_down, 0.82), 1.0);
-        // The aim itself: a below-horizon moon still travels DOWN, pinned at the floor elevation —
-        // the same treatment `shadow_sun_travel` gives a set sun.
-        let t = shadow_sun_travel(Vec3::new(0.7, moon_under, 0.7).normalize());
-        assert!(t.y < 0.0, "a moonrise basis still points down");
-        assert!(
-            ((-t.y).asin() - MIN_SHADOW_SUN_ELEVATION).abs() < 1e-3,
-            "a low moon is pinned to the floor elevation, so its shadows cannot smear to the horizon"
+        // The aim itself: a below-horizon moon's light travels upward, so it must not cast.
+        let t = shadow_travel(Vec3::new(0.7, moon_under, 0.7).normalize());
+        assert!(t.y > 0.0, "an unclamped aim at a set moon points up");
+        assert_eq!(
+            moon_shadow_weight(sun_down, moon_under),
+            0.0,
+            "…and casts nothing there"
         );
     }
 

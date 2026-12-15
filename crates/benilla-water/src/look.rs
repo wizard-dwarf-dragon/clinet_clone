@@ -386,7 +386,12 @@ pub(crate) struct LookSources<'w, 's> {
 impl LookSources<'_, '_> {
     /// This frame's look block ([`look_lanes`]) under `light`, whose dome rows are `dome`
     /// (`sky::dome_uniforms`).
-    pub(crate) fn lanes(&mut self, light: &WowLighting, dome: &[Vec4; 7]) -> [f32; LOOK_FLOATS] {
+    pub(crate) fn lanes(
+        &mut self,
+        light: &WowLighting,
+        scene: &benilla_world::lighting::SceneLight,
+        dome: &[Vec4; 7],
+    ) -> [f32; LOOK_FLOATS] {
         let ripple = self.ripple.as_deref().copied().unwrap_or_default();
         let bias = self.bias.iter().next().map_or(0.0, |b| b.0);
         // The owner's transparency, live from the debug panel: the clarity and the authored floor.
@@ -400,7 +405,7 @@ impl LookSources<'_, '_> {
             depth_falloff: falloff,
             ..self.look.body.clone()
         };
-        let body = body_lanes(light, dome, &look);
+        let body = body_lanes(light, scene.direct_travel(), scene.to_sun(), dome, &look);
         let target = self
             .camera
             .iter()

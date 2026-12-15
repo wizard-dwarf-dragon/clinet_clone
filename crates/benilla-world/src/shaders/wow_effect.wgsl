@@ -150,7 +150,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Premultiplied in gamma, so stacked quads sum like the reference's bytes.
     // MONKEY (post): boost before the additive framebuffer blend, never after the stack.
     return vec4<f32>(emissive_hook::emissive_boost(
-        rgb * c.a, emissive_hook::EMISSIVE_PARTICLE_ADD, scene::glow_marker(), 1.0), 0.0);
+        rgb * c.a, emissive_hook::EMISSIVE_PARTICLE_ADD, scene::glow_tier(), 1.0), 0.0);
 #else
 #ifdef BLEND_OPAQUE
     return vec4<f32>(rgb, 1.0);

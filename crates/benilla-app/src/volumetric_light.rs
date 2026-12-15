@@ -34,7 +34,7 @@ use crate::{
     volumetric_fog::FogLabel,
 };
 use benilla_world::{
-    lighting::{moon_light_intensity, ShadowHandover, WorldTime, WowLighting},
+    lighting::{moon_light_intensity, SceneLight, ShadowHandover, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -200,12 +200,13 @@ impl Plugin for VolumetricLightPlugin {
 /// function IS the hand-over policy, so asking it is how the two lanes cannot disagree.
 pub(crate) fn light_body(
     lighting: &WowLighting,
+    scene: &SceneLight,
     handover: &ShadowHandover,
     moon_gain: f32,
 ) -> Option<(Vec3, Vec3)> {
     if handover.weight > 0.0 {
         // The sun: its lane weight already carries the elevation ramp and the hand-over ramp.
-        let dir = lighting.celestial_dir().normalize_or_zero();
+        let dir = scene.to_sun().normalize_or_zero();
         let colour = Vec3::from_array(lighting.diffuse).lerp(Vec3::ONE, 0.5)
             * (SUN_SHAFT_GAIN * handover.weight.clamp(0.0, 1.0));
         return (dir != Vec3::ZERO).then_some((dir, colour));
@@ -214,13 +215,8 @@ pub(crate) fn light_body(
     if ramp <= 0.0 {
         return None;
     }
-    let dir = lighting.moon_dir().normalize_or_zero();
-    let intensity = moon_light_intensity(
-        moon_gain,
-        lighting.celestial_dir().y,
-        dir.y,
-        lighting.storm(),
-    );
+    let dir = scene.to_moon().normalize_or_zero();
+    let intensity = moon_light_intensity(moon_gain, scene.to_sun().y, dir.y, lighting.storm());
     (intensity > 0.0 && dir != Vec3::ZERO)
         .then(|| (dir, MOON_TINT * (MOON_SHAFT_GAIN * intensity * ramp)))
 }
@@ -251,6 +247,7 @@ fn update_views(
     override_tier: Res<VolLightOverride>,
     tune: Option<Res<VolLightTune>>,
     lighting: Res<WowLighting>,
+    scene: Res<SceneLight>,
     handover: Res<ShadowHandover>,
     clock: Res<WorldTime>,
     weather: Res<WeatherState>,
@@ -272,7 +269,7 @@ fn update_views(
     let strength = video.volumetric_light_strength.clamp(0.0, 2.0);
     let rig_live = suns.iter().any(|sun| sun.shadows_enabled);
     let body = (tier > 0 && strength > 0.0 && rig_live && interior.0.is_none())
-        .then(|| light_body(&lighting, &handover, video.moon_light))
+        .then(|| light_body(&lighting, &scene, &handover, video.moon_light))
         .flatten();
     for (entity, camera, mut camera3d, old) in &mut cameras {
         let Some((dir, colour)) = body.filter(|_| camera.is_active) else {
@@ -728,9 +725,10 @@ mod tests {
     #[test]
     fn the_sun_body_fades_with_its_lane_weight_and_none_casts_nothing() {
         let lighting = WowLighting::default();
-        // The default lighting has no celestial direction: nothing to scatter.
-        assert!(light_body(&lighting, &handover_sun(1.0), 1.0).is_none());
-        assert!(light_body(&lighting, &handover_sun(0.0), 1.0).is_none());
+        // No sky delivered yet: no direction, nothing to scatter.
+        let scene = SceneLight::default();
+        assert!(light_body(&lighting, &scene, &handover_sun(1.0), 1.0).is_none());
+        assert!(light_body(&lighting, &scene, &handover_sun(0.0), 1.0).is_none());
     }
 
     #[test]

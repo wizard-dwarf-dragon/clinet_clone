@@ -553,7 +553,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             // The bloom window gain lifts only this light term, before fog.
             if ((in.word & sb::BLOOM_WINDOW) != 0u) {
                 sidn_e = emissive_hook::emissive_boost(
-                    sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_marker(), 1.0);
+                    sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_tier(), 1.0);
             }
         }
         rgb = gx_lit(albedo, in, n_lit, gn.alpha, cavity, world_shadow, terms.y, terms.z, sidn_e);

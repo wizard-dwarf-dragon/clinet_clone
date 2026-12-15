@@ -117,6 +117,7 @@ const FLARE_RAYS_PER_FRAME: u32 = 2;
 /// shade a surface elsewhere.
 pub(super) fn publish_sun_visibility(
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     mut gate: FlareGate,
     mut vis: ResMut<super::SunVisibility>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
@@ -124,7 +125,7 @@ pub(super) fn publish_sun_visibility(
     let Some(cam_gt) = cam.iter().next() else {
         return;
     };
-    let to_light = light.celestial_dir.normalize_or_zero();
+    let to_light = scene.to_sun().normalize_or_zero();
     if to_light == Vec3::ZERO {
         return;
     }
@@ -147,6 +148,7 @@ pub(super) fn publish_sun_visibility(
 /// so the glint holds while the sun is up and the flare has ramped out.
 pub(super) fn publish_sun_glint_visibility(
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     mut gate: FlareGate,
     mut vis: ResMut<super::SunGlintVisibility>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
@@ -154,7 +156,7 @@ pub(super) fn publish_sun_glint_visibility(
     let Some(cam_gt) = cam.iter().next() else {
         return;
     };
-    let to_light = light.celestial_dir.normalize_or_zero();
+    let to_light = scene.to_sun().normalize_or_zero();
     if to_light == Vec3::ZERO {
         return;
     }
@@ -175,12 +177,12 @@ pub(super) fn publish_sun_glint_visibility(
 /// Publish [`super::MoonVisibility`]: the moon is up and cloud is not over it, slewed like the sun.
 pub(super) fn publish_moon_visibility(
     time: Res<Time>,
-    light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     clouds: Res<CloudCoverage>,
     mut vis: ResMut<super::MoonVisibility>,
     mut env: Local<f32>,
 ) {
-    let to_moon = light.moon_dir_white.normalize_or_zero();
+    let to_moon = scene.to_moon().normalize_or_zero();
     let target = if to_moon == Vec3::ZERO {
         0.0
     } else {
@@ -276,7 +278,7 @@ fn submersion_glare_fade(depth: f32) -> f32 {
 }
 
 /// The weather alpha seed (`0x6d2c74`): with `bcc > 0` the recompute writes `floor(255·(1−bcc))`
-/// over all five body alpha bytes, moon02's included; clear weather leaves them alone.
+/// over every body's alpha byte; clear weather leaves them alone.
 fn celestial_alpha_seed(bcc: f32) -> Option<f32> {
     (bcc > 0.0).then(|| (255.0 * (1.0 - bcc.min(1.0))).floor() / 255.0)
 }
@@ -339,6 +341,7 @@ impl FlareGate<'_, '_> {
 pub(super) fn follow_sun(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
@@ -347,8 +350,8 @@ pub(super) fn follow_sun(
     let Some((cam_gt, proj)) = cam.iter().next() else {
         return;
     };
-    // The visible sun, which rises and sets, not the near-fixed lighting sun.
-    let to_light = light.celestial_dir.normalize_or_zero();
+    // The one sun (step M4a), as delivered this frame.
+    let to_light = scene.to_sun().normalize_or_zero();
     if to_light == Vec3::ZERO {
         return;
     }
@@ -431,12 +434,13 @@ pub(super) fn follow_sun(
     }
 }
 
-/// Place the white moon (azimuth 45°) and its glare, tinted by the same broadcast, and moon02. The
+/// Place the moon and its glare, tinted by the same broadcast. The
 /// disc is the unit quad × 1.75 × the size curve (`0xce8c8c`: 1.5× at the horizon, 1× overhead);
 /// the glare is 2.0 × that curve at `lerp(0.1, 1, f)` × the envelope, dark until 22:45.
 pub(super) fn follow_moons(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
+    scene: Res<crate::lighting::SceneLight>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
@@ -455,7 +459,7 @@ pub(super) fn follow_moons(
     let tint = benilla_assets::quant255(light.celestial_tint);
     let seed = celestial_alpha_seed(light.storm_bcc);
     // One envelope, along the white moon's ray, the only glare; its dnCurve is 0 until 22:45.
-    let to_white = light.moon_dir_white.normalize_or_zero();
+    let to_white = scene.to_moon().normalize_or_zero();
     let env30 = if to_white == Vec3::ZERO {
         0.0
     } else {
@@ -475,11 +479,7 @@ pub(super) fn follow_moons(
         )
     };
     for (mut tf, mut gt, moon, mat) in &mut sprites {
-        // moon02 rides its own phase-precessed bearing; the disc and glare share the white moon's.
-        let to_moon = match moon.part {
-            MoonPart::Moon02 => light.moon_dir_02.normalize_or_zero(),
-            _ => to_white,
-        };
+        let to_moon = to_white;
         if to_moon == Vec3::ZERO {
             continue;
         }
@@ -506,29 +506,6 @@ pub(super) fn follow_moons(
                     },
                     |m| {
                         m.base.base_color = color;
-                        m.extension.span = span;
-                        m.extension.fade.w = fade_w;
-                    },
-                );
-            }
-            MoonPart::Moon02 => {
-                // Base ×1.0 on its own phase clock. Its colour (`0xce98a4`) is never written, black
-                // at alpha 0, but the weather seed lands on its alpha byte, a faint dark disc
-                // (`0x6d2c74`); the span still drives its wedge in the horizon band.
-                tf.translation = cam_pos + to_moon * dist;
-                let size = if hidden {
-                    0.0
-                } else {
-                    SUN_SIZE * light.moon02_disc_scale
-                };
-                tf.scale = Vec3::splat(size * dist);
-                let span = quant_span(disc_span(to_moon.y, size));
-                let fade_w = benilla_assets::quantize(seed.unwrap_or(0.0), 255.0);
-                benilla_assets::write_gated(
-                    &mut mats,
-                    &mat.0,
-                    |m| m.extension.span != span || m.extension.fade.w != fade_w,
-                    |m| {
                         m.extension.span = span;
                         m.extension.fade.w = fade_w;
                     },
@@ -653,11 +630,14 @@ mod tests {
         // Dry (depth 0), where the submersion fade is the exact identity.
         app.init_resource::<crate::liquid::SubmergedEye>();
         app.insert_resource(WowLighting {
-            moon_dir_white: dir,
             moon_disc_scale: 1.0,
             celestial_tint: [1.0, 1.0, 1.0],
             ..default()
         });
+        // The moon as the renderer feeder delivers it.
+        let mut scene = crate::lighting::SceneLight::default();
+        scene.frame.moon.direction = dir.to_array();
+        app.insert_resource(scene);
         app.insert_resource(Assets::<AdtTile>::default());
         let mut mats = Assets::<CelestialMaterial>::default();
         let mat = mats.add(CelestialMaterial {

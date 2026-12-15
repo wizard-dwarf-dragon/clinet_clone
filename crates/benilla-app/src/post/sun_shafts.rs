@@ -5,7 +5,11 @@
 
 use super::bloom::BloomLabel;
 use crate::video::VideoConfig;
-use benilla_world::{lighting::WowLighting, view::WorldCamera, wmo_portal::CameraInteriorClaim};
+use benilla_world::{
+    lighting::{SceneLight, WowLighting},
+    view::WorldCamera,
+    wmo_portal::CameraInteriorClaim,
+};
 // MONKEY (leftovers): LightSkybox flag 0x8.
 use benilla_world::skybox::CameraSkybox;
 use bevy::{
@@ -87,6 +91,7 @@ fn update_views(
     mut commands: Commands,
     video: Res<VideoConfig>,
     lighting: Res<WowLighting>,
+    scene: Res<SceneLight>,
     interior: Res<CameraInteriorClaim>,
     sky: Option<Res<CameraSkybox>>,
     mut cameras: Query<
@@ -101,7 +106,7 @@ fn update_views(
         With<WorldCamera>,
     >,
 ) {
-    let to_sun = lighting.celestial_dir().normalize_or_zero();
+    let to_sun = scene.to_sun().normalize_or_zero();
     // MONKEY (leftovers): a `0x8` sky forces the shafts: its weight lifts the daylight ramp, so
     // a low or just-set sun keeps full shafts (a sun far below the horizon still ends them).
     let force = sky.map_or(0.0, |s| s.flag_weight(formats::SKYBOX_FORCE_SUN_SHAFTS));

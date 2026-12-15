@@ -20,7 +20,7 @@ pub type CelestialMaterial = ExtendedMaterial<StandardMaterial, CelestialExt>;
 /// The shader's controls. `fade`: `.x` the horizon ramp slope in sin-elevation
 /// ([`DISC_HORIZON_FADE`]); `.y` a brightness on RGB, 1.0; `.z` 0 for a disc, 1 for a glare,
 /// which never routes `0x6d1960`; `.w` the disc colour's alpha byte above the band, 1.0 from the
-/// 0xFF broadcast and 0 for moon02, whose colour has no writer (`0xce98a4`). Under weather `.w`
+/// 0xFF broadcast. Under weather `.w`
 /// takes the alpha seed `floor(255·(1−bcc))/255` (`0x6d2c74`), `bcc = min(1, density·4)`. The
 /// reference's per-vertex fade is interpolated across [`CelestialExt::span`].
 #[derive(Asset, AsBindGroup, Clone, TypePath, Default)]

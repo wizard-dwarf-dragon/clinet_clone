@@ -420,7 +420,8 @@ fn bound_chroma(e: [f32; 3], chroma: f32) -> [f32; 3] {
     e.map(|x| y * (1.0 + chroma * (x / y.max(1e-4) - 1.0)))
 }
 
-/// The body's illuminant: the dome's irradiance and the lighting sun's, each through the
+/// The body's illuminant: the dome's irradiance and the direct light's (`sun_dir` its travel,
+/// `to_sun` the direction toward the sun, for the night weight), each through the
 /// surface's Fresnel, scaled to the luminance of the terrain's own open-sky light
 /// (`clamp(ambient + diffuse·μ_s)`, decoded); the body keeps `illum_chroma` of their chroma by day
 /// and all of it with the celestial sun below the horizon. Foam's parts carry each part's
@@ -430,7 +431,7 @@ pub fn body_light(
     ambient: [f32; 3],
     diffuse: [f32; 3],
     sun_dir: Vec3,
-    celestial_dir: Vec3,
+    to_sun: Vec3,
     dome: &[Vec4; 7],
     look: &BodyLook,
 ) -> BodyLight {
@@ -442,7 +443,7 @@ pub fn body_light(
         std::array::from_fn(|c| (ambient[c] + diffuse[c] * mu_s).clamp(0.0, 1.0));
     let total: [f32; 3] = std::array::from_fn(|c| e_sky[c] + e_sun[c]);
     let k_e = (luma(dec3(lit_open)) / luma(total).max(1e-4)).clamp(0.25, 16.0);
-    let night = 1.0 - smoothstep(-0.10, 0.05, celestial_dir.normalize_or_zero().y);
+    let night = 1.0 - smoothstep(-0.10, 0.05, to_sun.normalize_or_zero().y);
     let chroma = look.illum_chroma + (1.0 - look.illum_chroma) * night;
     let (e_sky_raw, e_sun_raw) = (e_sky.map(|x| x * k_e), e_sun.map(|x| x * k_e));
     let (e_sky, e_sun) = (
@@ -494,7 +495,15 @@ pub fn body_lift(a_g: [f32; 3], lift: f32) -> [f32; 3] {
 
 /// The body rows (`WaterBody`): each kind's optics from the clear-noon swatch (the ramp turbidity
 /// in the foam rows' spare lanes), the illuminant and the look's knobs.
-pub fn body_lanes(light: &WowLighting, dome: &[Vec4; 7], look: &BodyLook) -> [f32; BODY_FLOATS] {
+/// `travel` is the direct light's travel direction and `to_sun` the direction toward the sun, both
+/// as delivered in `FrameLight` (`SceneLight::direct_travel`, `SceneLight::to_sun`).
+pub fn body_lanes(
+    light: &WowLighting,
+    travel: Vec3,
+    to_sun: Vec3,
+    dome: &[Vec4; 7],
+    look: &BodyLook,
+) -> [f32; BODY_FLOATS] {
     let optics = |kind: LiquidKind| {
         let (shallow, deep, alpha, _) = light.water_colors_noon(kind);
         kind_optics(shallow, deep, alpha, kind == LiquidKind::Ocean, look)
@@ -513,14 +522,7 @@ pub fn body_lanes(light: &WowLighting, dome: &[Vec4; 7], look: &BodyLook) -> [f3
         let [r, g, b] = o.sigma_abs;
         [r, g, b, o.sigma_turb]
     };
-    let e = body_light(
-        light.ambient,
-        light.diffuse,
-        light.sun_dir,
-        light.celestial_dir,
-        dome,
-        look,
-    );
+    let e = body_light(light.ambient, light.diffuse, travel, to_sun, dome, look);
     let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
     let rows: [[f32; 4]; 10] = [
         sig(still),
@@ -1000,9 +1002,8 @@ mod tests {
             );
         }
         assert_eq!(cases[2].sun_share, 0.0);
-        let mut light = WowLighting::default();
-        light.sun_dir = Vec3::ZERO;
-        let lanes = body_lanes(&light, &[Vec4::ZERO; 7], &look);
+        let light = WowLighting::default();
+        let lanes = body_lanes(&light, Vec3::ZERO, Vec3::ZERO, &[Vec4::ZERO; 7], &look);
         assert!(lanes.iter().all(|x| x.is_finite()), "{lanes:?}");
     }
 
@@ -1265,9 +1266,13 @@ mod tests {
         let mut light = WowLighting::default();
         light.ambient = ambient;
         light.diffuse = diffuse;
-        light.sun_dir = sun;
-        light.celestial_dir = Vec3::new(0.0, 1.0, 0.1);
-        let lanes = body_lanes(&light, &dome, &BodyLook::default());
+        let lanes = body_lanes(
+            &light,
+            sun,
+            Vec3::new(0.0, 1.0, 0.1),
+            &dome,
+            &BodyLook::default(),
+        );
         let row = |i: usize| -> [f32; 4] { lanes[4 * i..4 * i + 4].try_into().unwrap() };
         assert_eq!(row(4), [0.615, 0.5, 0.22, 0.25]);
         assert_eq!(row(5), [1.0, 0.01, 1.0, 1.0]);
@@ -1282,7 +1287,7 @@ mod tests {
                 floor_refog,
                 ..BodyLook::default()
             };
-            let toggled = body_lanes(&light, &dome, &look);
+            let toggled = body_lanes(&light, sun, Vec3::new(0.0, 1.0, 0.1), &dome, &look);
             assert_eq!(
                 toggled[22..24],
                 want,

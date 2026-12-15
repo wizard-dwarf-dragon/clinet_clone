@@ -98,7 +98,7 @@ classDiagram
         <<WGSL module>>
         settings()
         ambient() sun_color() sun_specular()
-        to_sun() sun_travel() sun_on() night() glow_marker()
+        to_sun() sun_travel() sun_on() night() glow_tier()
         sun_shadow_weight() moon_shadow_weight() shadow_reach()
         far_clip()
         fog() room_fog() fog_for(in_room)
@@ -494,7 +494,7 @@ that lights the world starts to rise and set.
 2. **Sunrise and sunset**, one pair of times for the whole world: where the game's own visible-sun
    table crosses the horizon, **about 06:10 and 20:30**. Per-zone light tables would make the sun
    jump at zone borders.
-3. **The moon** takes the same path, half a day behind (so it is always full), peaking about 45°.
+3. **The moon** takes the same path, half a turn behind (so it is always full), peaking about 45°.
    It is always on: no switch.
 4. **Low in the sky, both dim and redden** by one air rule (below).
 5. **Night before step H:** until H brings eye adaptation, the moon's brightness is **WoW's own
@@ -579,7 +579,7 @@ classDiagram
         shadow rig, discs, shafts
     }
     Sky ..> World : reads the server time
-    Sky ..> SkyPath : one path, moon half a day behind
+    Sky ..> SkyPath : one path, moon half a turn behind
     Sky *-- SkyBody : sun, moon
     Sky ..> ZoneLight : reads the colours
     SceneSnapshot ..> Sky : reads
@@ -606,7 +606,7 @@ In plain words:
   decides nothing.
 - **`SkyPath` is the one path.** It rises in the east at sunrise and sets in the west at sunset.
   Its height follows a smooth curve, peaking at noon about 55° above the southern horizon (45° for
-  the moon). The moon uses the same path, shifted by half a day.
+  the moon). The moon uses the same path, half a turn behind.
 - **The air rule lives in `Sky`.** Light coming through more air loses more blue than red. The
   amount of air depends only on how high the body is (the standard air-mass formula), and
   each colour has its own loss (plain Beer–Lambert, using the textbook values for clean air). One
@@ -699,7 +699,7 @@ In plain words:
   snapshot, then delivers through the door. The renderer reads only what it is handed.
 - **The shadow rig and the discs read the delivered record**, not the Model: the same sun the
   shaders get, in the same frame.
-- **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a day
+- **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a turn
   apart, so at most one is up. The hand-over between them stays as a short ramp (a map swap
   needs it), but no longer decides by the clock.
 - **Honest about today:** the door is not built yet (it comes with the Appearance step). Until
@@ -760,6 +760,21 @@ against the step before.
 **Honest about M4a alone:** between M4a and M4b, nights still use today's recipe (WoW's night
 colours, dimmed by `nightGain`), but they now shine from the moon's direction instead of from a
 sun that never sets. The moon's own added light keeps its 22:00–04:00 brightness ramp until M4b.
+
+**M4a as built (2026-12-14), two temporary rules M4b replaces:**
+- *A twilight fade on each body.* The sun sets in the west as the moon rises in the east. If the
+  zone's direct colour jumped from one to the other at that moment, the light would flip across
+  the sky. So `Sky` fades each body's colour to nothing at the horizon over the same 0–12° ramp
+  the shadow hand-over uses: at dusk the sun fades out, then the moon fades in. M4b's air rule
+  (light through more air dims) replaces this fade.
+- *One direct-light slot.* Today's shaders light by one direct light. The packer fills it from
+  whichever source carries more light (the sun by day, the moon by night); the fade means only
+  one carries light at a time. The water body and the water preview read the same slot. M4b gives
+  the shaders a slot each and one law for both.
+- *The glow tier* now has its own field (row 17, `scene::glow_tier()`), and the moon02 sprite, its
+  material and its draw-order rung are gone.
+- *Old camera captures* (`capture/scenarios.rs`: the volumetric-fog sun view and two moon views)
+  were aimed at the 1.12 sky and need re-aiming before they are used again.
 
 ## The rules
 
