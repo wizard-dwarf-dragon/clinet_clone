@@ -31,6 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, at the pull request's own head (not GitHub's merge commit), so the
+          # pins check walks the pull request's own commits since its fork point.
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: System libraries
@@ -44,6 +48,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: build-check
         run: cargo test -p build-check
+      - name: pins
+        # The build check's pinned numbers only go down: none may be raised against the base branch.
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: python3 scripts/pins-only-go-down.py "$(git merge-base HEAD "origin/$BASE_REF")"
       - name: test
         run: cargo test --workspace
       - name: doc-links

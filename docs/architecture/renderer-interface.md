@@ -150,7 +150,9 @@ snapshot uses the Model's own types, and only the renderer feeder (Controller) k
 interface. `render-records` holds the **records** and depends on **neither Bevy nor wgpu**. The
 **rendering interface**, `renderer`, is its own small crate that depends on the records only. Each **adapter**
 and its engine depend on the records, **never on the interface**; the interface never depends on
-an adapter. The app's start-up code is the one place that plugs the chosen adapter in behind the
+an adapter. **Content loaders may use the records**: they fill them in general terms (a WoW
+batch or a mod's glTF material becomes a `MaterialData`), and never see the interface (decided
+2026-12-15). The app's start-up code is the one place that plugs the chosen adapter in behind the
 rendering interface. The build fails if any
 of these is broken, so the rule cannot slowly erode.
 
@@ -568,9 +570,11 @@ flowchart LR
    rows 13 and 15, and gives row 26's binning its home.
 3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
    visibility, point lights, later indirect light), never through binding numbers.
-4. Material parameters as named fields and flags in the records; the Bevy adapter translates
-   them into its own GPU bits, defined once for its Rust and its shaders.
-5. Today's Bevy materials keep drawing; the Bevy adapter translates these records into them. That
+4. Material parameters as named fields and flags in the records; the Bevy adapter (phase 2 of
+   the restructure plan) translates them into its own GPU bits, defined once for its Rust and its
+   shaders.
+5. Today's Bevy materials keep drawing; once the Bevy adapter exists, it translates these
+   records into them. That
    is what makes our own engine later a change of which adapter draws, not of what is drawn.
 
 **What M does not do:** move every old game system onto the rules. That is the gradual cleanup of
@@ -584,7 +588,8 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
    holds the records; the rendering interface gets **its own small crate**, `renderer`, so adapters depend on
    the records without being able to see the rendering interface, and the build enforces it.)
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
-   material swaps and `MeshTag` writes in game code, right after M.
+   material swaps and `MeshTag` writes in game code. Decided as "right after M"; the
+   restructure plan now places it in phase 4b.
 3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
    gets its own diagram file next to its code (like `crates/benilla-world/src/lighting/off_world.md`).
 4. **Instances are handles** (registered once, then only changes sent) and **FrameResults are

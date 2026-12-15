@@ -1,6 +1,6 @@
 # Putting rendering behind the rendering interface: the plan (option C)
 
-Status: **Plan, 2026-12-15, second draft, waiting for review.** No code. It follows our goals in
+Status: **Plan, 2026-12-15, second draft. Phases 0 to 2 approved 2026-12-15; phases 3 to 5 waiting for review.** It follows our goals in
 [goals.md](goals.md), which come first. This plan breaks the work into
 phases and steps. Every step still gets its own design (diagrams, plain English), our approval,
 its checks, and an in-game check before the next one starts.
@@ -42,13 +42,15 @@ flowchart TB
     P0 --> P1 --> P2 --> P3 --> P4 --> P5
 ```
 
-### Phase 0: guardrails (no visual change; 2 steps)
+### Phase 0: guardrails (no visual change; 3 steps)
 
-1. **The ledger.** One public document listing every known place the code breaks the
-   architecture: the review's findings (F1 to F12) and the reach-in counts (game code creating
-   Bevy meshes and materials, `MeshTag`, render layers, Bevy rendering imports outside the
-   adapter). Each row names the phase and step that removes it. A row is closed only by the
-   commit that removes the break.
+1. **The ledger** ([ledger.md](ledger.md)). One public document listing every known place the
+   code breaks the rendering architecture: the review's findings (F1 to F11), the breaks the M
+   designs list, and the reach-in counts (game code creating Bevy meshes and materials,
+   `MeshTag`, render layers, Bevy rendering imports outside the adapter). Each row names the phase
+   and step that removes it. A row is closed only by the commit that removes the break. The
+   Controller's rows join after phase 2. A separate check (`scripts/pins-only-go-down.py`) fails
+   any commit that raises the build check's pinned numbers.
 2. **The architecture test.** A check that fails the build when:
    - the records crate gains any dependency;
    - an adapter depends on the rendering interface crate, or on a game crate;
@@ -57,29 +59,47 @@ flowchart TB
      outside the adapter goes **up**. Each step may only lower the counts, and lowers the
      ratchet with it.
 
-   This is the check renderer-interface.md section 1b promised and nobody built.
+   This is the check renderer-interface.md section 1b promised; it was built in 5f13fd93.
+
+3. **The M1, M2 and M4 diagrams compared with the code**, box by box, as the M3 diagram was
+   (ledger row L5). Each difference becomes a ledger row: the diagram is the architecture, so the
+   code is what is wrong, unless a design step decides otherwise (decided 2026-12-15).
 
 Also in phase 0: correct the documents that say something untrue (status lines that say "nothing
-is built", the protocol split contradiction, the M3 diagram that does not match the code), and use
-our terms everywhere: **rendering interface**, adapter, records, feeder.
+is built", the protocol split contradiction), compare the M3 diagram with the code (each
+difference a ledger row), and use our terms everywhere: **rendering interface**, adapter,
+records, feeder.
 
-### Phase 1: the rendering interface is born (design step, then 2 to 3 build steps)
+### Phase 1: the rendering interface is born (design step, then 5 build steps)
 
-1. **Design**, diagrams first: the interface's calls (create, update and release meshes, textures,
-   materials and instances; submit the frame; render; results), how handles and results work, and
-   the records it carries. The records are cleaned of engine state: `FrameLight` loses
-   `directional_shadow` and `shadow_distance`, `PointLight` loses `shadow_slot` and gains
-   "casts shadows"; shadow costs become a `ShadowSettings` record. Every call and record is written as
-   **specification**: what it means and does, which need of the client asks for it, and nothing
-   only Bevy would understand.
-2. **Build the interface crate** (`renderer`, in `crates/view/visual/`, per our naming table) and
-   **a headless test adapter** that needs no GPU and records every call it receives.
-3. **The "calls add up" test, layer 1:** the rendering interface counts every call it passes on,
+1. **Design**, diagrams first (its own design document):
+   only the calls phase 2 uses (submit the frame, render, results, and the call counts), and the
+   records they carry (decided 2026-12-15). The calls that create, update and release meshes,
+   textures, materials and instances come in phase 4, each with the subsystem that first needs
+   it. The light records are cleaned of engine state: `FrameLight` loses `directional_shadow` and
+   `shadow_distance`; shadow costs become a `ShadowSettings` record; the glow tier moves to the
+   settings, and the debug fog switch leaves the records (decided 2026-12-15). `PointLight` loses
+   `shadow_slot` in phase 2, step 2, when the adapter picks the slots. Every call and record is
+   written as **specification**: what it means and does, which need of the client asks for it,
+   and nothing only Bevy would understand.
+2. **The light records cleaned** as the design says, with records that are plain data (no
+   functions of their own) and a fixed layout a C or C++ engine can read. *No visual change.*
+3. **Build the interface crate** (`renderer`, in `crates/view/visual/`, per our naming table) and
+   **a headless test adapter** that needs no GPU and keeps a record of every call it handles.
+4. **The "calls add up" test, layer 1:** the rendering interface counts every call it passes on,
    by kind; every adapter counts every call it receives. Every frame the two must be equal, in the
-   contract tests and in the running game.
-4. **Contract tests** every adapter must pass (later: the conformance suite for our own engine): handles and stale handles, release while in use,
-   results returned as a copy and labelled with their frame, a lost device reported, and a scripted
-   frame (for example dusk in Goldshire) whose calls are compared with a stored expected sequence.
+   contract tests and in the running game. With layer 3 this gives **three numbers per kind that
+   must be the same**: the calls the interface passed on, the calls the adapter received, and the
+   calls that actually happened in the engine, read from the engine's side. We keep all three
+   counters ourselves (the third counted from the engine's record or trace), the same size, and
+   they wrap around the same way when they overflow, so we compare only whether they match.
+5. **Contract tests** every adapter must pass (later: the conformance suite for our own engine):
+   results returned as a copy and labelled with their frame, a lost device reported, a refused
+   call, and a scripted frame whose calls are compared with a stored expected sequence. The tests
+   of handles (stale handles, release while in use) come in phase 4 with the handle calls.
+6. **One colour space for every record** (decided 2026-12-15): every colour linear, and a point
+   light's colour and strength apart. Its own step, because it is the same picture only within
+   rounding: checked with screenshots at the same view.
 
 ### Phase 2: the Bevy adapter is born (2 to 3 steps)
 
@@ -88,14 +108,18 @@ our terms everywhere: **rendering interface**, adapter, records, feeder.
 2. **The first traffic through the interface: the frame's light.** The feeder (a Controller crate)
    submits `FrameLight`, the light table and `ShadowSettings` through the interface; the adapter
    packs them for the GPU. The shared shortcut slot (`SceneLight`) is deleted. Which body the
-   shadow map holds and which lights get shadow slots become the adapter's own decisions.
+   shadow map holds and which lights get shadow slots become the adapter's own decisions, and
+   `PointLight` loses its `shadow_slot`.
 3. **The "calls add up" test, layer 2:** the adapter marks everything it creates in Bevy's world
    (meshes, materials, lights, cameras) with a private stamp only it can write. A check counts the
    drawable things in Bevy's world without the stamp: it must be zero. Anything game code creates
    directly shows up, by name.
-4. **The "calls add up" test, layer 3 (after a feasibility test):** the GPU's own totals (wgpu's
-   counters of buffers, textures, pipelines; draw calls counted in the adapter's drawing code or
-   by a GPU capture tool) must equal what the adapter itself created and drew.
+4. **The "calls add up" test, layer 3 (after a feasibility test):** the third number. What
+   actually happened in the engine is read from a trace of the engine's own calls (buffers,
+   textures, pipelines, draws), never from the adapter's word. One call of ours can cause several
+   engine calls, and Bevy makes resources of its own, so this step first designs, kind by kind,
+   which engine calls count as one call of ours (the adapter names everything it makes, so the
+   trace shows whose each call is). Then sent, received and done must be the same.
 5. **Fix the dawn/dusk shadow** (review F4) inside the adapter as part of step 2: a body's shadow is
    as strong as its light; the old map is kept until the new one is drawn. **Visible change**,
    checked in game.
@@ -109,14 +133,18 @@ our terms everywhere: **rendering interface**, adapter, records, feeder.
 | `scene.wgsl`, `scene_layout.wgsl`, `model_regions.wgsl`, `light_shadow.wgsl`, `scene_inputs.rs` (M2) | **move** | `bevy-adapter` |
 | Material records (M3) | **keep** | `render-records` |
 | `surface_bits.rs`, the GPU bit table (M3) | **move** | `bevy-adapter` |
+| `materials.rs`, the model path's translation (M3) | **move** | `bevy-adapter` |
+| The other translation pieces: the static path's bits (`static_gx/bake.rs`), the material cache key and the choice of twins (`model_render.rs`), and `world_assets`' GPU materials (M3) | **move** | `bevy-adapter` |
+| WoW describing outside `wow_material.rs`: in `world_assets`, `terrain_stream` and `model_render` (M3) | **move** | the content crate for WoW translations |
 | `wow_material.rs`, WoW words into material terms (M3) | **move**, without its Bevy types | a content crate for WoW translations |
 | `Sky`, one sun and moon (M4) | **move** | the first Model crate |
+| The Model's rules in `build_light_data` (which lights shine, how strong, their flicker) (M1) | **move** | the first Model crate |
 | `describe_sky` and the describe half of `build_light_data` (M1, M4) | **move** | the renderer feeder (Controller) |
 | Light admission and packing in `build_light_data` (M1) | **move**; the 300-yard radius and 255 cap stay leftovers row 26 | `bevy-adapter` |
 | The zone light's rendering-only fields (glow, sky warp, disc size) (inherited, review F6) | **move** | `bevy-adapter`, delivered as records or settings |
 | The L3 visibility draft | **rebuild** in phase 5, inside the adapter | — |
 
-### Phase 4: every subsystem through the rendering interface (one subsystem per step, about 10 steps)
+### Phase 4: every subsystem through the rendering interface (one subsystem per step, about 12 steps)
 
 Each step: design (diagrams) → move the subsystem's rendering into the Bevy adapter, and write its
 part of the specification (calls, records, contract tests) → game code reaches it only through the interface → ledger rows closed → architecture test ratchet lowered → checks →
@@ -124,16 +152,18 @@ in-game check. Proposed order, each built on the one before:
 
 | Step | Subsystem | What the game side does instead | Removes |
 |---|---|---|---|
-| 4a | Static scenery (`static_gx`) | The Model decides what is seen (rooms, portals, fades); the adapter only culls by view. The cull stops creating game objects (review F3) | F3, part of F8 |
-| 4b | Models and units: meshes, materials, poses, **Appearance** (fade, tint, highlight) | Sets Appearance facts in the Model; the feeder sends instance changes. `MeshTag` and material swaps leave game code | `MeshTag` (40 files), material mutation, part of F8 |
-| 4c | Terrain and distant terrain | The feeder registers terrain meshes and textures | terrain reach-ins |
-| 4d | Shadows: sun rig and torch cubes | Shadows become adapter internals; casters come from the adapter's own instances, not from picking meshes | F2's ranking by the player, PickMesh/ShadowOccluder use (see "For you to decide", 1) |
-| 4e | Water (`benilla-water`) | Water state (heights, weather, indoors) arrives through the scene snapshot | water's reach-ins into the World |
-| 4f | Sky, clouds, sun and moon discs, stars | Drawn from `FrameLight`; nothing reads the zone light directly | F6 readers |
-| 4g | Particles, ribbons, spell effects | Effects as instances with appearance | effect reach-ins |
-| 4h | Post-processing (exposure, bloom, tone, grading, fog volumes) | Settings as records | post reach-ins |
-| 4i | Other views: portraits, character pane, login scene, UI models | Camera views with their own light, drawn to render targets | `RenderLayers` (27 files) |
-| 4j | The UI overlay | The UI layout becomes the overlay draw list | the UI's direct drawing |
+| 4a | Static scenery (`static_gx`) | The Model decides what is seen (rooms, portals, fades); the adapter only culls by view. The cull stops creating game objects (review F3) | F3, part of F8, its `MeshTag` uses |
+| 4b | Models and units: meshes, materials, poses, **Appearance** (fade, tint, highlight) | Sets Appearance facts in the Model; the feeder sends instance changes. `MeshTag` and material swaps leave game code | its `MeshTag`, `RenderLayers` and material reach-ins, part of F8, the per-model GPU regions, the relief path trick (F10d), `MaterialData`'s fields and functions (M3d, F10a) |
+| 4c | Terrain and distant terrain | The feeder registers terrain meshes and textures | terrain reach-ins, its `MeshTag` uses |
+| 4d | Shadows: sun rig and torch cubes | Shadows become adapter internals; casters come from the adapter's own instances, not from picking meshes | F2's ranking by the player, PickMesh/ShadowOccluder use, its `RenderLayers` uses (see "For us to decide", 1) |
+| 4e | Water (`benilla-water`) | Water state (heights, weather, indoors) arrives through the scene snapshot | water's reach-ins into the World, its `MeshTag` and `RenderLayers` uses, the rain shelter grid |
+| 4f | Sky, clouds, sun and moon discs, stars | Drawn from `FrameLight`; nothing reads the zone light directly | F6 readers, its `RenderLayers` uses |
+| 4g | Particles, ribbons, spell effects | Effects as instances with appearance | effect reach-ins, their `MeshTag` and `RenderLayers` uses |
+| 4h | Post-processing (exposure, bloom, tone, grading, fog volumes) | Settings as records | post reach-ins, the frame settings block (`MonkeyFrame`) |
+| 4i | Other views: portraits, character pane, login scene, UI models | Camera views with their own light, drawn to render targets | their `RenderLayers` and `MeshTag` uses, the off-world pictures' own light buffers |
+| 4j | The UI overlay | The UI layout becomes the overlay draw list | the UI's direct drawing, its `MeshTag` and `RenderLayers` uses |
+| 4k | Tools and debug views: the debug panel, captures, the pipeline warm-up, the minimap | They draw through the rendering interface like everything else | their reach-ins |
+| 4l | Content loaders (`benilla-assets`) | Loaders fill records; GPU work moves to the adapter | `benilla-assets`' reach-ins |
 
 At the end of phase 4 the ledger's rendering rows are all closed and the architecture test's
 ratchet stands at zero: no game code uses a Bevy rendering type.
@@ -168,8 +198,10 @@ time, passes all of these before it is shown for approval:
    Its reports go to us unedited.
 3. **The box-by-box report**: every box and arrow of the approved diagram, mapped to the crate, file
    or call that implements it.
-4. **The calls add up** (from phases 1 and 2): interface calls equal adapter calls; nothing drawable
-   in Bevy's world lacks the adapter's stamp; the GPU's totals equal the adapter's.
+4. **The calls add up** (from phases 1 and 2): three numbers per kind of call must be the same (the
+   calls the interface passed on, the calls the adapter received, and, once phase 2's feasibility
+   test has shown how, the calls that actually happened in the engine); nothing drawable in Bevy's
+   world lacks the adapter's stamp.
 
 Also:
 
@@ -177,12 +209,14 @@ Also:
 - When the rendering interface and the adapter are done, their files are shown to us, with a report
   proving no call goes around them.
 - Lighting we do not need is not carried through: it is deleted, not routed through the interface.
-- The architecture test fails the build on any new reach-in; the ratchet only goes down.
+- The architecture test fails the build on any new reach-in; the ratchet only goes down, and a
+  separate check (`scripts/pins-only-go-down.py`) fails any change that raises a pinned number.
+- Every known break is a row of [the ledger](ledger.md), closed only by the commit that removes it.
 - Every step's package diagram shows real crates, and is checked against the approved diagrams
   before it is shown.
 - The running total of open ledger rows is reported at the end of every step.
 
-## For you to decide
+## For us to decide
 
 1. **Shadows in phase 4d: move the current code, or build L3/L4 there.** Moving today's shadow
    code into the adapter means moving code we plan to replace. Recommended: move only what keeps

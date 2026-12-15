@@ -14,8 +14,9 @@ file shows what is built so far.
 ## Step M1: the frame's light
 
 Each frame, the game **describes** its light as two records. An adapter then **packs** them into
-whatever its GPU wants. Today the only adapter is Bevy's, and it packs them into the same rows the
-shaders have always read, so nothing on screen changes.
+whatever its GPU wants. No adapter exists yet: today the packing is done by code in a mixed crate
+that becomes the Bevy adapter's (ledger rows L1, F7), into the same rows the shaders have always
+read, so nothing on screen changes.
 
 ```mermaid
 flowchart LR
@@ -67,16 +68,16 @@ In plain words:
 - **Describe** belongs to the game; **pack** belongs to the Bevy adapter. Only the packer and
   `scene_layout.wgsl` know the GPU row layout (since M2; see below).
 
-### Honest about today
+### What M1 left for later
 
-- The colours are still Light.dbc's gamma values, already dimmed at night. Step M4 makes the sun
-  and moon physical lights in linear units, and adds the moon to FrameLight.
+- Since step M4b the sun and the moon are physical lights in linear units. The fog colours are
+  still Light.dbc's gamma values (ledger row F10c).
 - `room_fog` is the fog of the room the camera stands in: a camera-position switch on the
   atmosphere (LEFTOVERS row 21) that goes in step W1.
 - The water's colour rows are not frame light. They are packed beside these rows, unchanged,
   until step W moves water's inputs.
-- The table still has the hidden admission cap (LEFTOVERS row 26). Light binning removes it in
-  the small step right after M.
+- The table still has the hidden admission cap (LEFTOVERS row 26). It stays until the adapter
+  bins the lights itself (the restructure plan keeps row 26 open).
 
 ## Step M2: one place the shaders read the scene from
 
@@ -193,7 +194,7 @@ flowchart LR
         RFEED[Renderer feeder]
     end
     subgraph View["«package» View, Visual half"]
-        RIF{{"«interface» Renderer<br/>the rendering interface, not built yet;<br/>records: FrameLight, LightTable"}}
+        RIF{{"«interface» Renderer<br/>the rendering interface;<br/>records: FrameLight, LightTable"}}
         subgraph Adapter["Bevy adapter, today's engine"]
             PACK[Pack<br/>rows into the GPU buffers]
             INPUTS[scene_inputs.rs<br/>binding numbers, group def,<br/>scene_material!]
@@ -228,20 +229,21 @@ In plain words:
   View. The adapter translates them: it packs them into GPU rows; `scene_layout.wgsl` is the only shader file that knows
   those rows; every shader asks `scene.wgsl`.
 
-Honest about today (the gradual cleanup closes each of these):
+Not done: each of these breaks the architecture and is a row of
+[the ledger](../../../../docs/architecture/ledger.md):
 
 - **The rendering interface is not built yet** (it is built first, in phase 1 of the restructure
-  plan). Today the describe step hands the records straight to the packer, around it.
-- **The snapshot and the feeder are not separate code yet.** `lighting::global_light`'s describe
+  plan). Today the describe step hands the records straight to the packer, around it (row L1).
+- **The snapshot and the feeder are not separate code yet** (row L3). `lighting::global_light`'s describe
   step (in the mixed `benilla-world` crate) reads the game state directly and fills `FrameLight`
   and `LightTable`. Moving that reading into the Model's scene snapshot, and the hand-over into the
   renderer feeder, is part of the Model–View cleanup.
 - **Not every row comes through the records yet.** The frame settings block (`MonkeyFrame`), the
   rain shelter grid and the per-model regions (bone palettes, rig tables, mat-anim rows) are still
-  packed straight from game state. They join the records later: the moon and sky in M4, the model
-  data when models move behind the interface.
-- **The files live in mixed crates.** `scene_inputs.rs` and the shaders are in `benilla-assets`,
-  the packer in `benilla-world`; they move to `view/visual/` when those crates are split.
+  packed straight from game state (row L4). The model data joins the records when models move
+  behind the interface (phase 4b).
+- **The files live in mixed crates** (row F7). `scene_inputs.rs` and the shaders are in
+  `benilla-assets`, the packer in `benilla-world`; they move to `bevy-adapter` in phase 3.
 
 ## Step M3 (design approved 2026-12-14): general material records
 
@@ -297,7 +299,7 @@ engine trick, or a temporary indoor gate:
 ```mermaid
 classDiagram
     direction LR
-    namespace Records_benilla_render {
+    namespace render_records {
         class MaterialData {
             base_texture, wrap_u, wrap_v
             vertex_colors : None, Tint, BakedLight
@@ -430,12 +432,11 @@ In plain words:
   side calls back.
 - **The record definitions are shared shapes, not data.** The loaders fill real `MaterialData`
   from them, the interface passes them, the adapter translates them.
-- **Honest about today:** the rendering interface and the feeder are not built yet (they come with the Appearance
-  step), and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
+- **Not done** (ledger rows M3a to M3d): the rendering interface and the feeder are not built yet
+  (phases 1 and 2 of the restructure plan), and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
   effects, the debug inspector) mixes describing (loader work) with Bevy material building
   (adapter work) in the mixed crates. M3 separates the two inside that code: a describe step that
-  fills `MaterialData`, and the adapter's translation. They move to their own folders when the
-  mixed crates split.
+  fills `MaterialData`, and the adapter's translation. They move to their own folders in phase 3.
 
 ### What M3 does not change
 
@@ -446,7 +447,7 @@ In plain words:
   decides alone), a visible change judged in game. Only the sky dimming (row 9) then reads
   `INDOORS`, until step C's real sky occlusion deletes it and the flag with it.
 - **The `MeshTag` bits** (highlight, room fog, alpha, rig slot) are per-unit state the game writes
-  every frame, not material facts. They move with the Appearance step.
+  every frame, not material facts. They move in phase 4b, with the Appearance fact.
 - **Water and lava** (`LiquidExt.kind`, `.path`) keep their lanes until step W rebuilds the
   water's inputs. *(Decided below: in W.)*
 - **Terrain** has a single lane (the tiling factor); it becomes a named field.
@@ -458,7 +459,7 @@ In plain words:
 - **Tests:** every WoW fact maps to its general setting; the adapter's translation covers every
   `MaterialData` field; the shader test covers the generated names.
 - **The usual checks:** clippy, fmt and the workspace tests at the 43-failure baseline.
-- **Then you check it in game.**
+- **Then we check it in game.**
 
 ### Decided: water waits for W
 
@@ -491,7 +492,7 @@ that lights the world starts to rise and set.
   "1 + tier").
 - **A second, hidden moon** (`moon02`) is drawn every frame but is always black.
 
-### Decided (with the user, 2026-12-14)
+### Decided (2026-12-14)
 
 1. **The path.** One fixed path, east to west, about 55° to the south at noon. No seasons yet: the
    date becomes an input later.
@@ -652,7 +653,7 @@ sequenceDiagram
         participant C as «package» Controller (renderer feeder)
         participant M as «package» Model
     end
-    participant R as «interface» Renderer (the rendering interface, not built yet)
+    participant R as «interface» Renderer (the rendering interface)
     participant A as Bevy adapter
     Note over C,A: frame N
     C->>M: 1. build this frame's scene snapshot
@@ -675,7 +676,7 @@ dawn and dusk. The zone still sets its character (a green-tinted Duskwood stays 
 the time of day is physical. The moon does the same with the zone's **midnight** night colour
 (decision 5).
 
-**M4b's plan** (the user, 2026-12-14: "Thats all good"; the discs: "Do the least amount of work
+**M4b's plan** (decided 2026-12-14: "Thats all good"; the discs: "Do the least amount of work
 that gets the same result"):
 1. The sun's strength is read once at noon as the light it added there (above, "How strong the sun
    is"); the moon's at midnight. Noon looks as it does today.
@@ -704,7 +705,7 @@ flowchart LR
     subgraph Controller["«package» Controller"]
         FEED[Renderer feeder<br/>triggers the snapshot;<br/>translates, no game decisions]
     end
-    IFACE{{"«interface» Renderer<br/>the rendering interface<br/>not built yet"}}
+    IFACE{{"«interface» Renderer<br/>the rendering interface"}}
     subgraph View["«package» View, Visual half"]
         subgraph Adapter["Bevy adapter"]
             P[Pack<br/>named rows]
@@ -747,12 +748,12 @@ In plain words:
   same one sun and moon: the sun's glint reads the sun's record instead of the old `sun_specular`
   colour, so it follows the new dawn and dusk, and the moon's glint takes its colour from the
   moon's record. Wet surfaces, the water's floor and its shadows follow the body the shadow holds.
-- **Honest about today** (a retired convention: this step is not done): the rendering interface is
-  not built yet (phase 1 of the restructure plan builds it first). Today the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
-  since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
+- **Not done** (ledger rows L1 to L3): the rendering interface is not built yet (phase 1 of the
+  restructure plan builds it first). Today the feeder hands `FrameLight` to the adapter through
+  one shared slot (`SceneLight`, as since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
   there is no general scene snapshot yet: in M4 the snapshot's sky part is one small Model
   question (sun, moon, sky colour) that the describe step calls. Both move to their package
-  folders when that crate splits; the full snapshot comes with the Appearance step.
+  folders in phase 3; the scene snapshot grows with each subsystem in phase 4.
 
 ### The light law after M4
 
@@ -787,9 +788,9 @@ sun is below the horizon and the moon is much dimmer.
 **Not changed by M4:** the drawn sun and moon discs (size, swelling at the horizon, tint) stay
 WoW's drawing until W1; the record's angular size is the light's, not the picture's.
 
-### Two steps (the user, 2026-12-14: "if this step is too big we can do it in two smaller steps")
+### Two steps (decided 2026-12-14: "if this step is too big we can do it in two smaller steps")
 
-Each commit: naga test, fmt, clippy, workspace tests at the 43 baseline. Each step: you check it
+Each commit: naga test, fmt, clippy, workspace tests at the 43 baseline. Each step: we check it
 in game (dawn, noon, dusk, midnight; `WOW_CLOCK` fixes the time locally), with an FPS journal
 against the step before.
 
@@ -811,19 +812,19 @@ against the step before.
    not already gone. Adds the leftovers row for the moon's brightness until H. *Visible:* new
    dawn, dusk and night; nights brighter than today's (decision 2 above).
 
-**Honest about M4a alone:** between M4a and M4b, nights still use today's recipe (WoW's night
-colours, dimmed by `nightGain`), but they now shine from the moon's direction instead of from a
-sun that never sets. The moon's own added light keeps its 22:00–04:00 brightness ramp until M4b.
+**Between M4a and M4b (history):** nights used the old recipe (WoW's night colours, dimmed by
+`nightGain`), shining from the moon's direction instead of from a sun that never set. The moon's
+own added light kept its 22:00–04:00 brightness ramp until M4b.
 
-**M4a as built (2026-12-14), two temporary rules M4b replaces:**
+**M4a as built (2026-12-14, history), two temporary rules M4b replaced:**
 - *A twilight fade on each body.* The sun sets in the west as the moon rises in the east. If the
   zone's direct colour jumped from one to the other at that moment, the light would flip across
   the sky. So `Sky` fades each body's colour to nothing at the horizon over the same 0–12° ramp
   the shadow hand-over uses: at dusk the sun fades out, then the moon fades in. M4b's air rule
-  (light through more air dims) replaces this fade.
-- *One direct-light slot.* Today's shaders light by one direct light. The packer fills it from
+  (light through more air dims) replaced this fade.
+- *One direct-light slot.* M4a's shaders lit by one direct light. The packer filled it from
   whichever source carries more light (the sun by day, the moon by night); the fade means only
-  one carries light at a time. The water body and the water preview read the same slot. M4b gives
+  one carries light at a time. The water body and the water preview read the same slot. M4b gave
   the shaders a slot each and one law for both.
 - *The glow tier* now has its own field (row 17, `scene::glow_tier()`), and the moon02 sprite, its
   material and its draw-order rung are gone.
@@ -835,8 +836,8 @@ sun that never sets. The moon's own added light keeps its 22:00–04:00 brightne
 - **We start with the architecture** (renderer-interface.md, seventh revision): new work reaches the
   engine only through the rendering interface, into an adapter; if either is missing, it is built
   first. The diagrams are the architecture: a step is done only when the code matches every box and
-  arrow. The "Honest about today" sections above record how M1 to M4 fell short of that; the
-  convention is retired, and those steps count as not done (restructure-plan.md, phase 3).
+  arrow. The "Not done" notes above, each a row of the ledger (docs/architecture/ledger.md), record
+  how M1 to M4 fell short of that; those steps count as not done (restructure-plan.md, phase 3).
 
 - No Bevy, no wgpu: this crate's `Cargo.toml` lists no dependencies.
 - Records only: no behaviour and no translation. Each adapter translates the records into its own

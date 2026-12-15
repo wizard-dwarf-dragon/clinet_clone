@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The land gate chain: every gate in order, stopping at the first failure.
 #
-# fmt, clippy, test, test-no-install, doc-links, pass-span-lint, player-build, player-tests,
-# enforcer, enforcer-no-install. A failure prints the gate's log tail and exits nonzero; a green
+# fmt, clippy, build-check, pins, test, test-no-install, doc-links, pass-span-lint, player-build,
+# player-tests, enforcer, enforcer-no-install. A failure prints the gate's log tail and exits nonzero; a green
 # run stamps the tree, which then re-greens without running. GATES_FORCE=1 runs the chain anyway,
 # WOW_DATA picks the install (set and empty: none) and TMPDIR holds the scratch files; the script
 # sets BENILLA_REQUIRE_DATA, BENILLA_SKIP_LOG and WOW_WORLDVIEW_CHECK for its gates.
@@ -39,8 +39,10 @@ tree_key() {
            git read-tree HEAD && git add -A . && git write-tree) 2>/dev/null )"
     rm -f "$tmpidx"
     [ -n "$t" ] || return 1
-    printf '%s|%s|%s' "$t" "$(rustc -V 2>/dev/null)" \
-        "$(shasum "$root/scripts/gates.sh" 2>/dev/null | cut -d' ' -f1)"
+    # The pins gate reads the history since the fork point with main, not only the tree.
+    printf '%s|%s|%s|%s|%s' "$t" "$(rustc -V 2>/dev/null)" \
+        "$(shasum "$root/scripts/gates.sh" 2>/dev/null | cut -d' ' -f1)" \
+        "$(git rev-parse HEAD 2>/dev/null)" "$(git merge-base HEAD main 2>/dev/null)"
 }
 resolve_wow() { cargo run -q -p formats --example where 2>/dev/null || true; }
 # A delta only under docs/ or in top-level *.md files keeps the stamped verdict, since no gate
@@ -52,7 +54,7 @@ docs_only_delta() { # $1 = stamped tree, $2 = current tree
 key_start="$(tree_key || true)"
 if [ "${GATES_FORCE:-}" != "1" ] && [ -n "$key_start" ] && [ -f "$stamp" ]; then
     old="$(cat "$stamp" 2>/dev/null)"
-    old_key="${old%|*}" # tree|rustc|script — the part that must match (bar the tree, see below)
+    old_key="${old%|*}" # tree|rustc|script|head|fork point — the part that must match (bar the tree, see below)
     memo=""
     if [ "$old_key" = "$key_start" ]; then
         memo="this exact tree already passed"
@@ -125,6 +127,8 @@ fi
 # The build check (renderer-interface.md, section 1b) first, on its own, so a failing crate earlier
 # in the workspace run can never hide it.
 run build-check cargo test -p build-check
+# Its pinned numbers only go down: none may be raised against the fork point with main.
+run pins python3 "$root/scripts/pins-only-go-down.py"
 run test env ${require_data:+BENILLA_REQUIRE_DATA=1} BENILLA_SKIP_LOG="$skips" cargo test --workspace
 report_skips test
 

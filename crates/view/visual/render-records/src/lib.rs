@@ -2,7 +2,8 @@
 //!
 //! What the game hands a renderer, as plain data: no Bevy, no wgpu, no handles into either. Every
 //! record is `#[repr(C)]` with fixed-size fields, so a renderer written in C or C++ can read the
-//! same bytes. The design and its diagram are in `DESIGN.md` next to this crate.
+//! same bytes; [`LightTable`] does not keep that promise yet (docs/architecture/ledger.md, row
+//! F10b). The design and its diagram are in `DESIGN.md` next to this crate.
 //!
 //! Step M1 holds the frame's light: [`FrameLight`] (sun, sky, fog, shadow weights) and the
 //! [`LightTable`] of point lights. Step M4 gives it the sun and the moon as [`SkySource`]s, real

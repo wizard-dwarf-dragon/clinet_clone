@@ -334,21 +334,21 @@ flowchart TB
 
 | UML element | Crate | Folder | Today | When |
 |---|---|---|---|---|
-| The renderer's records | `render-records` | `view/visual/` | `benilla-render` | the rename step |
+| The renderer's records | `render-records` | `view/visual/` | built (was `benilla-render`) | done |
 | «interface» Renderer (the rendering interface) | `renderer` | `view/visual/` | not built | first: phase 1 of restructure-plan.md |
 | BevyAdapter | `bevy-adapter` | `view/visual/` | inside the mixed crates | phase 2 of restructure-plan.md |
 | The audio records / «interface» Audio | `audio-records` / `audio` | `view/audio/` | not built | Audio step |
 | The kira adapter | `kira-adapter` | `view/audio/` | inside `benilla-app` | Audio step |
-| Content loaders: one per file format | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2` | `content/` | `benilla-mpq` and the rest | the rename step |
-| Content loaders: the shared byte readers | `byte-reader` | `content/` | `benilla-bytes` | the rename step (`bytes` is an outside library the client already uses) |
-| Content loaders: the formats front, and its extract tool | `formats`, program `extract` | `content/` | `benilla-formats`, `benilla-extract` | the rename step |
-| Login cryptography (part of NetworkClient) | `srp` | `controller/` | `benilla-srp` | the rename step |
+| Content loaders: one per file format | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2` | `content/` | renamed (was `benilla-mpq` and the rest) | done |
+| Content loaders: the shared byte readers | `byte-reader` | `content/` | renamed (was `benilla-bytes`; `bytes` is an outside library the client already uses) | done |
+| Content loaders: the formats front, and its extract tool | `formats`, program `extract` | `content/` | renamed (was `benilla-formats`, `benilla-extract`) | done |
+| Login cryptography (part of NetworkClient) | `srp` | `controller/` | renamed (was `benilla-srp`) | done |
 | The game vocabulary / the wire | `game-types` / `protocol` | `model/` / `controller/` | `benilla-protocol` | the protocol split |
-| The launcher: the client program players run | crate `launcher`, program `modernclient` | `app/` | `benilla`, program `benilla` | the rename step |
-| The build stamp | `buildstamp` | `app/` | `benilla-buildstamp` | the rename step |
-| The world viewer (the engine with no game) | `world-viewer`, program `world-viewer` | `app/` | `benilla-worldview` | the rename step |
-| Image comparison for visual tests | `image-compare` | `tools/` | `benilla-visual` (clashes with the Visual package) | the rename step |
-| Depth map generator | `depthgen` | `tools/` | `benilla-depthgen` | the rename step |
+| The launcher: the client program players run | crate `launcher`, program `modernclient` | `app/` | renamed (was `benilla`, program `benilla`) | done |
+| The build stamp | `buildstamp` | `app/` | renamed (was `benilla-buildstamp`) | done |
+| The world viewer (the engine with no game) | `world-viewer`, program `world-viewer` | `app/` | renamed (was `benilla-worldview`) | done |
+| Image comparison for visual tests | `image-compare` | `tools/` | renamed (was `benilla-visual`, which clashed with the Visual package) | done |
+| Depth map generator | `depthgen` | `tools/` | renamed (was `benilla-depthgen`) | done |
 | Mixed crates: `benilla-app`, `benilla-world`, `benilla-ui`, `benilla-assets`, `benilla-water` | named after their UML elements when they split | | | as they split |
 
 The program is called after the project, `modernclient`, the only name that is not a UML element:
@@ -365,8 +365,8 @@ that start them (`run.sh`, `install.sh`, `scripts/`), the README and the diagram
    a mechanical change with no behaviour change, done with M or just before it, updating everything
    listed under "What the move must update". `benilla-protocol` is split into its game vocabulary
    (`model/`) and its wire (`controller/`) in the same step or right after.
-3. **Appearance** (fade, tint, highlight), the first Model–View cleanup, right after M (already
-   decided).
+3. **Appearance** (fade, tint, highlight), the first Model–View cleanup: decided as "right after
+   M", now phase 4b of restructure-plan.md.
 4. **Audio**, as its own step after Appearance: the Audio interface, the kira adapter, the sound
    snapshot, and the 46 outside callers and the UI engine's sound queue moved to voices and cues.
 5. **The mixed crates** are sorted and split gradually, area by area, alongside the lighting plan.

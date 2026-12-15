@@ -10,9 +10,8 @@
 //! geometry (shadows, occlusion, GI), never from a field. A field only describes the surface
 //! itself. [`MaterialData::indoors`] is the one exception, named and temporary.
 //!
-//! Honest about today: textures are not in the record yet. They join as texture handles when the
-//! rendering interface is built (phase 1 of docs/architecture/restructure-plan.md); until then the
-//! caller passes them beside it.
+//! Not done (docs/architecture/ledger.md, row M3d): textures are not in the record yet; the caller
+//! passes them beside it.
 
 /// What a mesh's vertex colours mean.
 #[repr(u8)]

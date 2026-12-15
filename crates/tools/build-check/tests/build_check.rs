@@ -6,8 +6,12 @@
 //! > the interface. `render-records` holds the records and depends on neither Bevy nor wgpu. The
 //! > interface, `renderer`, is its own small crate that depends on the records only. Each adapter
 //! > and its engine depend on the records, never on the interface; the interface never depends on
-//! > an adapter. The app's start-up code is the one place that plugs the chosen adapter in. The
-//! > build fails if any of these is broken.
+//! > an adapter. Content loaders may use the records: they fill them in general terms, and never
+//! > see the interface. The app's start-up code is the one place that plugs the chosen adapter in.
+//! > The build fails if any of these is broken.
+//!
+//! One rule here goes beyond section 1b, which does not mention the tools: the tools may not use
+//! the records either.
 //!
 //! Plus the ratchet of docs/architecture/restructure-plan.md, phase 0, item 2: no new file may
 //! appear in a mixed crate, and the rendering reach-ins outside the adapters may not go up.
@@ -419,7 +423,8 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
                     .any(|(a, e)| *a == m.name && *e == Some(dep.as_str())),
                 // The interface is known to the feeder (Controller) and the app's start-up only.
                 Some(Role::Interface) => matches!(role, Some(Role::Controller | Role::App)),
-                // The records: the interface, the adapters and engines, the feeder, the app's
+                // The records: the interface, the adapters and engines, the feeder, the content
+                // loaders (they fill the records in general terms; decided 2026-12-15), the app's
                 // start-up, and the mixed crates until they are split.
                 Some(Role::Records) => matches!(
                     role,
@@ -428,6 +433,7 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
                             | Role::Adapter
                             | Role::Engine
                             | Role::Controller
+                            | Role::Content
                             | Role::App
                             | Role::Mixed
                     )
@@ -442,7 +448,7 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
     fail_if_any(
         &broken,
         "the app's start-up code is the one place that plugs the chosen adapter in; only the \
-         feeder knows the interface; the Model, content and tools never use the records \
+         feeder knows the interface; the Model and the tools never use the records \
          (section 1b):",
     );
 }
