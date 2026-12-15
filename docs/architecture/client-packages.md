@@ -1,6 +1,7 @@
 # Client packages, the View, and the folder layout (design)
 
-Status: **Accepted, 2026-12-14; second revision (names, section 3b) accepted.** Builds on the accepted
+Status: **Accepted, 2026-12-14; second revision (names, section 3b) accepted; third revision (2026-12-15)
+waiting for review.** Our goals come first: [goals.md](goals.md). Builds on the accepted
 [renderer interface design](renderer-interface.md), which covers the Visual half of the View in
 detail. Every diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 
@@ -42,7 +43,7 @@ flowchart TB
     subgraph View["«package» View"]
         subgraph Visual["Visual"]
             RIF{{"«interface» Renderer"}}
-            RAD[Renderer adapters<br/>Bevy today, ours next, C++ later]
+            RAD[Renderer adapters<br/>Bevy today, our own C++ engine later]
         end
         subgraph Audio["Audio"]
             AIF{{"«interface» Audio"}}
@@ -183,7 +184,7 @@ classDiagram
 - **The same rules as the renderer interface:** handles with a generation stamp, typed release
   calls, data copied on the call, errors returned and never thrown, one calling thread, a
   C-compatible boundary, results kept by the adapter and returned as a copy. The same three
-  pieces too: the **records** (plain data and the list of calls), the **interface** (the door:
+  pieces too: the **records** (plain data and the list of calls), the **interface** (it
   forwards calls, retrieves results, translates nothing) and the **adapter** (translates the
   records into its engine, never sees the interface).
 - **Voices** are started once, then only changes are sent, then stopped with a fade. Every start,
@@ -204,9 +205,9 @@ classDiagram
   from the Model, as for Visual.
 
 **The build check (audio).** The audio records crate, `audio-records`, depends
-on neither Bevy nor kira; the Audio interface (the door), `audio`, is its own small crate on top of it. The
-Model depends on neither. The audio feeder (Controller) uses the door and the records; each
-adapter depends on the records only, **never on the door**, as for `render-records`.
+on neither Bevy nor kira; the **audio interface**, `audio`, is its own small crate on top of it. The
+Model depends on neither. The audio feeder (Controller) uses the audio interface and the records; each
+adapter depends on the records only, **never on the audio interface**, as for `render-records`.
 
 ### One frame, for Audio
 
@@ -274,7 +275,7 @@ crates/
 | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2`, `byte-reader`, `formats` | `content/` | File formats: read by both the Model (collision) and the View (meshes, textures, sounds) |
 | `benilla-protocol` | **splits in two** | Its *game vocabulary* (unit ids, object fields, and the game facts carried in its messages) is the Model's own language and moves to a small crate in `model/`, `game-types`. The *wire* (opcodes, encoding and decoding, the session) stays in `controller/`. About 255 files use the crate today, mostly for the vocabulary; where exactly the line runs through its `messages` module is measured when the split is made. |
 | `srp` | `controller/` | The login cryptography; used only by the protocol's session, which keeps the secrets sealed |
-| `render-records` (created in M) | `view/visual/` | The renderer's records; the Renderer interface (the door) gets its own small crate beside it when it is built |
+| `render-records` (created in M) | `view/visual/` | The renderer's records; the rendering interface gets its own small crate beside it, `renderer`, built first (phase 1 of restructure-plan.md) |
 | `benilla-water` | `view/visual/`, **once untangled** | Water rendering and its wave simulation. Today it reads world state directly (terrain height, weather, whether the camera is indoors) from two mixed crates, so it moves with the mixed crates, after it takes that state from the scene snapshot instead |
 | `depthgen`, `image-compare` | `tools/` | Map generation and image comparison for development |
 | `launcher`, `buildstamp`, `world-viewer` | `app/` | The launcher, the build stamp, and the world viewer (the engine with no game attached) |
@@ -317,18 +318,16 @@ client already uses are not allowed.
 flowchart TB
     subgraph visual["view/visual/"]
         RR[render-records<br/>the records]
-        RD[renderer<br/>«interface» Renderer, the door]
+        RD[renderer<br/>«interface» Renderer, the rendering interface]
         BA[bevy-adapter<br/>BevyAdapter]
-        WA[wgpu-engine-adapter<br/>WgpuEngineAdapter]
     end
     subgraph audio["view/audio/"]
         AR[audio-records<br/>the records]
-        AD[audio<br/>«interface» Audio, the door]
+        AD[audio<br/>«interface» Audio, the audio interface]
         KA[kira-adapter]
     end
     RD --> RR
     BA --> RR
-    WA --> RR
     AD --> AR
     KA --> AR
 ```
@@ -336,9 +335,8 @@ flowchart TB
 | UML element | Crate | Folder | Today | When |
 |---|---|---|---|---|
 | The renderer's records | `render-records` | `view/visual/` | `benilla-render` | the rename step |
-| «interface» Renderer (the door) | `renderer` | `view/visual/` | not built | Appearance step |
-| BevyAdapter | `bevy-adapter` | `view/visual/` | inside the mixed crates | as they split |
-| WgpuEngineAdapter | `wgpu-engine-adapter` | `view/visual/` | not built | Option B |
+| «interface» Renderer (the rendering interface) | `renderer` | `view/visual/` | not built | first: phase 1 of restructure-plan.md |
+| BevyAdapter | `bevy-adapter` | `view/visual/` | inside the mixed crates | phase 2 of restructure-plan.md |
 | The audio records / «interface» Audio | `audio-records` / `audio` | `view/audio/` | not built | Audio step |
 | The kira adapter | `kira-adapter` | `view/audio/` | inside `benilla-app` | Audio step |
 | Content loaders: one per file format | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2` | `content/` | `benilla-mpq` and the rest | the rename step |
@@ -393,6 +391,11 @@ that start them (`run.sh`, `install.sh`, `scripts/`), the README and the diagram
 4. **Names follow the UML,** with no prefix (section 3b).
 
 ## Revision history
+
+### Third revision (2026-12-15): no in-between engine
+- The `wgpu-engine-adapter` crate is gone from the plan: the engine after Bevy is our own C++
+  engine, built to the rendering interface as its specification ([goals.md](goals.md)). Its crate
+  is named in that engine's own design.
 
 ### Second revision (2026-12-14): names follow the UML
 - Section 3b: every crate and program named after its UML element, with no prefix.

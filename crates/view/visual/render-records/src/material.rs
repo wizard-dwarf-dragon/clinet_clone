@@ -11,7 +11,8 @@
 //! itself. [`MaterialData::indoors`] is the one exception, named and temporary.
 //!
 //! Honest about today: textures are not in the record yet. They join as texture handles when the
-//! renderer's door is built (the Appearance step); until then the caller passes them beside it.
+//! rendering interface is built (phase 1 of docs/architecture/restructure-plan.md); until then the
+//! caller passes them beside it.
 
 /// What a mesh's vertex colours mean.
 #[repr(u8)]

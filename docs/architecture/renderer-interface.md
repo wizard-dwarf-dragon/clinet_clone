@@ -1,7 +1,8 @@
 # Renderer interface and the Model–View rules (design)
 
-Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised on 2026-12-14; sixth revision (names) accepted (see
-"Revision history" at the end). Nothing here is built yet. Step M is the first code built against it. Every
+Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised on 2026-12-14; sixth revision (names) accepted;
+seventh and eighth revisions (2026-12-15) waiting for review (see "Revision history" at the end). Our goals, which
+come before this design, are in [goals.md](goals.md). Built so far: the records (`render-records`) and the build check (`crates/tools/build-check`). The rendering interface and the Bevy adapter are not built yet; they come first ([restructure-plan.md](restructure-plan.md), phases 1 and 2). Step M went around them and is not done. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 The packages as a whole, the View's Audio half and the folder layout are in
 [client-packages.md](client-packages.md).
@@ -19,9 +20,9 @@ The **Controller** package holds the classes that *do* the work: input, server m
 control, world streaming, running the UI scripts, and a thin **renderer feeder** that triggers the
 snapshot and delivers it. They read and change the Model but keep no truth of their own.
 **The Model decides what is seen; the Controller only delivers it.** Rendering sits behind one
-**Renderer interface**: the **only door** between the rest of the system and any rendering engine.
-Behind that door sits one **adapter** per engine: Bevy's renderer while we migrate, our Rust/wgpu
-engine, a C++ engine later. The interface passes each call to the plugged-in adapter, and the
+**rendering interface**: the **only way** between the rest of the system and any rendering engine.
+Behind it sits one **adapter** per engine: Bevy's renderer today, our own C++ engine later. The
+interface is also the **specification** our own engine is built toward ([goals.md](goals.md)). The interface passes each call to the plugged-in adapter, and the
 adapter **translates** the records it is handed into its own engine's calls. The adapter never
 calls, holds or reads the interface; it only knows the shape of the records. The interface uses only
 plain numbers, handles and simple records (C-compatible), which is what lets a C++ engine plug in.
@@ -65,11 +66,10 @@ flowchart TB
         M2[M2 / WMO / ADT]
         GLTF[glTF — later, for mods]
     end
-    IFACE{{"«interface» Renderer<br/>THE ONLY DOOR"}}
+    IFACE{{"«interface» Renderer<br/>the rendering interface:<br/>the only way to rendering"}}
     subgraph Rendering["Rendering side (swappable)"]
-        AB[Bevy adapter<br/>temporary, during migration] --> EB[Bevy's renderer]
-        AW[wgpu engine adapter] --> EW[Our Rust/wgpu engine]
-        AC[C++ engine adapter — later] -.-> EC[C++ engine — later]
+        AB[Bevy adapter<br/>today] --> EB[Bevy's renderer]
+        AC[C++ engine adapter — later] -.-> EC[Our own C++ engine — later]
     end
     KEYS --> INPUT
     SERVER <--> NET
@@ -85,7 +85,6 @@ flowchart TB
     SCENE -- "2. snapshot (read only)" --> FEED
     FEED -- "3. create / update / submit / render" --> IFACE
     IFACE -- passes calls to --> AB
-    IFACE -- passes calls to --> AW
     IFACE -. passes calls to .-> AC
     Controller -- "reads FrameResults (a copy), end of frame" --> IFACE
 ```
@@ -122,7 +121,7 @@ flowchart TB
   side knows which engine is plugged in (see "The build check" in section 1b).
 - **Three pieces on the rendering boundary.** The **records** are plain data shapes (handles,
   `FrameLight`, `InstanceData`, `FrameResults`...) and the list of calls every adapter answers:
-  a description, with no behaviour and no engine. The **interface** is the door the Controller
+  a description, with no behaviour and no engine. The **rendering interface** is what the Controller
   calls: it passes each call to the plugged-in adapter and later asks it for its results; it
   translates nothing and keeps nothing. Each **adapter** gets the records as the contents of each
   call and **translates them into its engine's own calls** (the Adapter pattern). The translator
@@ -130,9 +129,11 @@ flowchart TB
 - **The adapter never sees the interface.** It does not call it, hold it or read from it; it
   answers the calls it is passed, keeps its results, and hands over a copy when asked. Adding an
   engine means writing one adapter; the interface does not change.
-- **The Bevy adapter is temporary.** Bevy's renderer expects to read Bevy's own entities, so this
-  adapter turns our calls back into Bevy objects. It is the messiest piece, and it shrinks as
-  Option B moves drawing to our own engine. When nothing draws through Bevy any more, it is deleted.
+- **The Bevy adapter is today's implementation.** Bevy's renderer expects to read Bevy's own
+  entities, so this adapter turns our calls back into Bevy objects. Its job is to prove that the
+  whole client can run through the interface, which makes the interface a complete specification.
+  When our own C++ engine passes the same contract tests and draws the whole client, the Bevy
+  adapter can be retired.
 - WoW file formats are *loaders* that turn files into generic meshes, textures and materials. A
   mod's glTF model takes the same road.
 
@@ -147,10 +148,10 @@ from the game side.
 never on an engine crate. **The Model does not depend on `render-records` either**: its scene
 snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
 interface. `render-records` holds the **records** and depends on **neither Bevy nor wgpu**. The
-**interface** (the door), `renderer`, is its own small crate that depends on the records only. Each **adapter**
+**rendering interface**, `renderer`, is its own small crate that depends on the records only. Each **adapter**
 and its engine depend on the records, **never on the interface**; the interface never depends on
 an adapter. The app's start-up code is the one place that plugs the chosen adapter in behind the
-door. The build fails if any
+rendering interface. The build fails if any
 of these is broken, so the rule cannot slowly erode.
 
 Crate names follow this design's names, with no prefix (the table in
@@ -159,7 +160,8 @@ they are named today.
 
 | Crate today | What it holds today | Where it goes |
 |---|---|---|
-| `benilla-protocol`, `formats`, `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2`, `byte-reader` | Wire protocol, file formats | Already clean: Controller support (network) and content loaders. No change. |
+| `formats`, `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2`, `byte-reader` | File formats | Already clean: content loaders. No change. |
+| `benilla-protocol` | Wire protocol and game vocabulary | Splits in two: the game vocabulary goes to the Model, the wire to the Controller ([client-packages.md](client-packages.md)). |
 | `benilla-ui` | Engine-free FrameXML parsing, anchors, z-order | Already engine-free: becomes part of the UI state (Model) and the UI script runner (Controller). |
 | `benilla-assets` | Bevy asset loaders over the MPQs, and the shaders | Splits: the loaders become content loaders; the shaders move to the engine side. |
 | `benilla-world` | **Mixed**: rendering (`static_gx`, `lighting`, `model_render`, `mesh_tag.rs`, sky, particles) next to game rules (`collision`, `terrain_stream`, `interact`, `rig_anim`) | Splits over time: rendering moves behind the interface (engine + Bevy adapter); collision and other rules go to the Model; `terrain_stream` becomes the World streaming class. |
@@ -234,8 +236,11 @@ class hands the correction to the Model, and the Model applies it.
 **Testing gets easier.** Game rules can be tested with no renderer and no input: step the Model and
 check where things end up.
 
-New code follows the rules from now on. Old code is moved over gradually (section 6), one area at
-a time, each step tested in game. We do not stop the lighting plan for it. Today's FrameXML keeps
+**We start with the architecture.** Every new piece of work follows these rules completely, from
+its first line: new rendering reaches the engine only through the rendering interface, into an
+adapter. If the rendering interface or the adapter it needs does not exist yet, they are built
+**first**, before the new work (seventh revision, 2026-12-15). Only **old** code may wait: it is
+moved over gradually (section 6), one area at a time, each step tested in game. Today's FrameXML keeps
 its UI state inside its own scripting engine; moving that state into the Model is part of the later
 UI step, not of M.
 
@@ -281,10 +286,7 @@ classDiagram
         <<interface>>
     }
     class BevyAdapter {
-        temporary
-        keeps latest FrameResults
-    }
-    class WgpuEngineAdapter {
+        today
         keeps latest FrameResults
     }
     class CppEngineAdapter {
@@ -306,7 +308,6 @@ classDiagram
     RendererFeeder --> Renderer : calls
     InputHandler ..> Renderer : asks for FrameResults
     Renderer --> BevyAdapter : passes calls
-    Renderer --> WgpuEngineAdapter : passes calls
     Renderer ..> CppEngineAdapter : passes calls
 ```
 
@@ -413,9 +414,9 @@ classDiagram
 ```
 
 **Plain English.**
-- **These are the records.** Everything in this diagram except the `Renderer` door is plain data
-  in `render-records`. The `Renderer`'s list of calls is also what every adapter answers. The door
-  passes the records on unchanged; each adapter translates them into its own engine's terms.
+- **These are the records.** Everything in this diagram except the `Renderer` interface is plain data
+  in `render-records`. The `Renderer`'s list of calls is also what every adapter answers. The rendering
+  interface passes the records on unchanged; each adapter translates them into its own engine's terms.
 - **Handles.** The game side never holds GPU objects. It asks the interface to create a mesh, a
   texture, a material or an instance and gets back a handle: a number plus a **generation** stamp.
   When a handle is released and its number reused, the generation changes, so an old handle (for
@@ -481,10 +482,10 @@ sequenceDiagram
         participant C as «package» Controller
         participant M as «package» Model
     end
-    participant R as «interface» Renderer (the only door)
+    participant R as «interface» Renderer (the rendering interface)
     box Rendering side (swappable)
         participant A as Engine adapter (one per engine)
-        participant E as Rendering engine (Bevy's today, ours next, C++ later)
+        participant E as Rendering engine (Bevy's today, our own C++ engine later)
     end
     Note over C,E: frame N
     C->>M: 1. hand over inputs and server updates (moving forward, unit X is here)
@@ -548,19 +549,21 @@ No arrow from the rendering side reaches the Model or the Controller.
 
 ```mermaid
 flowchart LR
-    D[THIS DESIGN<br/>accepted] --> M[M: render-records is born<br/>FrameLight + light table + shadow inputs<br/>one scene.wgsl, named material fields]
-    M --> L3[L3 / L4: sun cascades and<br/>light cubes as engine internals]
-    L3 --> H[H: linear HDR frame,<br/>tone + exposure for every CameraView]
-    H --> B[Option B: terrain + models<br/>drawn by our engine like static_gx]
-    B --> OFF[Bevy adapter deleted:<br/>Bevy = app and ECS host only]
+    D[THIS DESIGN<br/>accepted] --> M[M: render-records is born<br/>built around the interface: not done]
+    M --> RI[The rendering interface and<br/>the Bevy adapter, built first<br/>restructure-plan.md phases 0 to 2]
+    RI --> SUB[Every subsystem through the interface;<br/>each writes its part of the specification]
+    SUB --> L3[Lighting resumes inside the adapter:<br/>L3 / L4, H, W, C]
+    L3 --> CPP[Our own C++ engine<br/>built to the specification,<br/>passes the contract tests]
+    CPP --> OFF[Bevy adapter retired:<br/>Bevy = app and ECS host only]
     M -.-> MV[Gradual Model–View cleanup:<br/>Appearance instead of material swaps,<br/>MeshTag packing into the Bevy adapter,<br/>CameraViews instead of render layers,<br/>FrameResults instead of direct reads,<br/>ground truths moved into the Model,<br/>benilla-world and benilla-app split]
     MV -.-> OFF
 ```
 
 **What M builds, against this design:**
 1. `render-records`: the records, with **no Bevy and no wgpu dependency**, and the build check of
-   section 1b. The door itself (the `Renderer` calls) comes with its first caller, the Appearance
-   step, in its own small crate, `renderer`.
+   section 1b. The rendering interface itself (the `Renderer` calls), in its own small crate,
+   `renderer`: **not built in M**, which is why M's later steps went around it. Seventh revision:
+   it is built before any new rendering work (docs/architecture/restructure-plan.md, phase 1).
 2. `FrameLight` and the point-light table in that crate, as plain records. This closes leftovers
    rows 13 and 15, and gives row 26's binning its home.
 3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
@@ -568,18 +571,18 @@ flowchart LR
 4. Material parameters as named fields and flags in the records; the Bevy adapter translates
    them into its own GPU bits, defined once for its Rust and its shaders.
 5. Today's Bevy materials keep drawing; the Bevy adapter translates these records into them. That
-   is what makes Option B later a change of which adapter draws, not of what is drawn.
+   is what makes our own engine later a change of which adapter draws, not of what is drawn.
 
-**What M does not do:** move every game system onto the rules. That is the gradual cleanup, which
-runs alongside the lighting plan, area by area (equipment, spells, portraits, UI models, then the
+**What M does not do:** move every old game system onto the rules. That is the gradual cleanup of
+old code, which runs alongside new work (new work itself always follows the rules), area by area (equipment, spells, portraits, UI models, then the
 camera, input and UI state moving into the Model, and the splits of section 1b), each one deleting
 its old reach-in code in the same step. As each area moves, the Bevy adapter gets simpler.
 
 ## 7. Decisions (2026-12-14)
 
 1. **Name of the interface crate:** `benilla-render`, renamed `render-records` (sixth revision). (Fifth revision, decided 2026-12-14: it
-   holds the records; the door gets **its own small crate**, `renderer`, when it is built, so adapters depend on
-   the records without being able to see the door, and the build enforces it.)
+   holds the records; the rendering interface gets **its own small crate**, `renderer`, so adapters depend on
+   the records without being able to see the rendering interface, and the build enforces it.)
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
    material swaps and `MeshTag` writes in game code, right after M.
 3. **Where the diagrams live:** whole-client designs in `docs/architecture/`; each engine subsystem
@@ -594,12 +597,34 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 
 ## Revision history
 
+### Eighth revision (2026-12-15): the interface is our specification
+- Our goals now come first, in [goals.md](goals.md): well-engineered software; work that comes with
+  us to new projects, above all the rendering engine; the interfaces as our specifications; this
+  client as the proving ground.
+- The rendering interface is the **specification** our own C++ engine is built toward. The Bevy
+  adapter is today's implementation; it proves the specification complete.
+- There is **no in-between Rust/wgpu engine** (the old "Option B" and its `WgpuEngineAdapter`): the
+  engine after Bevy is our own C++ engine. No ready-made test engine either, for now: we do not test
+  the specification with another engine until we have it.
+- Section 6 now follows [restructure-plan.md](restructure-plan.md).
+
+### Seventh revision (2026-12-15): we start with the architecture
+- What we put off was moving **old** code; new work was always meant to follow the architecture.
+  M's steps M1 to M4 instead went around the rendering interface, which was deferred to "its first
+  caller" and never built, and their diagrams showed it as if it were there. From now on: every
+  new piece of work starts with the architecture; the rendering interface and the adapter it needs
+  are built first; the diagrams are the architecture, and a step is done only when the code
+  matches every box and arrow (no "honest about today" notes).
+- Our term is **the rendering interface** (the crate stays `renderer`, the UML element
+  «interface» Renderer). Older text that said "the door" meant the same thing; it was corrected on 2026-12-15, in
+  phase 0 of docs/architecture/restructure-plan.md.
+
 ### Sixth revision (2026-12-14): names follow the UML
 - The record for one camera's picture is `CameraView`, no longer `View`, which is a package name.
 - `FrameDescription` carries a `LightTable` (every point light, nearest first), as built in M1;
   the diagram said "list of PointLight".
 - Crate names follow the diagrams with no prefix: `render-records` (was `benilla-render`), and
-  `renderer` for the door. The full table is in client-packages.md, section 3b.
+  `renderer` for the rendering interface. The full table is in client-packages.md, section 3b.
 
 ### Fifth revision, correction (2026-12-14): the translator lives in the adapter
 - The sequence diagram had the direction right: the interface calls the adapter, the adapter keeps
@@ -608,9 +633,9 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
   held the interface), the class diagram ("implements" arrows from each adapter to the interface)
   and the package diagram's "implemented by" labels.
 - The boundary now has three named pieces: the **records** (plain data and the list of calls, in
-  `benilla-render`), the **interface** (the door: forwards calls, retrieves results, translates
+  `benilla-render`), the **interface** (forwards calls, retrieves results, translates
   nothing, its own small crate) and the **adapters** (each translates the records into its engine).
-  Adapters depend on the records only, never on the door.
+  Adapters depend on the records only, never on the interface.
 - The records use **general terms only** (section 3b): WoW words stay in the loaders, engine tricks
   in the adapter.
 

@@ -1,28 +1,30 @@
 # modernclient
 
-**A modern client for World of Warcraft 1.12, on its way to becoming our own engine.**
+**A modern client for World of Warcraft 1.12, and the proving ground for an engine of our own.**
 By blackmesa_RD_1.
 
-modernclient plays the full game on the [OctoWoW](https://octowow.st) server. We are rebuilding how
-it looks and how it is built:
+modernclient plays the full game on the [OctoWoW](https://octowow.st) server. Above everything else
+we are crafting **well-engineered software**: work that comes with us to new projects, above all a
+rendering engine of our own. This client is the real, demanding program we build it against. Our
+goals, in order, are in [docs/architecture/goals.md](docs/architecture/goals.md).
 
+- **A clean engine underneath.** The game, its rules and its rendering are separated by clear
+  interfaces. Each interface is the **specification** for what comes after it: the rendering
+  interface, built now on the Rust and Bevy we have, is what our own C++ engine will be built toward.
+  The UI follows the same way.
 - **Realistic, modern lighting**: every light real-time and physically based, real shadows,
   nothing baked. The goal is "Path of Exile or better", with every piece built so that ray tracing
   can replace it later.
-- **A clean engine underneath.** The game, its rules and its rendering are separated by clear
-  interfaces, so engines can be swapped (a C++ renderer is planned), the UI can be replaced, and
-  the core can later carry games of our own.
 - **Moddable throughout.** New models and materials go through the same generic path as the game's
   own, and mods get a safe way in.
 
 It started as a fork of [benilla](https://github.com/samwhosung/benilla), a from-scratch 1.12.1
 client in Rust and [Bevy](https://bevy.org), by way of its OctoWoW forks (see
 [Credits](#credits)). We owe that work a great deal, but we no longer aim for faithfulness to the
-1.12 look.
+1.12 look: this is a place to get creative.
 
-> **Status: in active development.** The lighting is being replaced step by step. Between steps
-> some parts are already modern and others are still waiting their turn; see
-> [Where we are](#where-we-are).
+> **Status: in active development.** We are putting the rendering behind its interface first; the
+> lighting work resumes on top of it. See [Where we are](#where-we-are).
 
 ## Where we are going
 
@@ -43,9 +45,13 @@ The client is organised as **Model, Controller and View**:
 - the **Controller** does the work (input, the server connection, streaming, UI scripts) and
   delivers what the Model decides;
 - the **View** (visual and audio) is reached only through interfaces, with an adapter behind them
-  for each engine: Bevy's renderer while we migrate, our own Rust/wgpu engine, and a C++ engine
-  later. The interface passes each call on; the adapter translates the plain records it is handed
-  into its own engine, and never sees the interface.
+  for each engine: Bevy's renderer today, our own C++ engine later. The interface passes each call
+  on; the adapter translates the plain records it is handed into its own engine, and never sees the
+  interface.
+
+The interfaces are our specifications. Today's implementations (Bevy, FrameXML) prove that the
+whole client can run through them; our own engine is then built to them, and passes the same
+contract tests.
 
 The full design, with diagrams, is in
 [docs/architecture/renderer-interface.md](docs/architecture/renderer-interface.md). Every design
@@ -72,19 +78,24 @@ structure updates its diagram in the same commit.
 - The old fakes removed: blob shadows under characters, baked terrain shadows, and the switches
   that brought back the 1.12 look.
 - The renderer-interface design (Model, Controller, View) accepted.
+- A build check that fails when a crate depends the wrong way across the rendering interface.
 
-**Next**, each step checked in game before the next one starts:
-1. **M**: the renderer's records and shared scene inputs (`render-records`), the first code built on
-   the new design.
-2. **L3 and L4**: our own GPU sun shadows out to the view distance, and light shadows that include
-   moving characters.
-3. **H**: a fully linear HDR frame, with real eye adaptation.
-4. **W**: a physical atmosphere (sky, fog and light shafts from one model) and water lit like
-   everything else.
-5. **C**: real-time global illumination (bounced light).
+**Not done yet.** Our first steps on the new design (the renderer's records, one shared scene
+module, general material records, and one sun and moon) were built around the rendering interface
+instead of through it. Built that way they do not count as done; their content is kept and moved
+behind the interface.
 
-After that: material maps (metal and roughness), reflections, higher-resolution textures, and the
-gradual move of the whole client onto the Model, Controller and View design.
+**Next**, each step designed first and checked in game before the next one starts (the plan:
+[docs/architecture/restructure-plan.md](docs/architecture/restructure-plan.md)):
+1. **The rendering interface** and the **Bevy adapter** behind it, with contract tests.
+2. **Every rendering subsystem through the interface**, one at a time: scenery, models, terrain,
+   shadows, water, sky, effects, post-processing, other views and the UI overlay. Each adds its
+   part of the specification.
+3. **Lighting resumes** inside the adapter: our own GPU sun shadows (L3, L4), a fully linear HDR
+   frame (H), a physical atmosphere and water (W), and real-time global illumination (C).
+
+After that: the UI behind its own interface, material maps (metal and roughness), reflections,
+higher-resolution textures, and our own C++ engine, built to the rendering interface.
 
 Still from the old client, until the step that replaces it: the sun shadows (L3), the gamma-space
 frame (H), the sky, fog and water (W), and a fixed amount of sky light indoors (C).
@@ -128,7 +139,10 @@ record is in [`docs/ADDON_COMPAT.md`](docs/ADDON_COMPAT.md).
 ## How we work
 
 - **Design first.** A new system starts as a diagram and a plain-English description, agreed before
-  any code is written.
+  any code is written. The diagrams are the architecture: a step is done only when the code matches
+  them.
+- **Architecture first.** New work reaches an engine only through its interface. If the interface
+  or its adapter is missing, it is built first.
 - **Replace, don't stack.** When a modern system arrives, the old one it replaces is deleted in the
   same step, so nothing old keeps drawing behind the new.
 - **Judged in game.** Every step is built, looked at in game against the previous build, and

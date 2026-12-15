@@ -2,9 +2,12 @@
 
 This crate holds the **records**: what the game hands a renderer, as plain data. It depends on
 nothing, so Bevy's renderer today, a wgpu renderer or a C++ renderer later can all read it. The
-**interface** (the door) passes calls carrying these records to an **adapter**, which translates
-them into its own engine; the adapter never sees the interface. The door itself is built with its
-first caller (the Appearance step). The whole design is in
+**rendering interface** passes calls carrying these records to an **adapter**, which translates
+them into its own engine; the adapter never sees the rendering interface. Neither is built yet, so
+the steps M1 to M4 below went around them and **are not done** (renderer-interface.md, seventh
+revision): the rendering interface and the Bevy adapter are built first, in phases 1 and 2 of
+[docs/architecture/restructure-plan.md](../../../../docs/architecture/restructure-plan.md). The
+whole design is in
 [docs/architecture/renderer-interface.md](../../../../docs/architecture/renderer-interface.md); this
 file shows what is built so far.
 
@@ -190,7 +193,7 @@ flowchart LR
         RFEED[Renderer feeder]
     end
     subgraph View["«package» View, Visual half"]
-        RIF{{"«interface» Renderer<br/>the door, not built yet;<br/>records: FrameLight, LightTable"}}
+        RIF{{"«interface» Renderer<br/>the rendering interface, not built yet;<br/>records: FrameLight, LightTable"}}
         subgraph Adapter["Bevy adapter, today's engine"]
             PACK[Pack<br/>rows into the GPU buffers]
             INPUTS[scene_inputs.rs<br/>binding numbers, group def,<br/>scene_material!]
@@ -221,14 +224,14 @@ In plain words:
   the Controller never see a shader, a row or a binding number; they deal in game terms and in the
   interface's records. A wgpu or C++ renderer replaces the whole adapter box and reads the same
   records.
-- **The records cross the door.** `FrameLight` and `LightTable` (M1) are what crosses into the
+- **The records cross the rendering interface.** `FrameLight` and `LightTable` (M1) are what crosses into the
   View. The adapter translates them: it packs them into GPU rows; `scene_layout.wgsl` is the only shader file that knows
   those rows; every shader asks `scene.wgsl`.
 
 Honest about today (the gradual cleanup closes each of these):
 
-- **The door is not built yet.** Until the Appearance step builds it, the describe step hands the
-  records straight to the adapter's packer.
+- **The rendering interface is not built yet** (it is built first, in phase 1 of the restructure
+  plan). Today the describe step hands the records straight to the packer, around it.
 - **The snapshot and the feeder are not separate code yet.** `lighting::global_light`'s describe
   step (in the mixed `benilla-world` crate) reads the game state directly and fills `FrameLight`
   and `LightTable`. Moving that reading into the Model's scene snapshot, and the hand-over into the
@@ -248,8 +251,9 @@ Three pieces sit on the rendering boundary (fifth revision of
 `docs/architecture/renderer-interface.md`):
 
 - **The records** (this crate): plain data with names, no behaviour, no engine.
-- **The interface** (the door, its own crate): passes each call on and later retrieves the
-  results. It translates nothing. It is built with its first caller, the Appearance step.
+- **The rendering interface** (its own crate, `renderer`): passes each call on and later retrieves
+  the results. It translates nothing. It is built first, before any new rendering work (phase 1 of
+  the restructure plan).
 - **The adapter**: gets the records as the contents of each call and **translates them into its
   own engine**. It never calls, holds or reads the interface.
 
@@ -403,7 +407,7 @@ flowchart LR
     subgraph Controller["«package» Controller"]
         RF[Renderer feeder]
     end
-    RIF{{"«interface» Renderer<br/>the door: passes calls on"}}
+    RIF{{"«interface» Renderer<br/>the rendering interface: passes calls on"}}
     REC[["Record definitions (render-records)<br/>MaterialData, FrameLight, LightTable<br/>shapes only, no data"]]
     subgraph Visual["View, Visual half: rendering side"]
         AD[Bevy adapter<br/>translates the records;<br/>its own bit table, private bits,<br/>generated shader names]
@@ -426,7 +430,7 @@ In plain words:
   side calls back.
 - **The record definitions are shared shapes, not data.** The loaders fill real `MaterialData`
   from them, the interface passes them, the adapter translates them.
-- **Honest about today:** the door and the feeder are not built yet (they come with the Appearance
+- **Honest about today:** the rendering interface and the feeder are not built yet (they come with the Appearance
   step), and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
   effects, the debug inspector) mixes describing (loader work) with Bevy material building
   (adapter work) in the mixed crates. M3 separates the two inside that code: a describe step that
@@ -507,7 +511,7 @@ that lights the world starts to rise and set.
 This follows the approved split in
 [renderer-interface.md](../../../../docs/architecture/renderer-interface.md): the **Model decides**
 what is seen and builds the scene snapshot; the **renderer feeder** (Controller) triggers it,
-translates it into records and delivers them through the door, with **no game decisions**; the
+translates it into records and delivers them through the rendering interface, with **no game decisions**; the
 **adapter** translates the records into its engine.
 
 ```mermaid
@@ -572,7 +576,7 @@ classDiagram
     }
     class Renderer {
         <<interface>>
-        the only door
+        the rendering interface
         built with Appearance
     }
     class BevyAdapter {
@@ -609,7 +613,7 @@ In plain words:
 - **The scene snapshot carries the sun and the moon** in the Model's own terms, beside everything
   else that is seen this frame.
 - **The feeder only translates.** It triggers the snapshot, copies the sun and the moon into
-  `SkySource` records (and the sky colour into `FrameLight`), and submits them through the door. It
+  `SkySource` records (and the sky colour into `FrameLight`), and submits them through the rendering interface. It
   decides nothing.
 - **`SkyPath` is the one path.** It rises in the east at sunrise and sets in the west at sunset.
   Its height follows a smooth curve, peaking at noon about 55° above the southern horizon (45° for
@@ -648,7 +652,7 @@ sequenceDiagram
         participant C as «package» Controller (renderer feeder)
         participant M as «package» Model
     end
-    participant R as «interface» Renderer (the door, built with Appearance)
+    participant R as «interface» Renderer (the rendering interface, not built yet)
     participant A as Bevy adapter
     Note over C,A: frame N
     C->>M: 1. build this frame's scene snapshot
@@ -700,7 +704,7 @@ flowchart LR
     subgraph Controller["«package» Controller"]
         FEED[Renderer feeder<br/>triggers the snapshot;<br/>translates, no game decisions]
     end
-    IFACE{{"«interface» Renderer<br/>THE ONLY DOOR<br/>built with Appearance"}}
+    IFACE{{"«interface» Renderer<br/>the rendering interface<br/>not built yet"}}
     subgraph View["«package» View, Visual half"]
         subgraph Adapter["Bevy adapter"]
             P[Pack<br/>named rows]
@@ -727,7 +731,7 @@ flowchart LR
 In plain words:
 
 - **The Model never talks to the View.** Calls go one way: the feeder asks the Model for the
-  snapshot, then delivers through the door. The renderer reads only what it is handed.
+  snapshot, then delivers through the rendering interface. The renderer reads only what it is handed.
 - **The shadow rig and the discs read the delivered record**, not the Model: the same sun the
   shaders get, in the same frame.
 - **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a turn
@@ -743,8 +747,8 @@ In plain words:
   same one sun and moon: the sun's glint reads the sun's record instead of the old `sun_specular`
   colour, so it follows the new dawn and dusk, and the moon's glint takes its colour from the
   moon's record. Wet surfaces, the water's floor and its shadows follow the body the shadow holds.
-- **Honest about today:** the door is not built yet (it comes with the Appearance step). Until
-  then the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
+- **Honest about today** (a retired convention: this step is not done): the rendering interface is
+  not built yet (phase 1 of the restructure plan builds it first). Today the feeder hands `FrameLight` to the adapter through one shared slot (`SceneLight`, as
   since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
   there is no general scene snapshot yet: in M4 the snapshot's sky part is one small Model
   question (sun, moon, sky colour) that the describe step calls. Both move to their package
@@ -828,10 +832,17 @@ sun that never sets. The moon's own added light keeps its 22:00–04:00 brightne
 
 ## The rules
 
+- **We start with the architecture** (renderer-interface.md, seventh revision): new work reaches the
+  engine only through the rendering interface, into an adapter; if either is missing, it is built
+  first. The diagrams are the architecture: a step is done only when the code matches every box and
+  arrow. The "Honest about today" sections above record how M1 to M4 fell short of that; the
+  convention is retired, and those steps count as not done (restructure-plan.md, phase 3).
+
 - No Bevy, no wgpu: this crate's `Cargo.toml` lists no dependencies.
 - Records only: no behaviour and no translation. Each adapter translates the records into its own
-  engine; the interface (its own crate, later) only passes calls on. Adapters may depend on this
-  crate, never on the interface.
+  engine; the rendering interface (its own crate, `renderer`, built in phase 1) only passes calls
+  on. Adapters may depend on this crate, never on the rendering interface. Enforced by
+  `crates/tools/build-check`.
 - Every record is `#[repr(C)]` with fixed-size fields; a C or C++ renderer reads the same bytes.
 - A change to these records, or to the scene modules' questions, updates this file in the same
   commit.

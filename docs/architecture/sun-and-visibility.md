@@ -1,6 +1,9 @@
 # One sun, and how far light and rain reach (design)
 
-Status: **Draft, 2026-12-14.** Nothing here is built. Every diagram is Mermaid (GitHub draws it).
+Status: **Draft, 2026-12-14; decisions accepted.** Nothing here is done. It is built when the lighting
+resumes, inside the Bevy adapter and through the rendering interface
+([restructure-plan.md](restructure-plan.md), phase 5); M4's part was built around the interface and
+does not count as done. Every diagram is Mermaid (GitHub draws it).
 No Rust in this file on purpose. It extends two steps already in our plan, **M4** (sun and moon as
 physical lights) and **L3** (our own GPU sun shadows), and it closes leftovers row 32. It follows
 the rules of [renderer-interface.md](renderer-interface.md).

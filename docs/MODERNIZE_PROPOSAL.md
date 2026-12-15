@@ -1,9 +1,15 @@
 # Proposal: modernize the client's graphics
 
-Status: **Phase 1 in progress** (2026-12-14). Steps 1 to 4, A, B1 to B2b and the leftover removals L0
-to L2b are done; next is step M, built against the
-[renderer interface design](architecture/renderer-interface.md). Phase 1 revised: no Classic switch,
-the maps drive every light.
+Status: **Phase 1 paused** (2026-12-15). Steps 1 to 4, A, B1 to B2b and the leftover removals L0
+to L2b are done. Step M (M1 to M4) was built around the rendering interface instead of through it,
+so it does not count as done. The lighting work resumes inside the Bevy adapter once the rendering
+interface exists ([restructure-plan.md](architecture/restructure-plan.md), phase 5). Phase 1
+revised: no Classic switch, the maps drive every light.
+
+**Where this proposal sits.** Realistic lighting is goal 5 of our goals
+([architecture/goals.md](architecture/goals.md)). Well-engineered software, an engine that comes
+with us, and the interfaces as its specification come first: the lighting is the demanding work
+that proves them, built only through the rendering interface.
 
 ## Goal
 
