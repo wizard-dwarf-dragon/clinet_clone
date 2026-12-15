@@ -464,6 +464,214 @@ In plain words:
   **W** (approved with the design): doing it now means touching that shader twice.
 
 
+## Step M4 (design draft 2026-12-14): one sun, one moon, real lights
+
+M4 builds the first part of
+[sun-and-visibility.md](../../../../docs/architecture/sun-and-visibility.md) (decisions 1 and 2,
+sections 3 and 4) and closes leftovers rows 13, 15 and 33. **It is a visible change:** the sun
+that lights the world starts to rise and set.
+
+### What is wrong before M4
+
+- **Three suns.** One lights the world, but never sets and always shines from the same compass
+  point. One casts the shadows, held between 18° and 65° above the horizon. One is the disc drawn
+  in the sky. They disagree all day.
+- **The moon is a patch.** It is up only from 22:00 to 04:00, it shines from a fixed bearing, and
+  its light is a hand-picked blue tint (`MOON_TINT`) added in gamma space with a soft wrap. A dial
+  (`moonLight`) turns it on and off.
+- **Night is made by dimming, not by the sun setting.** WoW's night colours shine from the
+  never-setting sun, and a dial (`nightGain`, default 0.3) darkens them by 70 %.
+- **The sun's light is fitted to the old recipe** (`sun_l = lin(amb + sun) - lin(amb)`), and
+  carries "extra light the old sum added" (`extra_g`) and a night multiplier (`night_vis`).
+- **The glow tier rides a borrowed lane** (`light_diffuse.w`, the old clamp marker, packed as
+  "1 + tier").
+- **A second, hidden moon** (`moon02`) is drawn every frame but is always black.
+
+### Decided (with the user, 2026-12-14)
+
+1. **The path.** One fixed path, east to west, about 55° to the south at noon. No seasons yet: the
+   date becomes an input later.
+2. **Sunrise and sunset**, one pair of times for the whole world: where the game's own visible-sun
+   table crosses the horizon, **about 06:10 and 20:30**. Per-zone light tables would make the sun
+   jump at zone borders.
+3. **The moon** takes the same path, half a day behind (so it is always full), peaking about 45°.
+   It is always on: no switch.
+4. **Low in the sky, both dim and redden** by one air rule (below).
+5. **Night before step H:** until H brings eye adaptation, the moon's brightness is **WoW's own
+   night light colour from Light.dbc** (game data, not a number we pick). A new leftovers row
+   records it; H replaces it with the real ratio (about 1 : 400,000 to the sun).
+6. **`moon02` is deleted.**
+
+### The design
+
+```mermaid
+classDiagram
+    direction LR
+    class Sky {
+        «Model»
+        sun : SkyBody
+        moon : SkyBody
+        from(server time) Sky
+    }
+    class SkyBody {
+        direction : toward the body
+        height : sine of its elevation
+        angular_size : degrees
+        air : light left after the air, per colour
+    }
+    class SkyPath {
+        sunrise, sunset : game minutes
+        peak : degrees above the south
+        at(minute) direction
+    }
+    class FrameLight {
+        «record»
+        sun : SkySource
+        moon : SkySource
+        sky : colour
+        fog, room_fog, far_clip, night
+        directional_shadow, shadow_distance
+        glow_tier
+    }
+    class SkySource {
+        «record»
+        direction
+        kind : direction or point
+        angular_size : degrees
+        colour : linear
+        strength
+    }
+    class LightColours {
+        «Model, WoW data»
+        Light.dbc day direct colour
+        Light.dbc night direct colour
+        Light.dbc sky colour
+    }
+    Sky *-- SkyBody : sun, moon
+    Sky ..> SkyPath : one path, moon half a day behind
+    FrameLight *-- SkySource : sun, moon
+    Sky ..> FrameLight : describe
+    LightColours ..> FrameLight : describe
+```
+
+In plain words:
+
+- **`Sky` belongs to the Model.** It turns the server's game time into a sun and a moon. It knows
+  nothing about shaders, shadow maps or the GPU. Every part of the game that wants the sun asks
+  `Sky`: the shading, the shadow rig, the sun and moon discs in the sky, the light shafts and the
+  sky dome's dawn glow.
+- **`SkyPath` is the one path.** It rises in the east at sunrise and sets in the west at sunset.
+  Its height follows a smooth curve, peaking at noon about 55° above the southern horizon (45° for
+  the moon). The moon uses the same path, shifted by half a day.
+- **`SkyBody.air` is the air rule.** Light coming through more air loses more blue than red. The
+  amount of air depends only on how high the body is (the standard air-mass formula), and
+  each colour has its own loss (plain Beer–Lambert, using the textbook values for clean air). One
+  rule dims and reddens the disc and its light the same way, for the sun and the moon. Step W1
+  replaces it with per-zone haze.
+- **The records carry sources, not recipes.** `FrameLight` gets `sun` and `moon` as `SkySource`
+  records: direction, kind (direction now; a point stays possible for our own games), angular
+  size (about 0.5°, used for soft shadows from L3 on), linear colour and strength. The old
+  `sun_color`, `sun_specular` and `sun_direction` go. The sky's own light (ambient) stays WoW's
+  colour by time of day until W1, now converted to linear once, in the describe step.
+- **The glow tier gets its own named field** in the packed rows, read through `scene::glow_tier()`.
+  The borrowed `light_diffuse.w` lane goes (row 15).
+
+### One question for the review
+
+**Where the sun's colour comes from.** WoW's daylight colour table already changes through the
+day: at dawn and dusk it is warmer and darker. If we kept it *and* added the air rule, dusk would be
+reddened twice. The options:
+
+- **(a) Recommended:** the sun's colour **above the air** comes from the zone's table at **noon**,
+  with noon's small air loss taken back out. From there the air rule alone makes dawn and dusk.
+  The zone still sets its character (a green-tinted Duskwood stays green-tinted), but the time of
+  day is physical. The moon does the same with the zone's **midnight** night colour (decision 5).
+- (b) Keep the table's colour at every time, and use the air rule only for the disc. This keeps
+  WoW's authored dusks, but the light and the disc no longer follow one rule.
+
+### Where M4 sits in the packages
+
+```mermaid
+flowchart LR
+    subgraph Model["«package» Model"]
+        T[(Server game time)]
+        SKY[Sky<br/>sun + moon]
+        LC[(Light.dbc colours<br/>by zone)]
+        T --> SKY
+    end
+    subgraph View["«package» View, Visual half"]
+        D[Describe<br/>FrameLight with<br/>sun + moon SkySources]
+        subgraph Adapter["Bevy adapter"]
+            P[Pack<br/>named rows]
+            SC[scene.wgsl<br/>sun, moon, sky,<br/>glow_tier questions]
+            SH[Every surface shader:<br/>one law for sun and moon]
+            RIG[Shadow rig<br/>follows the body above<br/>the horizon]
+            DISC[Sun + moon discs,<br/>shafts, dome glow]
+        end
+    end
+    SKY --> D
+    LC --> D
+    D --> P --> SC
+    SH -- ask --> SC
+    SKY --> RIG
+    SKY --> DISC
+```
+
+- **The shadow rig follows whichever body is above the horizon.** Sun and moon are half a day
+  apart, so at most one is up. The hand-over between them stays as a short ramp (a map swap
+  needs it), but no longer decides by the clock.
+- **Honest about today:** the shadow rig and the discs read `Sky` straight from the Model, not
+  through the records. They move behind the interface with L3 (the near map) and W1 (the sky).
+
+### The light law after M4
+
+For every surface, indoors and out, in linear units:
+
+> light = sun direct + moon direct + sky light + the point lights
+
+The sun and the moon each go through the **same** direct-light code (GGX, the existing one), each
+with its own shadow term. Nothing multiplies the whole sum for night. Night is darker because the
+sun is below the horizon and the moon is much dimmer.
+
+### What M4 deletes
+
+| Today | After M4 |
+|---|---|
+| `daynight::sun_direction` (never sets, fixed 225° bearing) | `Sky.sun` |
+| `daynight::celestial_sun_direction` (the disc's own sun) | `Sky.sun` |
+| `shadow_core::shadow_sun_travel` (18°–65° clamp) | `Sky.sun`; low suns cast long shadows out to the shadow distance (the far map comes in L3b) |
+| `daynight::moon_direction` (22:00–04:00, fixed bearing) | `Sky.moon` |
+| `moon02` (row 33) | deleted |
+| The sun and moon disc size curves (2× at the horizon) | the real angular size, dimmed and reddened by the air rule |
+| `moonlight.rs`, `moonlight_hook.wgsl`, `MOON_TINT` (also the shafts' copy), `MOON_LIGHT_BASE`, `moonLight` | the moon as a `SkySource` |
+| `nightGain` (the 70 % night dim) | gone: night comes from the sun setting |
+| `moonShadowStrength` (a dial on the moon's shadow) | gone: the moon's shadow is as strong as its light |
+| `sun_l` fitted to the old sum, `extra_g`, `night_vis` | one direct-light law for sun and moon |
+| `light_diffuse.w` carrying the glow tier | its own named field (row 15) |
+
+### Two steps (the user, 2026-12-14: "if this step is too big we can do it in two smaller steps")
+
+Each commit: naga test, fmt, clippy, workspace tests at the 43 baseline. Each step: you check it
+in game (dawn, noon, dusk, midnight; `WOW_CLOCK` fixes the time locally), with an FPS journal
+against the step before.
+
+**M4a: one `Sky`, the directions only.**
+1. `Sky` in the Model; every reader moved to it: the shading, the shadow rig, the discs, the
+   shafts, the dome's dawn glow. The three suns, the moon's direction and the 18°–65° clamp go;
+   `moon02` is deleted (row 33). The light *law* is untouched: today's colours, now arriving from
+   the one moving sun. *Visible:* the sun rises and sets, and the shadows and the shading follow
+   the disc.
+2. The glow tier's own named field (row 15). *Pixel-identical.*
+
+**M4b: sun and moon as real lights (row 13).**
+3. The `SkySource` records, the air rule, colours from the data as decided above, one law in the
+   shaders, and everything in the "deletes" table that is not already gone. Adds the leftovers
+   row for the moon's brightness until H. *Visible:* new dawn, dusk and night.
+
+**Honest about M4a alone:** between M4a and M4b, nights still use today's recipe (WoW's night
+colours, dimmed by `nightGain`), but they now shine from the moon's direction instead of from a
+sun that never sets. The moon's own added light keeps its 22:00–04:00 brightness ramp until M4b.
+
 ## The rules
 
 - No Bevy, no wgpu: this crate's `Cargo.toml` lists no dependencies.
