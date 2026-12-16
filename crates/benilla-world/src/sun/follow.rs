@@ -117,7 +117,7 @@ const FLARE_RAYS_PER_FRAME: u32 = 2;
 /// shade a surface elsewhere.
 pub(super) fn publish_sun_visibility(
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     mut gate: FlareGate,
     mut vis: ResMut<super::SunVisibility>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
@@ -148,7 +148,7 @@ pub(super) fn publish_sun_visibility(
 /// so the glint holds while the sun is up and the flare has ramped out.
 pub(super) fn publish_sun_glint_visibility(
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     mut gate: FlareGate,
     mut vis: ResMut<super::SunGlintVisibility>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
@@ -177,7 +177,7 @@ pub(super) fn publish_sun_glint_visibility(
 /// Publish [`super::MoonVisibility`]: the moon is up and cloud is not over it, slewed like the sun.
 pub(super) fn publish_moon_visibility(
     time: Res<Time>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     clouds: Res<CloudCoverage>,
     mut vis: ResMut<super::MoonVisibility>,
     mut env: Local<f32>,
@@ -341,7 +341,7 @@ impl FlareGate<'_, '_> {
 pub(super) fn follow_sun(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
@@ -440,7 +440,7 @@ pub(super) fn follow_sun(
 pub(super) fn follow_moons(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     debug: Res<DebugState>,
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
@@ -635,7 +635,7 @@ mod tests {
             ..default()
         });
         // The moon as the renderer feeder delivers it.
-        let mut scene = crate::lighting::SceneLight::default();
+        let mut scene = bevy_adapter::SceneLight::default();
         scene.frame.moon.direction = dir.to_array();
         app.insert_resource(scene);
         app.insert_resource(Assets::<AdtTile>::default());

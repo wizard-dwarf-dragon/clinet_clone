@@ -94,7 +94,7 @@ pub(crate) struct CloudTick;
 
 /// The cloud glow's body (`0x6cfb00`): the zone light says WHICH (the sun by day, the moon by
 /// night), the delivered `FrameLight` says WHERE.
-pub(super) fn glow_dir(light: &WowLighting, scene: &crate::lighting::SceneLight) -> Vec3 {
+pub(super) fn glow_dir(light: &WowLighting, scene: &bevy_adapter::SceneLight) -> Vec3 {
     if light.cloud_glow_sun {
         scene.to_sun()
     } else {
@@ -105,7 +105,7 @@ pub(super) fn glow_dir(light: &WowLighting, scene: &crate::lighting::SceneLight)
 fn tick_clouds(
     mut cov: ResMut<CloudCoverage>,
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     time: Res<Time>,
     clock: Option<Res<layer::CloudLayer>>,
     mut images: ResMut<Assets<Image>>,

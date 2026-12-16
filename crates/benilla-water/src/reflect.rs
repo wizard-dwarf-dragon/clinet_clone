@@ -1224,7 +1224,7 @@ pub(super) fn drive_reflection(
     dev: Res<crate::dev_state::DebugState>,
     (light, scene): (
         Res<crate::lighting::WowLighting>,
-        Res<crate::lighting::SceneLight>,
+        Res<bevy_adapter::SceneLight>,
     ),
     sun_visible: Res<crate::sun::SunVisibility>,
     moon_visible: Res<crate::sun::MoonVisibility>,

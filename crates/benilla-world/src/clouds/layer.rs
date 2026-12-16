@@ -312,7 +312,7 @@ pub(super) fn follow_cloud_dome(
 /// direction on the sheet worth marching, as in WarcraftXL) and by the kernel's own glow envelope.
 pub(super) fn update_cloud_fx(
     light: Res<crate::lighting::WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     quality: Res<crate::sky_fx::SkyQuality>,
     layer: Option<Res<CloudLayer>>,
     mut materials: ResMut<Assets<CloudMaterial>>,

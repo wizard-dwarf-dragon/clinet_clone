@@ -95,7 +95,7 @@ fn setup_wdl(
             return;
         }
     };
-    // Reads the shared global light, whose fog `build_light_data` packs before the first draw.
+    // Reads the shared global light, whose fog `pack_light_data` packs before the first draw.
     // Opaque: depth-LEQUAL with depth write and no blend, as the reference draws it.
     let material = materials.add(ExtendedMaterial {
         base: StandardMaterial {

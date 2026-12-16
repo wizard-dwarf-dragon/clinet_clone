@@ -1,0 +1,13 @@
+[package]
+name = "renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The rendering interface: the calls the game makes to draw, in general terms; every engine's adapter implements it"
+
+[lints]
+workspace = true
+
+# The records only: the interface names no engine (docs/architecture/renderer-interface.md).
+[dependencies]
+render-records = { workspace = true }

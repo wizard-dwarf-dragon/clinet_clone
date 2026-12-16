@@ -265,7 +265,7 @@ fn debug_panel_ui(
     mut debug: ResMut<DebugState>,
     clock: Res<GameClock>,
     // The zone's light and the delivered frame light (for the sun's direction).
-    (lighting, scene): (Res<WowLighting>, Res<benilla_world::lighting::SceneLight>),
+    (lighting, scene): (Res<WowLighting>, Res<bevy_adapter::SceneLight>),
     parts: Query<&ModelPart>,
     anim_hosts: Query<&benilla_world::doodad_anim::DoodadAnimHost>,
     mat_anims: Query<&benilla_world::doodad_anim::MatAnim>,

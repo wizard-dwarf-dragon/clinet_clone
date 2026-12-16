@@ -23,6 +23,8 @@ avian3d = "0.6"
 benilla-assets = { workspace = true }
 formats = { workspace = true }
 render-records = { workspace = true }
+renderer = { workspace = true }
+bevy-adapter = { workspace = true }
 # No `benilla-protocol`: the engine renders a world and does not speak the protocol.
 # For the portal audit, which re-parses a WMO group to check its decode against the file.
 wmo = { workspace = true }

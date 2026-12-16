@@ -385,7 +385,7 @@ fn update_views(
     clock: Res<WorldTime>,
     weather: Res<WeatherState>,
     interior: Res<CameraInteriorClaim>,
-    scene_light: Res<benilla_world::lighting::SceneLight>,
+    scene_light: Res<bevy_adapter::SceneLight>,
     rendered: Option<Res<benilla_world::lighting::GameClock>>,
     suns: Query<&DirectionalLight, With<ShadowSun>>,
     mut cameras: Query<

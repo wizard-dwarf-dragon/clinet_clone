@@ -389,7 +389,7 @@ impl LookSources<'_, '_> {
     pub(crate) fn lanes(
         &mut self,
         light: &WowLighting,
-        scene: &benilla_world::lighting::SceneLight,
+        scene: &bevy_adapter::SceneLight,
         dome: &[Vec4; 7],
     ) -> [f32; LOOK_FLOATS] {
         let ripple = self.ripple.as_deref().copied().unwrap_or_default();

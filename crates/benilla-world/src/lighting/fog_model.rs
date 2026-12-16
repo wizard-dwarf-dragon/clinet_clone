@@ -137,7 +137,7 @@ pub(super) fn load_fog_bands(mut commands: Commands, world_assets: Option<ResMut
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_fog_model(
     lighting: Res<WowLighting>,
-    scene: Res<super::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     table: Option<Res<FogBandTable>>,
     sampler: Option<Res<LightSampler>>,
     clock: Res<super::GameClock>,

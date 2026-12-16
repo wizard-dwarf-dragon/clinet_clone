@@ -14,6 +14,7 @@ default = ["dev"]
 dev = ["formats/dev", "benilla-assets/dev", "benilla-world/dev"]
 
 [dependencies]
+bevy-adapter = { workspace = true }
 benilla-assets = { workspace = true }
 formats = { workspace = true }
 benilla-world = { workspace = true }

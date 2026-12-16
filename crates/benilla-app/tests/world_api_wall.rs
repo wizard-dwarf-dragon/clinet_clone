@@ -88,6 +88,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     // build, which is the one place it is needed.
     ("log_ring::FILE_CAP_BYTES", "wall"),
     ("log_ring::attach_file", "wall"),
+    // The game's hold on the rendering interface: the program plugs its renderer in through it
+    // (docs/architecture/renderer-interface.md, sections 1 and 3a).
+    ("Rendering", "record"),
     ("bgwin::background_run", "record"),
     ("bgwin::no_pixel_run", "record"),
     ("billboard::BillboardCard", "record"),

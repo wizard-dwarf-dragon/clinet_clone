@@ -122,6 +122,11 @@ pub fn run(build: BuildId, water: impl Plugin) -> AppExit {
     // `report_check` needs one for the exit code.
     .add_plugins(crate::mac_quit::MacQuitPlugin);
 
+    // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
+    // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
+    let (adapter, adapter_plugin) = bevy_adapter::new();
+    app.add_plugins(adapter_plugin)
+        .insert_resource(crate::Rendering::new(renderer::Counting::new(adapter)));
     // The cut line: the engine's whole plugin group, the same one the client adds.
     app.add_plugins(crate::world_plugins::WorldPlugins);
     app.add_plugins(water);

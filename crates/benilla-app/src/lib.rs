@@ -355,6 +355,13 @@ pub fn run(build: BuildId) -> AppExit {
     // No `game://` source: the five UI shaders are compiled in by `crate::shaders`
     // (`embedded://benilla_app/shaders/…`), so no build-machine path reaches the binary.
 
+    // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
+    // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
+    let (adapter, adapter_plugin) = bevy_adapter::new();
+    app.add_plugins(adapter_plugin)
+        .insert_resource(benilla_world::Rendering::new(renderer::Counting::new(
+            adapter,
+        )));
     app.add_plugins(benilla_world::boot::tuned_default_plugins(Window {
         title: "benilla".into(),
         // Born in the player's display mode (`gxWindow` read straight off `config.toml`) rather

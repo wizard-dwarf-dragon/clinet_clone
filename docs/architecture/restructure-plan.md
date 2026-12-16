@@ -103,11 +103,15 @@ records, feeder.
 
 ### Phase 2: the Bevy adapter is born (2 to 3 steps)
 
-1. **`bevy-adapter` crate** in `crates/view/visual/`, depending only on the records and Bevy.
-   The launcher plugs it in behind the rendering interface.
+1. **`bevy-adapter` crate** in `crates/view/visual/`. It implements the rendering interface: it
+   depends on the interface, the records and Bevy. The launcher plugs it in behind the rendering
+   interface. (Started 2026-12-15 with the light: today the app's start-up code in the mixed
+   crates plugs it in, ledger row L1d.)
 2. **The first traffic through the interface: the frame's light.** The feeder (a Controller crate)
    submits `FrameLight`, the light table and `ShadowSettings` through the interface; the adapter
-   packs them for the GPU. The shared shortcut slot (`SceneLight`) is deleted. Which body the
+   packs them for the GPU. The shared shortcut slot (`SceneLight`) is deleted. (Started
+   2026-12-15: the frame's light goes through the interface; the slot moved into the adapter and
+   the packing has not yet, ledger rows L1a to L1c.) Which body the
    shadow map holds and which lights get shadow slots become the adapter's own decisions, and
    `PointLight` loses its `shadow_slot`.
 3. **The "calls add up" test, layer 2:** the adapter marks everything it creates in Bevy's world

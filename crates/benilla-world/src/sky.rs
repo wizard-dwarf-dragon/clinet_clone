@@ -304,7 +304,7 @@ pub fn dome_uniforms(light: &WowLighting, to_sun: Vec3) -> [Vec4; 7] {
 #[allow(clippy::too_many_arguments)]
 fn update_sky_colors(
     light: Res<WowLighting>,
-    scene: Res<crate::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     // MONKEY (sky): the cloud cover over the sun.
     clouds: Res<crate::clouds::CloudCoverage>,
     // MONKEY (fog): the fog rows for the shared horizon colour.

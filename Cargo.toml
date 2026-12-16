@@ -38,6 +38,8 @@ image-compare = { path = "crates/tools/image-compare" }
 m2 = { path = "crates/content/m2" }
 mpq = { path = "crates/content/mpq" }
 render-records = { path = "crates/view/visual/render-records" }
+renderer = { path = "crates/view/visual/renderer" }
+bevy-adapter = { path = "crates/view/visual/bevy-adapter" }
 srp = { path = "crates/controller/srp" }
 wdt = { path = "crates/content/wdt" }
 wmo = { path = "crates/content/wmo" }

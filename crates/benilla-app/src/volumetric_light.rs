@@ -34,7 +34,7 @@ use crate::{
     volumetric_fog::FogLabel,
 };
 use benilla_world::{
-    lighting::{SceneLight, ShadowHandover, WorldTime, WowLighting},
+    lighting::{ShadowHandover, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -65,6 +65,7 @@ use bevy::{
     },
     shader::ShaderDefVal,
 };
+use bevy_adapter::SceneLight;
 
 pub(crate) struct VolumetricLightPlugin;
 

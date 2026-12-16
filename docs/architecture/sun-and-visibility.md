@@ -207,7 +207,7 @@ flowchart LR
     end
     SNAP -- snapshot --> FEED
     FEED -- FrameDescription --> RIF
-    RIF -- passes calls to --> VIS
+    Adapter -- implements --> RIF
     VIS --> NEAR
     VIS --> FAR
     SHADERS -- ask --> SCENE

@@ -233,7 +233,7 @@ fn drive_under_lanes(
     quality: Res<WaterQuality>,
     eye: EyeLiquid,
     cam: Query<(&GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
-    scene: Res<benilla_world::lighting::SceneLight>,
+    scene: Res<bevy_adapter::SceneLight>,
     dry: Option<Res<benilla_world::lighting::DrySky>>,
     data: Option<Res<WaterReflectData>>,
     pass: Option<Res<WaterPassImages>>,

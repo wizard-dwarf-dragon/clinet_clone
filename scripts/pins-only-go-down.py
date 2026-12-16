@@ -5,13 +5,14 @@ The build check (crates/tools/build-check) fails when the code has more renderin
 files in a mixed crate, than its pinned lists allow. Nothing in it stops someone from raising a pin
 by hand in the same change. This check closes that gap: it walks every commit since the base and
 compares each commit's pinned lists with its parent's, then the working tree's with the last
-commit's. It fails if any count went up or any file was added, anywhere on that way.
+commit's. It fails if any count went up, any file was added or any list was deleted, anywhere on
+that way.
 
     scripts/pins-only-go-down.py [BASE]
 
 BASE is a commit or branch to start from. Without it, the fork point with `main` is used, or the last
-commit (HEAD) when there is no `main` here (a single-branch clone). A commit whose parent has no
-pinned lists yet starts the pins and is not compared. Outside a git checkout (a downloaded archive)
+commit (HEAD) when there is no `main` here (a single-branch clone). A list a commit's parent does
+not have yet starts at that commit and is not compared. Outside a git checkout (a downloaded archive)
 there is no history to compare, and the check says so and passes.
 
 What this does not see: a change to how the build check counts (crates/tools/build-check) followed
@@ -23,7 +24,9 @@ import sys
 from pathlib import Path
 
 PINNED = "crates/tools/build-check/pinned"
-REACH_INS = f"{PINNED}/reach-ins.txt"
+# The counted lists, each line "folder kind count": the rendering reach-ins, Bevy's rendering types
+# named outside the adapters, and the files of the mixed crates that use an adapter.
+COUNTED = [f"{PINNED}/reach-ins.txt", f"{PINNED}/rendering-types.txt", f"{PINNED}/adapter-files.txt"]
 MIXED_FILES = f"{PINNED}/mixed-crate-files.txt"
 TREE = None  # stands for the working tree in a comparison
 
@@ -47,16 +50,16 @@ def name(rev) -> str:
     return "the working tree" if rev is TREE else rev[:12]
 
 
-def reach_ins(text: str, where: str) -> dict:
-    counts = {}
+def counts(text: str, path: str, where: str) -> dict:
+    found = {}
     for line in text.splitlines():
         parts = line.split()
         if not parts:
             continue
         if len(parts) != 3 or not (parts[2].isascii() and parts[2].isdigit()):
-            sys.exit(f"pins: bad line in {REACH_INS} ({where}): {line!r}")
-        counts[(parts[0], parts[1])] = int(parts[2])
-    return counts
+            sys.exit(f"pins: bad line in {path} ({where}): {line!r}")
+        found[(parts[0], parts[1])] = int(parts[2])
+    return found
 
 
 def file_list(text: str) -> set:
@@ -64,25 +67,25 @@ def file_list(text: str) -> set:
 
 
 def raised(root: Path, before, after) -> list:
-    """What `after` raised against `before`; nothing when `before` has no pinned lists."""
-    before_reach, after_reach = read(root, before, REACH_INS), read(root, after, REACH_INS)
-    before_files, after_files = read(root, before, MIXED_FILES), read(root, after, MIXED_FILES)
-    if before_reach is None and before_files is None:
-        return []
-    if (before_reach is not None and after_reach is None) or (
-        before_files is not None and after_files is None
-    ):
-        return [f"{name(after)}: a pinned list was deleted"]
+    """What `after` raised against `before`. A list `before` does not have starts at `after`."""
     broken = []
-    if before_reach is not None:
-        old = reach_ins(before_reach, name(before))
-        new = reach_ins(after_reach, name(after))
-        for key in sorted(new):
-            if new[key] > old.get(key, 0):
-                broken.append(f"{name(after)}: {key[0]} {key[1]}: {new[key]}, was {old.get(key, 0)}")
-    if before_files is not None:
-        added = file_list(after_files) - file_list(before_files)
-        broken += [f"{name(after)}: new mixed-crate file allowed: {f}" for f in sorted(added)]
+    for path in COUNTED + [MIXED_FILES]:
+        old_text, new_text = read(root, before, path), read(root, after, path)
+        if old_text is None:
+            continue
+        if new_text is None:
+            broken.append(f"{name(after)}: a pinned list was deleted: {path}")
+        elif path == MIXED_FILES:
+            added = file_list(new_text) - file_list(old_text)
+            broken += [f"{name(after)}: new mixed-crate file allowed: {f}" for f in sorted(added)]
+        else:
+            old = counts(old_text, path, name(before))
+            new = counts(new_text, path, name(after))
+            for key in sorted(new):
+                if new[key] > old.get(key, 0):
+                    broken.append(
+                        f"{name(after)}: {key[0]} {key[1]}: {new[key]}, was {old.get(key, 0)}"
+                    )
     return broken
 
 

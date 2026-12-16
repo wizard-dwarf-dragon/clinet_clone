@@ -5,11 +5,8 @@
 
 use super::bloom::BloomLabel;
 use crate::video::VideoConfig;
-use benilla_world::{
-    lighting::{SceneLight, WowLighting},
-    view::WorldCamera,
-    wmo_portal::CameraInteriorClaim,
-};
+use benilla_world::{lighting::WowLighting, view::WorldCamera, wmo_portal::CameraInteriorClaim};
+use bevy_adapter::SceneLight;
 // MONKEY (leftovers): LightSkybox flag 0x8.
 use benilla_world::skybox::CameraSkybox;
 use bevy::{

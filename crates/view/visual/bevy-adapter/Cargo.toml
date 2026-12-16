@@ -1,0 +1,15 @@
+[package]
+name = "bevy-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Bevy adapter: implements the rendering interface by translating each call into Bevy's own work"
+
+[lints]
+workspace = true
+
+# The interface it implements, the records it receives, and its engine, Bevy. Nothing of the game.
+[dependencies]
+render-records = { workspace = true }
+renderer = { workspace = true }
+bevy = { workspace = true }

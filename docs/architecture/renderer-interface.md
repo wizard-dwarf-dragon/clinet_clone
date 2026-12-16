@@ -22,9 +22,10 @@ snapshot and delivers it. They read and change the Model but keep no truth of th
 **The Model decides what is seen; the Controller only delivers it.** Rendering sits behind one
 **rendering interface**: the **only way** between the rest of the system and any rendering engine.
 Behind it sits one **adapter** per engine: Bevy's renderer today, our own C++ engine later. The
-interface is also the **specification** our own engine is built toward ([goals.md](goals.md)). The interface passes each call to the plugged-in adapter, and the
-adapter **translates** the records it is handed into its own engine's calls. The adapter never
-calls, holds or reads the interface; it only knows the shape of the records. The interface uses only
+interface is also the **specification** our own engine is built toward ([goals.md](goals.md)). This is the classic **Adapter pattern**: each
+adapter **implements** the interface, so a call on the interface *is* a call on the plugged-in
+adapter, and the adapter **translates** the records it is handed into its own engine's calls. The
+adapter never calls the game; it only knows the interface it implements and the shape of the records. The interface uses only
 plain numbers, handles and simple records (C-compatible), which is what lets a C++ engine plug in.
 The rendering side **never changes the Model**: the adapter keeps its latest results (what is under
 the mouse, timings) in a **FrameResults** record, and the Controller asks for a copy at the end of
@@ -84,8 +85,8 @@ flowchart TB
     FEED -- "1. build this frame's snapshot" --> SCENE
     SCENE -- "2. snapshot (read only)" --> FEED
     FEED -- "3. create / update / submit / render" --> IFACE
-    IFACE -- passes calls to --> AB
-    IFACE -. passes calls to .-> AC
+    AB -- implements --> IFACE
+    AC -. "implements, later" .-> IFACE
     Controller -- "reads FrameResults (a copy), end of frame" --> IFACE
 ```
 
@@ -119,16 +120,19 @@ flowchart TB
   its handles.
 - **Everything that wants something drawn goes through the Renderer interface.** Nothing on the game
   side knows which engine is plugged in (see "The build check" in section 1b).
-- **Three pieces on the rendering boundary.** The **records** are plain data shapes (handles,
-  `FrameLight`, `InstanceData`, `FrameResults`...) and the list of calls every adapter answers:
-  a description, with no behaviour and no engine. The **rendering interface** is what the Controller
-  calls: it passes each call to the plugged-in adapter and later asks it for its results; it
-  translates nothing and keeps nothing. Each **adapter** gets the records as the contents of each
-  call and **translates them into its engine's own calls** (the Adapter pattern). The translator
-  lives in the adapter, never in the interface.
-- **The adapter never sees the interface.** It does not call it, hold it or read from it; it
-  answers the calls it is passed, keeps its results, and hands over a copy when asked. Adding an
-  engine means writing one adapter; the interface does not change.
+- **The Adapter pattern on the rendering boundary.** The **records** are plain data shapes
+  (handles, `FrameLight`, `InstanceData`, `FrameResults`...): a description, with no behaviour and
+  no engine. The **rendering interface** (`Renderer`) is the list of calls the game makes, carrying
+  the records. Each **adapter implements the interface**: it gets the records as the contents of
+  each call and **translates them into its engine's own calls**. The translator lives in the
+  adapter, never in the interface. The game holds "a `Renderer`" and never knows which adapter is
+  behind it.
+- **Adding an engine means writing one adapter** that implements the same interface; the game
+  does not change. An adapter never calls the game: it answers the calls it is given, keeps its
+  results, and hands over a copy when asked.
+- **Counting the calls.** `Counting` implements the interface too: it wraps any renderer, counts
+  every call by kind, and passes it on unchanged. The program may plug in an adapter wrapped in it;
+  neither the game nor the adapter can tell.
 - **The Bevy adapter is today's implementation.** Bevy's renderer expects to read Bevy's own
   entities, so this adapter turns our calls back into Bevy objects. Its job is to prove that the
   whole client can run through the interface, which makes the interface a complete specification.
@@ -148,13 +152,16 @@ from the game side.
 never on an engine crate. **The Model does not depend on `render-records` either**: its scene
 snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
 interface. `render-records` holds the **records** and depends on **neither Bevy nor wgpu**. The
-**rendering interface**, `renderer`, is its own small crate that depends on the records only. Each **adapter**
-and its engine depend on the records, **never on the interface**; the interface never depends on
-an adapter. **Content loaders may use the records**: they fill them in general terms (a WoW
-batch or a mod's glTF material becomes a `MaterialData`), and never see the interface (decided
-2026-12-15). The app's start-up code is the one place that plugs the chosen adapter in behind the
-rendering interface. The build fails if any
-of these is broken, so the rule cannot slowly erode.
+**rendering interface**, `renderer`, is its own small crate that depends on the records only. Each
+**adapter implements the rendering interface**: it depends on the interface and the records, and
+on its engine; an engine of ours depends on the records only; the interface never depends on an
+adapter. **Content loaders may use the records**: they fill them in general terms (a WoW batch or a
+mod's glTF material becomes a `MaterialData`), and never see the interface (decided 2026-12-15).
+The app's start-up code is the one place that plugs the chosen adapter in behind the rendering
+interface. **Until the mixed crates are split**, they may call the interface, and their rendering
+code may use the adapter; every file of theirs that uses an adapter is counted, and the count may
+only go down (decided 2026-12-15). The build fails if any of these is broken, so the rule cannot slowly
+erode.
 
 Crate names follow this design's names, with no prefix (the table in
 [client-packages.md, section 3b](client-packages.md#3b-names)). The table below lists the crates as
@@ -294,6 +301,10 @@ classDiagram
     class CppEngineAdapter {
         later
     }
+    class Counting {
+        counts each call by kind
+        passes it on unchanged
+    }
     InputHandler --> World : changes
     InputHandler --> UiState : cursor, input mode
     NetworkClient --> World : changes
@@ -309,13 +320,16 @@ classDiagram
     RendererFeeder --> SceneSnapshot : triggers, receives
     RendererFeeder --> Renderer : calls
     InputHandler ..> Renderer : asks for FrameResults
-    Renderer --> BevyAdapter : passes calls
-    Renderer ..> CppEngineAdapter : passes calls
+    BevyAdapter ..|> Renderer : implements
+    CppEngineAdapter ..|> Renderer : implements, later
+    Counting ..|> Renderer : implements
+    Counting --> Renderer : wraps any renderer
 ```
 
 **Plain English.** The game side holds a Renderer and nothing else. Which adapter is behind it is
-chosen once, at start-up. Every arrow between the interface and an adapter starts at the
-interface. No arrow goes from an adapter to the interface, the Controller or the Model. (Picking
+chosen once, at start-up, and may be wrapped in `Counting` to count the calls. Each adapter
+implements the interface (the Adapter pattern); no arrow goes from an adapter to the Controller or
+the Model. (Picking
 results are shown here read by the input handler, since "what is under the mouse" is input; any
 Controller class may ask for FrameResults.)
 
@@ -417,8 +431,8 @@ classDiagram
 
 **Plain English.**
 - **These are the records.** Everything in this diagram except the `Renderer` interface is plain data
-  in `render-records`. The `Renderer`'s list of calls is also what every adapter answers. The rendering
-  interface passes the records on unchanged; each adapter translates them into its own engine's terms.
+  in `render-records`. The `Renderer`'s list of calls is also what every adapter answers. Each adapter
+  implements the rendering interface and translates the records into its own engine's terms.
 - **Handles.** The game side never holds GPU objects. It asks the interface to create a mesh, a
   texture, a material or an instance and gets back a handle: a number plus a **generation** stamp.
   When a handle is released and its number reused, the generation changes, so an old handle (for
@@ -498,15 +512,13 @@ sequenceDiagram
     C->>R: 4. create_* for new things, update_instance for changes, release_* for gone things
     C->>R: 5. submit(FrameDescription for frame N, incl. the UI overlay)
     C->>R: 6. render(Surface)
-    R->>A: 7. passes the same calls to the chosen adapter
+    Note over R,A: 7. the plugged-in adapter IS the Renderer: it implements the interface
     A->>E: 8. the adapter translates the records into its engine's own calls
     E->>E: 9. cull, sort, bin lights, shadows, draw every view on the GPU
     E-->>A: 10. results of an EARLIER frame (N-1 or N-2) arrive from the GPU
     A->>A: 11. keep them as the latest FrameResults
     C->>R: 12. results()
-    R->>A: 12. results(): asks the adapter
-    A-->>R: a copy of its latest FrameResults
-    R-->>C: the copy, labelled with its frame (e.g. N-1)
+    A-->>C: a copy of its latest FrameResults, labelled with its frame (e.g. N-1)
     C->>M: 13. update state (e.g. the hovered unit)
     Note over C,E: the change of step 13 is drawn in frame N+1
 ```
@@ -521,16 +533,17 @@ sequenceDiagram
    changed, and releases what is gone.
 5. It submits one FrameDescription for the frame, including the UI overlay.
 6. It asks for the frame to be drawn to the window.
-7. The interface passes each call, with its records, to whichever adapter is plugged in.
+7. The Controller holds only the interface, but the object behind it is the plugged-in adapter,
+   which implements it: each call lands in the adapter, with its records.
 8. The adapter translates the records into its engine's own calls. The translation is the
-   adapter's job; the interface only forwards.
+   adapter's job; the interface only names the calls.
 9. The engine does its own work: culling, sorting, lights, shadows, drawing every view on the GPU.
 10. Results come back from the GPU a frame or two late, so what arrives now belongs to an earlier
     frame.
 11. The adapter keeps them as its latest FrameResults.
 12. At the end of the frame, the Controller calls `results()` on the interface. Like every other
-    call, the interface passes it to the adapter, which hands back a copy of its latest FrameResults,
-    labelled with the frame it came from.
+    call, it lands in the adapter, which hands back a copy of its latest FrameResults, labelled with
+    the frame it came from.
 13. The Controller hands the result to the Model, for example which unit the mouse is over. That
     change is drawn in the next frame.
 

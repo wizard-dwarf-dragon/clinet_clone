@@ -45,9 +45,9 @@ The client is organised as **Model, Controller and View**:
 - the **Controller** does the work (input, the server connection, streaming, UI scripts) and
   delivers what the Model decides;
 - the **View** (visual and audio) is reached only through interfaces, with an adapter behind them
-  for each engine: Bevy's renderer today, our own C++ engine later. The interface passes each call
-  on; the adapter translates the plain records it is handed into its own engine, and never sees the
-  interface.
+  for each engine: Bevy's renderer today, our own C++ engine later. This is the Adapter pattern:
+  each adapter implements the interface and translates the plain records it is handed into its own
+  engine, so adding an engine means writing one adapter.
 
 The interfaces are our specifications. Today's implementations (Bevy, FrameXML) prove that the
 whole client can run through them; our own engine is then built to them, and passes the same

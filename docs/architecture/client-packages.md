@@ -11,9 +11,9 @@ The client is three packages, plus shared support code (content loaders, tools a
 that belongs to none of them. The **Model** holds every ground truth and the rules that change it,
 and decides each frame **what is seen and what is heard**. The **Controller** does the work and
 delivers what the Model decides. The **View** has two halves, **Visual** and **Audio**, and each is
-reached only through its own interface, with an adapter behind it for each engine: the interface
-passes each call to the adapter, and the adapter translates the records it is handed into its own
-engine (the adapter never sees the interface). The two halves
+reached only through its own interface, with an adapter behind it for each engine (the Adapter
+pattern): each adapter implements the interface and translates the records it is handed into its
+own engine. The two halves
 mirror each other: the Model builds a *scene snapshot* for Visual and a *sound snapshot* for Audio,
 both in its own terms; a thin Controller *feeder* for each translates the snapshot into handles and
 delivers it, ending each frame with **one update record** (FrameDescription for Visual, AudioFrame
@@ -65,8 +65,8 @@ flowchart TB
     SOUND -- snapshot --> AFEED
     RFEED --> RIF
     AFEED --> AIF
-    RIF -- passes calls to --> RAD
-    AIF -- passes calls to --> AAD
+    RAD -- implements --> RIF
+    AAD -- implements --> AIF
 ```
 
 **Plain English.**
@@ -185,8 +185,8 @@ classDiagram
   calls, data copied on the call, errors returned and never thrown, one calling thread, a
   C-compatible boundary, results kept by the adapter and returned as a copy. The same three
   pieces too: the **records** (plain data and the list of calls), the **interface** (it
-  forwards calls, retrieves results, translates nothing) and the **adapter** (translates the
-  records into its engine, never sees the interface).
+  names the calls and translates nothing) and the **adapter** (it implements the interface and
+  translates the records into its engine).
 - **Voices** are started once, then only changes are sent, then stopped with a fade. Every start,
   change and stop carries a **fade or ramp time**, so nothing jumps between frames (a sudden step
   in volume is audible as a click) and music can crossfade.
@@ -207,7 +207,8 @@ classDiagram
 **The build check (audio).** The audio records crate, `audio-records`, depends
 on neither Bevy nor kira; the **audio interface**, `audio`, is its own small crate on top of it. The
 Model depends on neither. The audio feeder (Controller) uses the audio interface and the records; each
-adapter depends on the records only, **never on the audio interface**, as for `render-records`.
+adapter **implements the audio interface**: it depends on the interface and the records, as for
+the rendering interface.
 
 ### One frame, for Audio
 
@@ -223,12 +224,10 @@ sequenceDiagram
     C->>I: 2. create_sound and feed_stream for new data
     C->>I: 3. start_voice, update_voice and stop_voice, each with its fade
     C->>I: 4. submit(AudioFrame)
-    I->>A: 5. passes the same calls to the chosen adapter
+    Note over I,A: 5. the plugged-in adapter IS the Audio interface: it implements it
     A->>A: 6. the adapter translates them for its mixer, which plays them continuously
     C->>I: 7. results()
-    I->>A: results(): asks the adapter
-    A-->>I: a copy of its latest AudioResults
-    I-->>C: the copy, with finished voices by handle, and the device status
+    A-->>C: a copy of its latest AudioResults: finished voices by handle, the device status
     C->>M: 8. hand over what finished
 ```
 

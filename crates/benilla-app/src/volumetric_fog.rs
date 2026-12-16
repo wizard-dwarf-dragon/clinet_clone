@@ -7,7 +7,7 @@ use crate::{
     video::VideoConfig,
 };
 use benilla_world::{
-    lighting::{SceneLight, WorldTime, WowLighting},
+    lighting::{WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -38,6 +38,7 @@ use bevy::{
     },
     shader::ShaderDefVal,
 };
+use bevy_adapter::SceneLight;
 use render_records::PointLight;
 
 pub(crate) struct VolumetricFogPlugin;

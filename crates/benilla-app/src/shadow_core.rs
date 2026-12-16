@@ -40,6 +40,7 @@ use bevy::render::render_resource::{
     AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
+use bevy_adapter::SceneLight;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
@@ -50,8 +51,8 @@ use formats::ModelBlend;
 // this one directional light is aimed at. Imported rather than mirrored so the aim and the packed
 // weight can never disagree about which map the receivers are reading.
 use benilla_world::lighting::{
-    moon_shadow_weight, sun_shadow_strength, SceneLight, ShadowBody, ShadowDistance,
-    ShadowFilterGaussian, ShadowHandover,
+    moon_shadow_weight, sun_shadow_strength, ShadowBody, ShadowDistance, ShadowFilterGaussian,
+    ShadowHandover,
 };
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};

@@ -1,7 +1,9 @@
 //! The one shared global light, as the reference has a single scene light every draw reads.
 //!
-//! One persistent storage buffer, which every material binds at `storage(90)`: [`build_light_data`]
-//! packs the resolved light each frame and [`upload_light`] writes it in place. Material assets
+//! One persistent storage buffer, which every material binds at `storage(90)`: the game describes
+//! the frame's light and submits it through the rendering interface ([`describe_sky`],
+//! [`build_light_data`]), [`pack_light_data`] packs what the Bevy adapter delivered, and
+//! [`upload_light`] writes it in place. Material assets
 //! are never mutated after creation, since Bevy rebuilds the bind group of a mutated material.
 
 use bevy::ecs::system::SystemParam;
@@ -18,6 +20,7 @@ use super::{Sky, SkyBody, WowLighting};
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
+use bevy_adapter::SceneLight;
 use render_records::{Fog, FrameLight, LightTable, PointLight, SkySource, SourceKind, NO_SHADOW};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
@@ -404,38 +407,6 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
-/// The frame's light as the renderer interface's records ([`render_records`]), described by
-/// [`build_light_data`] and packed from these same values into the GPU rows, so every reader
-/// (the shaders through the rows, the fog lamps and the froxel volume through this resource)
-/// sees exactly the same lights. Design: `crates/view/visual/render-records/DESIGN.md`.
-#[derive(Resource, Default)]
-pub struct SceneLight {
-    /// Sun, sky, fog and the directional shadow's weight.
-    pub frame: FrameLight,
-    /// Every point light, nearest the camera first.
-    pub table: LightTable,
-}
-
-impl SceneLight {
-    /// The delivered sun's direction, toward the sun (step M4a: the rendering side reads the sun
-    /// here, never from the Model).
-    pub fn to_sun(&self) -> Vec3 {
-        Vec3::from_array(self.frame.sun.direction)
-    }
-
-    /// The delivered moon's direction, toward the moon.
-    pub fn to_moon(&self) -> Vec3 {
-        Vec3::from_array(self.frame.moon.direction)
-    }
-
-    /// The travel direction of the body above the horizon (the sun by day, the moon by night):
-    /// the body the one shadow map holds, and the light the water body still lights by until W3.
-    /// The CPU twin of `scene::shadow_travel()`.
-    pub fn shadow_travel(&self) -> Vec3 {
-        -shadow_body(&self.frame).1
-    }
-}
-
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 struct WowLightData(LightStd430);
@@ -459,8 +430,6 @@ pub struct SharedLightBuffer(pub Buffer);
 pub(super) fn register(app: &mut App) {
     super::off_world::plugin(app);
     app.init_resource::<WowLightData>()
-        // The frame's light as interface records; the GPU rows are packed from it.
-        .init_resource::<SceneLight>()
         // GFX (light fade): the per-light ramp state, advanced inside `build_light_data`.
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
@@ -497,6 +466,8 @@ pub(super) fn register(app: &mut App) {
             // MONKEY (p0 MonkeyFrame): the programme block is packed right after the table.
             (
                 build_light_data,
+                bevy_adapter::deliver_light,
+                pack_light_data,
                 super::normal_maps::update_normal_maps,
                 super::relief::update_relief,
                 super::modern::update_modern,
@@ -756,12 +727,10 @@ impl Default for DynamicInteriors {
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LightPack;
 
-/// RENDERER FEEDER (step M4): asks the Model's [`Sky`] for this frame's sun, moon and sky light and
-/// delivers them into [`SceneLight`]'s `FrameLight`: the bodies as [`SkySource`] records, the sky
-/// light as `FrameLight.sky`. Runs in the light resolve, before every reader (the shadow rig, the
-/// discs, the clouds, the shafts, the water), so they all see this frame's sky; [`build_light_data`]
-/// fills the rest of the record later in the frame. It translates and decides nothing.
-pub(super) fn describe_sky(sky: Res<Sky>, mut scene_light: ResMut<SceneLight>) {
+/// The Model's [`Sky`] as records: the sky light (linear), then the sun and the moon as
+/// [`SkySource`]s. Translates and decides nothing; [`describe_sky`] and [`build_light_data`] both
+/// describe the sky through it, so the two calls of a frame carry the same sky.
+fn sky_records(sky: &Sky) -> ([f32; 3], SkySource, SkySource) {
     let source = |b: &SkyBody| SkySource {
         direction: b.direction.to_array(),
         kind: SourceKind::Direction,
@@ -769,17 +738,21 @@ pub(super) fn describe_sky(sky: Res<Sky>, mut scene_light: ResMut<SceneLight>) {
         colour: b.colour,
         strength: 1.0,
     };
-    let (sun, moon) = (source(&sky.sun), source(&sky.moon));
-    let f = &scene_light.frame;
-    if f.sun != sun || f.moon != moon || f.sky != sky.sky_light {
-        let f = &mut scene_light.frame;
-        f.sun = sun;
-        f.moon = moon;
-        f.sky = sky.sky_light;
-    }
+    (sky.sky_light, source(&sky.sun), source(&sky.moon))
 }
 
-/// Pack this frame's light: the header rows and the ONE point-light table every shader reads.
+/// RENDERER FEEDER (step M4): asks the Model's [`Sky`] for this frame's sun, moon and sky light and
+/// submits them through the rendering interface. Runs in the light resolve; the adapter delivers
+/// them before every reader (the shadow rig, the discs, the clouds, the shafts, the water), so they
+/// all see this frame's sky; [`build_light_data`] submits the whole frame's light later in the
+/// frame. It translates and decides nothing.
+pub(super) fn describe_sky(sky: Res<Sky>, mut rendering: ResMut<crate::Rendering>) {
+    let (sky_light, sun, moon) = sky_records(&sky);
+    rendering.submit_sky(sky_light, sun, moon);
+}
+
+/// RENDERER FEEDER: describes this frame's whole light (the frame's light and the ONE point-light
+/// table every shader reads) and submits it through the rendering interface.
 #[allow(clippy::type_complexity)]
 fn build_light_data(
     light: Res<WowLighting>,
@@ -808,9 +781,11 @@ fn build_light_data(
         // of them.
         Entity,
     )>,
-    mut data: ResMut<WowLightData>,
-    // The frame's light as interface records, published for every other reader.
-    mut scene_light: ResMut<SceneLight>,
+    // The Model's sky, which [`describe_sky`] described earlier this frame (only `update_sky`
+    // writes it, before that).
+    sky: Res<Sky>,
+    // The rendering interface: the frame's light is submitted through it.
+    mut rendering: ResMut<crate::Rendering>,
     // GFX (light fade): the per-light ramp, advanced and pruned once the admitted set is known.
     mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
@@ -824,7 +799,6 @@ fn build_light_data(
     // - MONKEY (spellLightGain): and the spell lane's own, which overrides it on a spell row.
     (emissive, fire_gain, spell_gain): (Res<EmissiveTier>, Res<FireLightGain>, Res<SpellLightGain>),
     mut last_dump: Local<f64>,
-    mut last_rows_dump: Local<f64>,
     // MODERN (lighting, step B): which lights hold a shadow cube (published by the app's torch
     // lane in `Last`, so this is the previous frame's assignment: a slot is born at weight 0, so a
     // one-frame lag never shows a wrong shadow).
@@ -832,11 +806,12 @@ fn build_light_data(
 ) {
     let l = &*light;
     // DESCRIBE: the frame's light as the renderer interface's record.
+    let (sky_light, sun, moon) = sky_records(&sky);
     let frame = FrameLight {
-        // The sky light, the sun and the moon were delivered earlier this frame by [`describe_sky`].
-        sky: scene_light.frame.sky,
-        sun: scene_light.frame.sun,
-        moon: scene_light.frame.moon,
+        // The sky light, the sun and the moon, as [`describe_sky`] described them this frame.
+        sky: sky_light,
+        sun,
+        moon,
         fog: Fog {
             color: l.fog_color,
             start: l.fog_start,
@@ -860,19 +835,6 @@ fn build_light_data(
         // MONKEY (post): the 0/1/2 glow tier.
         glow_tier: u32::from(emissive.0.min(2)),
     };
-    // Per-kind water swatches (shallow/deep rgb + alpha); river/lake use the non-ocean path. Water
-    // is not part of the frame's light: these rows stay here until step W moves water's inputs.
-    let (rs, rd, rsa, rda) = l.water_colors(LiquidKind::Still);
-    let (os, od, osa, oda) = l.water_colors(LiquidKind::Ocean);
-    let water = [
-        [rs[0], rs[1], rs[2], rsa],
-        [rd[0], rd[1], rd[2], rda],
-        [os[0], os[1], os[2], osa],
-        [od[0], od[1], od[2], oda],
-    ];
-    // Built in a scratch copy and written through `ResMut` only when a row moved: the extract
-    // clones this 8.5 KB blob every frame it reads as changed.
-    let mut fresh = data.0;
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
     // `terrain.wgsl`/`wow_model.wgsl` walk it for the Gouraud point term (bevy's clusterable buffer
@@ -1025,17 +987,9 @@ fn build_light_data(
             })
             .collect(),
     );
-    // PACK: the records into the GPU rows.
-    fresh.rows = pack_header_rows(&frame, &water, table.len());
-    pack_point_rows(table.as_slice(), &mut fresh.points);
-    // MONKEY (lampfog): published after the 255-entry cut, so a CPU effect can never see a light
-    // the shaders cannot.
-    if scene_light.frame != frame {
-        scene_light.frame = frame;
-    }
-    if scene_light.table != table {
-        scene_light.table = table;
-    }
+    // SUBMIT: the frame's light through the rendering interface. MONKEY (lampfog): after the
+    // 255-entry cut, so a CPU effect can never see a light the shaders cannot.
+    rendering.submit_light(frame, table);
     // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
     // which a pool that changes frame to frame needs.
     static POINTS_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> =
@@ -1103,6 +1057,34 @@ fn build_light_data(
             }
         }
     }
+}
+
+/// PACK: the frame's light, as the adapter delivered it ([`SceneLight`]), into the shared buffer
+/// every shader reads: the header rows and the ONE point-light table. Runs straight after the
+/// delivery, in the same place in the frame the packing always had.
+fn pack_light_data(
+    scene: Res<SceneLight>,
+    light: Res<WowLighting>,
+    mut data: ResMut<WowLightData>,
+    time: Res<Time>,
+    mut last_rows_dump: Local<f64>,
+) {
+    let l = &*light;
+    // Per-kind water swatches (shallow/deep rgb + alpha); river/lake use the non-ocean path. Water
+    // is not part of the frame's light: these rows stay here until step W moves water's inputs.
+    let (rs, rd, rsa, rda) = l.water_colors(LiquidKind::Still);
+    let (os, od, osa, oda) = l.water_colors(LiquidKind::Ocean);
+    let water = [
+        [rs[0], rs[1], rs[2], rsa],
+        [rd[0], rd[1], rd[2], rda],
+        [os[0], os[1], os[2], osa],
+        [od[0], od[1], od[2], oda],
+    ];
+    // Built in a scratch copy and written through `ResMut` only when a row moved: the extract
+    // clones this 8.5 KB blob every frame it reads as changed.
+    let mut fresh = data.0;
+    fresh.rows = pack_header_rows(&scene.frame, &water, scene.table.len());
+    pack_point_rows(scene.table.as_slice(), &mut fresh.points);
     // `WOW_LIGHT_DUMP=frame` (or `=1` for once a second) prints every packed header row as raw f32
     // bits, so a change below a printed decimal still shows.
     static LIGHT_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
@@ -1178,17 +1160,6 @@ fn light_of(s: &SkySource) -> [f32; 3] {
 /// The direction a sky source's light travels (away from the source).
 fn travel_of(s: &SkySource) -> Vec3 {
     -Vec3::from_array(s.direction)
-}
-
-/// The body above the horizon and its direction toward it: the sun while it is up, else the moon
-/// (they ride half a turn apart, so at most one is up). The one shadow map holds this body.
-fn shadow_body(frame: &FrameLight) -> (&SkySource, Vec3) {
-    let body = if frame.sun.direction[1] > 0.0 {
-        &frame.sun
-    } else {
-        &frame.moon
-    };
-    (body, Vec3::from_array(body.direction))
 }
 
 /// PACK: the light table into the point rows, two per light: position + reach, then colour +
@@ -1466,7 +1437,6 @@ mod tests {
             .init_resource::<crate::dev_state::DebugState>()
             .init_resource::<crate::view::ViewDistance>()
             .init_resource::<WowLightData>()
-            .init_resource::<SceneLight>()
             .init_resource::<Sky>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
@@ -1477,8 +1447,23 @@ mod tests {
             // MONKEY (post): the packer reads the live HDR tier too.
             .init_resource::<EmissiveTier>()
             .init_resource::<SpellLightGain>()
-            // The feeder's two halves, in the plugin's order: the sky, then the rest.
-            .add_systems(Update, (describe_sky, build_light_data).chain());
+            // The feeder's two halves, each delivered by the adapter, then the pack: the plugin's
+            // order.
+            .add_systems(
+                Update,
+                (
+                    describe_sky,
+                    bevy_adapter::deliver_sky,
+                    build_light_data,
+                    bevy_adapter::deliver_light,
+                    pack_light_data,
+                )
+                    .chain(),
+            );
+        // The Bevy adapter behind the interface, as the program plugs it in.
+        let (adapter, plugin) = bevy_adapter::new();
+        app.add_plugins(plugin)
+            .insert_resource(crate::Rendering::new(adapter));
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         app

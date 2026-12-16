@@ -1,6 +1,6 @@
 # The ledger: every known break of the rendering architecture
 
-Status: **Open rows: 31; closed: 3 (2026-12-15).** It serves goal 1 (well-engineered software)
+Status: **Open rows: 42; closed: 3 (2026-12-15).** It serves goal 1 (well-engineered software)
 and goal 3 (the interfaces are our specifications) in [goals.md](goals.md): we cannot call the
 rendering interface done while code goes around it, so every known way it does is written down
 here.
@@ -52,7 +52,7 @@ on its own. Step numbers are those of restructure-plan.md.
 | **F10b** | `LightTable` has no fixed memory layout, though the records promise one | Phase 1, step 2: a list of lights of fixed layout, which a C or C++ engine reads as a count and a pointer to the first light | open |
 | **F10c** | Colour spaces are mixed in the records: `FrameLight.sky` and `MaterialData.color_tint` are linear; `Fog.color` and `MaterialData.emission` are gamma as authored | Phase 1, step 6 (one colour space, decided 2026-12-15); `MaterialData`'s colours with it | open |
 | **F10d** | A path trick: whether a surface may show relief is decided by the folder its texture's file is in (creature, character, item, baked NPC textures) | Phase 4b | open |
-| **F11a** | Documents that said something untrue: stale status lines, the protocol split, terms ("door"), "honest about today" notes | Phase 0 | **closed** by 105855dd and this step's commit (hash written in the next) |
+| **F11a** | Documents that said something untrue: stale status lines, the protocol split, terms ("door"), "honest about today" notes | Phase 0 | **closed** by 105855dd and 601baf17 |
 | **F11b** | Name clashes: `world::view` (a camera module named like our View package), `visibility` (named like Bevy's `Visibility`) | The camera module: the Controller's work, when the camera becomes a Model fact (outside this plan, on hold). `visibility`: phase 5, when the L3 draft is rebuilt | open |
 
 ## 2. The step M1, M2 and M4 designs against the code
@@ -62,7 +62,10 @@ is a break of the architecture.
 
 | Row | The break | Removed by |
 |---|---|---|
-| **L1** | `FrameLight` reaches the renderers through a shared slot (`SceneLight`, defined in `global_light.rs` and read in 16 other files), not through the rendering interface | Phase 2, step 2: the slot is deleted |
+| **L1a** | The frame's light now goes through the rendering interface into the Bevy adapter (2026-12-15), but its packing into GPU rows (`pack_light_data` in `global_light.rs`) still lives in `benilla-world` and reads the adapter's slot back (`bevy_adapter::SceneLight`); the adapter itself only stores the calls. The water rows packed with the light come from the zone light (`WowLighting`) | Phase 2, step 2: the packing moves into the adapter; its water rows wait for phase 4e (water) |
+| **L1b** | The rendering code that reads the frame's light sits in the mixed crates and reads the adapter's slot (`bevy_adapter::SceneLight`) directly, in 14 files: shadows, volumetric light and fog, sun shafts, the fog model, sky, clouds, the sun, water, the debug panel. Counted in `pinned/adapter-files.txt` | Phase 4: each subsystem's step moves its readers into the adapter; closed by the last of them |
+| **L1c** | The game's lighting plugin (`lighting/mod.rs`, `global_light.rs` in `benilla-world`) schedules the Bevy adapter's delivery steps (`deliver_sky`, `deliver_light`), so no other adapter can be plugged in, and a call made with no delivery step scheduled would wait unseen | Phase 2, step 2: the adapter's own plugin schedules its delivery |
+| **L1d** | The adapter is plugged in from start-up code inside the mixed crates (`benilla_app::run`, `worldview::run`, the headless schedule test in `game_plugins.rs`), not from the apps' own start-up (`launcher`, `world-viewer`) | Phase 2, step 1: the apps plug the adapter in |
 | **L2** | Which body (sun or moon) holds the shadow map, and the hand-over between them, is decided outside any adapter (`ShadowHandover`, `sun_shadow_strength`, `moon_shadow_weight` in `global_light.rs`; the shadow rig in `benilla-app/src/shadow_core.rs`) | Phase 2, step 2: the adapter's own choice |
 | **L3** | No scene snapshot and no feeder: the describe step (`global_light.rs`, in a mixed crate) reads game state directly and fills the light records | Phase 3: the sky to the first Model crate, the describe half to the feeder |
 | **L4** | Rows packed for the GPU straight from game state, not through records: the frame settings block (`MonkeyFrame`), the rain shelter grid, the per-model regions (bone palettes, rig tables, material animation rows) | The model regions: phase 4b. The rain shelter grid: phase 4e. The frame settings block: phase 4h |
@@ -89,7 +92,7 @@ of the code, unless we decide in a design step that the diagram was wrong (decid
 | **M3b** | The WoW describe step is a WoW loader in Content, and the only place WoW words live | It is `benilla-world/src/wow_material.rs`, a mixed crate; it uses a Bevy type (an image handle, to read a texture's path) and asks `benilla-assets` for a sampler mode. WoW facts are also turned into whole records elsewhere: `world_assets` (blend, wind, distance fade, from the batch and "is a WMO"), `terrain_stream` (tree wind from an object's label), `model_render` (its twins' records) | Phase 3: all of it moves to the content crate for WoW translations, without Bevy types. (Content crates may use the records: decided 2026-12-15, renderer-interface.md section 1b) |
 | **M3c** | Translate, the bit table and the GPU material are the Bevy adapter's | `surface_bits.rs` and `materials.rs` are in `benilla-assets`, a mixed crate, where `world_assets` also builds GPU materials itself. Part of the translation is in `benilla-world`: the static path's bits (`static_gx/bake.rs`), the material cache key and the choice of twins (`model_render.rs`). `perf/blend_check.rs` and `pipe_warm/menagerie.rs` use the bit table directly | Phase 3: all of it moves to `bevy-adapter`; the last two go with phase 4k |
 | **M3d** | `MaterialData` holds base texture, wrap, normal map, uv and colour animation, UI clip, a field named `layer_order`, and vertex colours that may be "none" | The record has none of the first six (textures and animation travel beside it), names the field `coplanar_layer`, has no "none" for vertex colours, and has `two_sided` and `sort_order`, which the diagram lacks | Phase 4b, when materials first travel through the interface: its design settles the record's fields; the diagram and the code are made to match |
-| **M3e** | The class diagram's namespace is named `Records_benilla_render`, the crate's old name | The crate is `render-records` | Phase 0: the diagram follows the names decided in the sixth revision of renderer-interface.md (**closed**, hash written in the next commit) |
+| **M3e** | The class diagram's namespace is named `Records_benilla_render`, the crate's old name | The crate is `render-records` | Phase 0: the diagram follows the names decided in the sixth revision of renderer-interface.md (**closed**, 601baf17) |
 
 ## 5. The rendering reach-ins (counts)
 
@@ -108,10 +111,31 @@ down, and reach zero at the end of phase 4.
 | **R5** | Material stores read or changed (`Assets<…Material…>`) | 65 | 48 | 7 | 1 | 121 | Phase 4b, and each step whose subsystem owns materials; `benilla-assets` in 4l |
 | | | | | | | **1,485** | |
 
+The reach-ins above miss Bevy's rendering types that code names bare, as `bevy::prelude::*` brings
+them in. The build check counts them too (pinned in `pinned/rendering-types.txt`, since
+2026-12-15), wherever a name is bare or its path starts at Bevy; our own items of the same name
+are not counted. They may only go down, and reach zero at the end of phase 4.
+
+| Row | Bevy's rendering types, by kind | benilla-app | benilla-world | benilla-water | benilla-assets | Total | Removed by |
+|---|---|---|---|---|---|---|---|
+| **R6** | Lights and shadow settings (`DirectionalLight`, `SpotLight`, `AmbientLight`, `CascadeShadowConfig`, `NotShadowCaster`…) | 20 | 2 | 0 | 0 | 22 | Phase 4d (light and shadows) |
+| **R7** | Cameras and view settings (`Camera`, `Camera3d`, `Projection`, `Msaa`, `Tonemapping`, `ClearColor`, `RenderTarget`…) | 280 | 118 | 56 | 0 | 454 | Phase 4, every step that owns a view |
+| **R8** | Mesh and image assets (`Assets<Mesh>`, `Handle<Image>`, `Mesh::…`, `Image::…`) | 411 | 287 | 47 | 148 | 893 | Phase 4, every step; `benilla-assets` in 4l |
+| **R9** | Material definitions (`StandardMaterial`, `ExtendedMaterial`, `Material`, `AsBindGroup`, `MaterialPlugin`…) | 39 | 71 | 0 | 21 | 131 | Phase 4b, and each step whose subsystem owns materials; `benilla-assets` in 4l |
+| **R10** | Visibility and culling (`Visibility`, `InheritedVisibility`, `ViewVisibility`, `NoFrustumCulling`, `Aabb`) | 267 | 253 | 9 | 0 | 529 | Phase 4, every step |
+| **R11** | 2D and UI drawing (`Sprite`, `ImageNode`, `Text2d`, `MaterialNode`, `UiImage`) | 100 | 0 | 0 | 1 | 101 | Phase 4, the UI's step |
+| **R12** | Debug drawing (`Gizmos`, `GizmoConfigStore`) | 3 | 0 | 3 | 0 | 6 | Phase 4k (tools and debug views) |
+| **R13** | Shader assets (`Shader`) | 35 | 11 | 3 | 5 | 54 | Phase 4, every step; `benilla-assets` in 4l |
+| | | | | | | **2,190** | |
+
+The files of the mixed crates that use an adapter (section 1b) are pinned in
+`pinned/adapter-files.txt`: 8 in `benilla-app`, 8 in `benilla-world`, 3 in `benilla-water`
+(rows L1a to L1d).
+
 ## 6. Closed rows
 
 | Row | Closed by | How it was checked |
 |---|---|---|
 | F9 | 5f13fd93 | The build check runs in `scripts/check.sh` and `scripts/gates.sh`, and in CI for pull requests from forks and manual runs |
-| F11a | 105855dd and this step's commit (hash written in the next) | Independent checkers compared the documents with the code and the plan |
-| M3e | This step's commit (hash written in the next), following the sixth revision's names | The diagram's namespace matches the crate's name |
+| F11a | 105855dd and 601baf17 | Independent checkers compared the documents with the code and the plan |
+| M3e | 601baf17, following the sixth revision's names | The diagram's namespace matches the crate's name |

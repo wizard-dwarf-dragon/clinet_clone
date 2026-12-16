@@ -500,6 +500,7 @@ dependencies = [
  "benilla-water",
  "benilla-world",
  "bevy",
+ "bevy-adapter",
  "bevy_egui",
  "bytemuck",
  "coreaudio-rs 0.13.0",
@@ -524,6 +525,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "render-records",
+ "renderer",
  "rfd",
  "rtrb",
  "serde",
@@ -586,6 +588,7 @@ dependencies = [
  "benilla-assets",
  "benilla-world",
  "bevy",
+ "bevy-adapter",
  "bytemuck",
  "formats",
  "naga",
@@ -600,6 +603,7 @@ dependencies = [
  "avian3d",
  "benilla-assets",
  "bevy",
+ "bevy-adapter",
  "bytemuck",
  "formats",
  "image",
@@ -607,6 +611,7 @@ dependencies = [
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "render-records",
+ "renderer",
  "wmo",
 ]
 
@@ -618,6 +623,15 @@ checksum = "1fd310426290cec560221f9750c2f4484be4a8eeea7de3483c423329b465c40e"
 dependencies = [
  "bevy_internal",
  "tracing",
+]
+
+[[package]]
+name = "bevy-adapter"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "render-records",
+ "renderer",
 ]
 
 [[package]]
@@ -5716,6 +5730,13 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "renderer"
+version = "0.2.0"
+dependencies = [
+ "render-records",
+]
 
 [[package]]
 name = "rfd"

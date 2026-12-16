@@ -7,6 +7,33 @@
 /// Re-exported so a shim binary needs no `bevy` dependency of its own.
 pub use bevy::app::AppExit;
 
+/// The game's hold on the rendering interface: whatever renderer the program plugged in, known
+/// only as a [`renderer::Renderer`]. Game code draws by calling it, and never names an engine.
+/// The renderer must be `Send + Sync` because Bevy keeps it as a resource: a need of the host, not
+/// of the interface.
+#[derive(bevy::prelude::Resource)]
+pub struct Rendering(Box<dyn renderer::Renderer + Send + Sync>);
+
+impl Rendering {
+    /// Holds `renderer`, the one the program chose.
+    pub fn new(renderer: impl renderer::Renderer + Send + Sync + 'static) -> Self {
+        Self(Box::new(renderer))
+    }
+}
+
+impl std::ops::Deref for Rendering {
+    type Target = dyn renderer::Renderer + Send + Sync;
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl std::ops::DerefMut for Rendering {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.0
+    }
+}
+
 /// Test fixtures shared with dependent crates: ordinary public code, since `#[cfg(test)]` code is
 /// not compiled for a downstream crate.
 pub mod testing {

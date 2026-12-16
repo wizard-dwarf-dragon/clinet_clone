@@ -1,20 +1,28 @@
-//! The build check of docs/architecture/renderer-interface.md, section 1b, word for word:
+//! The build check of docs/architecture/renderer-interface.md, section 1b, word for word (its
+//! bold left out):
 //!
-//! > **The build check.** The game side (Model and Controller crates) may depend on `bevy_ecs` and
-//! > `bevy_app`, never on `bevy_render`, `bevy_pbr` or wgpu, and never on an engine crate. The
-//! > Model does not depend on `render-records` either: only the renderer feeder (Controller) knows
-//! > the interface. `render-records` holds the records and depends on neither Bevy nor wgpu. The
-//! > interface, `renderer`, is its own small crate that depends on the records only. Each adapter
-//! > and its engine depend on the records, never on the interface; the interface never depends on
-//! > an adapter. Content loaders may use the records: they fill them in general terms, and never
-//! > see the interface. The app's start-up code is the one place that plugs the chosen adapter in.
-//! > The build fails if any of these is broken.
+//! > The build check. The game side (Model and Controller crates) may depend on `bevy_ecs` and
+//! > `bevy_app` (the database and the app host), never on `bevy_render`, `bevy_pbr` or wgpu, and
+//! > never on an engine crate. The Model does not depend on `render-records` either: its scene
+//! > snapshot uses the Model's own types, and only the renderer feeder (Controller) knows the
+//! > interface. `render-records` holds the records and depends on neither Bevy nor wgpu. The
+//! > rendering interface, `renderer`, is its own small crate that depends on the records only. Each
+//! > adapter implements the rendering interface: it depends on the interface and the records, and
+//! > on its engine; an engine of ours depends on the records only; the interface never depends on
+//! > an adapter. Content loaders may use the records: they fill them in general terms (a WoW batch
+//! > or a mod's glTF material becomes a `MaterialData`), and never see the interface (decided
+//! > 2026-12-15). The app's start-up code is the one place that plugs the chosen adapter in behind
+//! > the rendering interface. Until the mixed crates are split, they may call the interface, and
+//! > their rendering code may use the adapter; every file of theirs that uses an adapter is
+//! > counted, and the count may only go down (decided 2026-12-15). The build fails if any of these
+//! > is broken, so the rule cannot slowly erode.
 //!
 //! One rule here goes beyond section 1b, which does not mention the tools: the tools may not use
 //! the records either.
 //!
 //! Plus the ratchet of docs/architecture/restructure-plan.md, phase 0, item 2: no new file may
-//! appear in a mixed crate, and the rendering reach-ins outside the adapters may not go up.
+//! appear in a mixed crate; the rendering reach-ins, and Bevy's rendering types named outside the
+//! adapters, may not go up; and neither may the files of the mixed crates that use an adapter.
 //!
 //! Every crate's package is read from its folder (client-packages.md, section 3) and its role in
 //! a View package from its name (section 3b). A crate that fits no package or role fails the check,
@@ -49,7 +57,7 @@ const VIEW_PACKAGES: &[ViewPackage] = &[
 /// engine, such as Bevy, is not a workspace crate). An adapter that is not listed here fails the
 /// check; a crate in a View package that is no records, interface, listed adapter or listed engine
 /// fails too. A new adapter or engine is added here in the step that builds it.
-const ADAPTERS: &[(&str, Option<&str>)] = &[];
+const ADAPTERS: &[(&str, Option<&str>)] = &[("bevy-adapter", None)];
 
 /// Outside engines and their parts, besides everything named `bevy*`, `wgpu*` or `naga*`: the game
 /// side may not reach them. An outside engine an adapter uses is added here in the step that adds it.
@@ -280,6 +288,13 @@ impl Workspace {
 }
 
 fn is_engine_part(name: &str) -> bool {
+    // Our own adapters are no part of an outside engine, whatever their names start with.
+    if ADAPTERS
+        .iter()
+        .any(|(a, _)| *a == name || a.replace('-', "_") == name)
+    {
+        return false;
+    }
     name.starts_with("bevy")
         || name.starts_with("wgpu")
         || name.starts_with("naga")
@@ -343,7 +358,7 @@ fn the_interface_depends_on_its_records_only() {
 }
 
 #[test]
-fn each_adapter_and_its_engine_depend_on_the_records_never_on_the_interface() {
+fn each_adapter_implements_its_interface_and_its_engine_knows_only_the_records() {
     let ws = Workspace::get();
     let roles = ws.roles();
     let mut broken = Vec::new();
@@ -364,6 +379,8 @@ fn each_adapter_and_its_engine_depend_on_the_records_never_on_the_interface() {
             let ours = roles.contains_key(dep.as_str());
             let fine = !ours // an outside crate: the adapter's engine and its libraries
                 || dep == package.records
+                // An adapter implements its package's interface (the Adapter pattern).
+                || (role == Some(Role::Adapter) && dep == package.interface)
                 || (role == Some(Role::Adapter) && own_engine == Some(dep.as_str()));
             if !fine {
                 broken.push(format!("{} -> {dep} ({kind})", m.name));
@@ -372,8 +389,8 @@ fn each_adapter_and_its_engine_depend_on_the_records_never_on_the_interface() {
     }
     fail_if_any(
         &broken,
-        "each adapter and its engine depend on the records (an adapter also on its own engine), \
-         never on the interface or any other crate of ours (section 1b):",
+        "each adapter depends on the records, the interface it implements and its own engine; an \
+         engine of ours on the records only; neither on any other crate of ours (section 1b):",
     );
 }
 
@@ -416,13 +433,18 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
         let role = roles.get(m.name.as_str()).copied();
         for (dep, kind) in &m.declared {
             let ok = match roles.get(dep.as_str()) {
-                Some(Role::Adapter) => role == Some(Role::App),
+                // The mixed crates too, until they are split: counted, only going down.
+                Some(Role::Adapter) => matches!(role, Some(Role::App | Role::Mixed)),
                 // An engine of ours is used by its own adapter only.
                 Some(Role::Engine) => ADAPTERS
                     .iter()
                     .any(|(a, e)| *a == m.name && *e == Some(dep.as_str())),
-                // The interface is known to the feeder (Controller) and the app's start-up only.
-                Some(Role::Interface) => matches!(role, Some(Role::Controller | Role::App)),
+                // The interface is known to the feeder (Controller), the app's start-up, the
+                // adapters that implement it, and the mixed crates until they are split.
+                Some(Role::Interface) => matches!(
+                    role,
+                    Some(Role::Controller | Role::App | Role::Adapter | Role::Mixed)
+                ),
                 // The records: the interface, the adapters and engines, the feeder, the content
                 // loaders (they fill the records in general terms; decided 2026-12-15), the app's
                 // start-up, and the mixed crates until they are split.
@@ -447,9 +469,9 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
     }
     fail_if_any(
         &broken,
-        "the app's start-up code is the one place that plugs the chosen adapter in; only the \
-         feeder knows the interface; the Model and the tools never use the records \
-         (section 1b):",
+        "the app's start-up code is the one place that plugs the chosen adapter in (and the mixed \
+         crates until they are split); only the feeder, the start-up and the adapters know the \
+         interface; the Model and the tools never use the records (section 1b):",
     );
 }
 
@@ -738,44 +760,50 @@ fn no_new_file_appears_in_a_mixed_crate() {
         .expect("write the pinned file list");
 }
 
-#[test]
-fn the_rendering_reach_ins_only_go_down() {
+/// One ratchet: per crate folder and kind, the count measured now may not exceed `pinned/<file>`
+/// (lines of "folder kind count"). Measured in every crate `measured_in` accepts, on each Rust
+/// file's code with its comments removed. `rule` says why the count may not go up.
+fn ratchet(
+    file: &str,
+    kinds: &[&'static str],
+    measured_in: impl Fn(Option<Role>) -> bool,
+    count: impl Fn(&str) -> Vec<usize>,
+    rule: &str,
+) {
     let ws = Workspace::get();
     let roles = ws.roles();
-    // Measured: every crate but the adapters and engines (rendering is their job) and this one.
     let mut measured: BTreeMap<(String, &str), usize> = BTreeMap::new();
     for m in ws.members.values() {
-        let theirs = roles.get(m.name.as_str()).copied();
-        if matches!(theirs, Some(Role::Adapter | Role::Engine)) || m.folder == SELF_FOLDER {
+        if !measured_in(roles.get(m.name.as_str()).copied()) || m.folder == SELF_FOLDER {
             continue;
         }
         let mut files = Vec::new();
         files_under(&ws.root, &ws.root.join(&m.folder), &mut files);
-        let mut sum = [0usize; 5];
+        let mut sum = vec![0usize; kinds.len()];
         for f in files.iter().filter(|f| f.ends_with(".rs")) {
             let src = std::fs::read_to_string(ws.root.join(f)).unwrap_or_default();
-            for (s, c) in sum.iter_mut().zip(count_reach_ins(&strip_comments(&src))) {
+            for (s, c) in sum.iter_mut().zip(count(&strip_comments(&src))) {
                 *s += c;
             }
         }
-        for (kind, count) in REACH_INS.iter().zip(sum) {
-            if count > 0 {
-                measured.insert((m.folder.clone(), *kind), count);
+        for (kind, n) in kinds.iter().zip(sum) {
+            if n > 0 {
+                measured.insert((m.folder.clone(), *kind), n);
             }
         }
     }
-    let pinned_text = read_pinned("reach-ins.txt");
+    let pinned_text = read_pinned(file);
     let mut pinned: BTreeMap<(String, &str), usize> = BTreeMap::new();
     for line in pinned_text.lines().filter(|l| !l.trim().is_empty()) {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        let [folder, kind, count] = parts[..] else {
-            panic!("pinned/reach-ins.txt: bad line {line:?}");
+        let [folder, kind, n] = parts[..] else {
+            panic!("pinned/{file}: bad line {line:?}");
         };
-        let kind = *REACH_INS
+        let kind = *kinds
             .iter()
             .find(|k| **k == kind)
-            .unwrap_or_else(|| panic!("pinned/reach-ins.txt: unknown kind {kind:?}"));
-        pinned.insert((folder.to_string(), kind), count.parse().expect("count"));
+            .unwrap_or_else(|| panic!("pinned/{file}: unknown kind {kind:?}"));
+        pinned.insert((folder.to_string(), kind), n.parse().expect("count"));
     }
     let mut grew = Vec::new();
     let mut fell = Vec::new();
@@ -790,26 +818,38 @@ fn the_rendering_reach_ins_only_go_down() {
             fell.push(line);
         }
     }
-    assert!(
-        grew.is_empty(),
-        "the rendering reach-ins outside the adapters may not go up (restructure-plan.md, phase \
-         0): new rendering goes through the rendering interface. Grew:\n  {}",
-        grew.join("\n  ")
-    );
+    assert!(grew.is_empty(), "{rule}. Grew:\n  {}", grew.join("\n  "));
     if fell.is_empty() {
         return;
     }
     assert!(
         lowering(),
-        "reach-ins went down: lower pinned/reach-ins.txt in the same commit \
-         (BUILD_CHECK_LOWER=1 does it):\n  {}",
+        "counts went down: lower pinned/{file} in the same commit (BUILD_CHECK_LOWER=1 does \
+         it):\n  {}",
         fell.join("\n  ")
     );
     let mut text = String::new();
-    for ((folder, kind), count) in &measured {
-        let _ = writeln!(text, "{folder} {kind} {count}");
+    for ((folder, kind), n) in &measured {
+        writeln!(text, "{folder} {kind} {n}").expect("write to a string");
     }
-    std::fs::write(pinned_path("reach-ins.txt"), text).expect("write the pinned counts");
+    std::fs::write(pinned_path(file), text).expect("write the pinned counts");
+}
+
+/// Everywhere but the adapters and engines, whose job rendering is.
+fn outside_the_adapters(role: Option<Role>) -> bool {
+    !matches!(role, Some(Role::Adapter | Role::Engine))
+}
+
+#[test]
+fn the_rendering_reach_ins_only_go_down() {
+    ratchet(
+        "reach-ins.txt",
+        REACH_INS,
+        outside_the_adapters,
+        |code| count_reach_ins(code).to_vec(),
+        "the rendering reach-ins outside the adapters may not go up (restructure-plan.md, phase \
+         0): new rendering goes through the rendering interface",
+    );
 }
 
 #[test]
@@ -824,4 +864,229 @@ fn the_reach_in_counter_reads_code_as_meant() {
     );
     // Paths: render and pbr (grouped), camera, bevy_render, wgpu. Comments do not count.
     assert_eq!(count_reach_ins(&code), [2, 1, 1, 5, 2]);
+}
+
+/// The code with the contents of its string literals blanked out, so a word in a message is not
+/// counted as code. Comments must be removed first ([`strip_comments`]).
+fn blank_strings(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    let mut in_str = false;
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        if in_str {
+            if c == '\\' {
+                chars.next();
+            } else if c == '"' {
+                in_str = false;
+                out.push('"');
+            }
+        } else {
+            if c == '"' && prev != '\'' {
+                in_str = true;
+            }
+            out.push(c);
+        }
+        prev = c;
+    }
+    out
+}
+
+/// Bevy's rendering types that the reach-ins above do not see, by kind: code mostly names them
+/// bare, as `bevy::prelude::*` brings them in. Our own types with the same name (`wmo::Material`,
+/// a texture kind `Sprite`) are reached through our own paths, which are not counted.
+const RENDERING_TYPES: &[(&str, &[&str])] = &[
+    (
+        "bevy-lights-and-shadows",
+        &[
+            "DirectionalLight",
+            "SpotLight",
+            "AmbientLight",
+            "EnvironmentMapLight",
+            "CascadeShadowConfig",
+            "CascadeShadowConfigBuilder",
+            "NotShadowCaster",
+            "NotShadowReceiver",
+            "DirectionalLightShadowMap",
+            "PointLightShadowMap",
+        ],
+    ),
+    (
+        "cameras-and-view-settings",
+        &[
+            "Camera3d",
+            "Camera2d",
+            "Camera",
+            "Projection",
+            "PerspectiveProjection",
+            "OrthographicProjection",
+            "Msaa",
+            "Tonemapping",
+            "Bloom",
+            "ClearColor",
+            "ClearColorConfig",
+            "RenderTarget",
+            "Exposure",
+            "DistanceFog",
+        ],
+    ),
+    ("mesh-and-image-assets", &["Mesh", "Image"]),
+    (
+        "material-definitions",
+        &[
+            "StandardMaterial",
+            "ExtendedMaterial",
+            "MaterialExtension",
+            "Material",
+            "AsBindGroup",
+            "MaterialPlugin",
+            "UiMaterial",
+            "Material2d",
+        ],
+    ),
+    (
+        "visibility-and-culling",
+        &[
+            "Visibility",
+            "InheritedVisibility",
+            "ViewVisibility",
+            "NoFrustumCulling",
+            "Aabb",
+        ],
+    ),
+    (
+        "ui-and-2d-drawing",
+        &["Sprite", "ImageNode", "Text2d", "MaterialNode", "UiImage"],
+    ),
+    ("debug-drawing", &["Gizmos", "GizmoConfigStore"]),
+    ("shader-assets", &["Shader"]),
+];
+
+/// Names that are also plain words in our code: counted only in the forms of Bevy's asset types,
+/// `Assets<Mesh>`, `Handle<Image>`, `Mesh::from(…)`, `Image::new(…)`.
+const ASSET_ONLY: &[&str] = &["Mesh", "Image"];
+
+/// The kinds of [`RENDERING_TYPES`], in order: the pinned list's kind names.
+fn rendering_type_kinds() -> Vec<&'static str> {
+    RENDERING_TYPES.iter().map(|(kind, _)| *kind).collect()
+}
+
+/// The Bevy rendering types named in one file's code, in [`RENDERING_TYPES`] order. A name counts
+/// when it is bare or its path starts at Bevy (`bevy::…`, `bevy_render::…`); a path that starts
+/// anywhere else (`crate::`, `wmo::`, `Kind::Sprite`) names one of our own items, and so does a
+/// name the file declares itself (`struct Material` in the WMO loader).
+fn count_rendering_types(code: &str) -> Vec<usize> {
+    let t = tokens(&blank_strings(code));
+    let declared: BTreeSet<&str> = t
+        .windows(2)
+        .filter_map(|w| match (&w[0], &w[1]) {
+            (Tok::Ident(kw), Tok::Ident(name))
+                if matches!(kw.as_str(), "struct" | "enum" | "trait" | "type" | "union") =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut n = vec![0usize; RENDERING_TYPES.len()];
+    for k in 0..t.len() {
+        let Tok::Ident(id) = &t[k] else { continue };
+        if declared.contains(id.as_str()) {
+            continue;
+        }
+        let Some(kind) = RENDERING_TYPES
+            .iter()
+            .position(|(_, names)| names.contains(&id.as_str()))
+        else {
+            continue;
+        };
+        if ASSET_ONLY.contains(&id.as_str())
+            && !(k > 0 && t[k - 1] == Tok::Lt)
+            && t.get(k + 1) != Some(&Tok::Path)
+        {
+            continue;
+        }
+        let mut root = k;
+        while root >= 2 && t[root - 1] == Tok::Path && matches!(t[root - 2], Tok::Ident(_)) {
+            root -= 2;
+        }
+        if root < k {
+            let Tok::Ident(first) = &t[root] else {
+                unreachable!()
+            };
+            if first != "bevy" && !is_engine_part(first) {
+                continue;
+            }
+        }
+        n[kind] += 1;
+    }
+    n
+}
+
+#[test]
+fn the_rendering_types_named_outside_the_adapters_only_go_down() {
+    ratchet(
+        "rendering-types.txt",
+        &rendering_type_kinds(),
+        outside_the_adapters,
+        count_rendering_types,
+        "Bevy's rendering types named outside the adapters may not go up (restructure-plan.md, \
+         phase 0): new rendering goes through the rendering interface",
+    );
+}
+
+#[test]
+fn the_rendering_type_counter_reads_code_as_meant() {
+    let code = strip_comments(
+        "use bevy::prelude::*; use wmo::Material as WmoMaterial; // Camera in a comment\n\
+         fn f(c: Query<&Camera>, m: ResMut<Assets<Mesh>>, i: Handle<Image>, v: Visibility) {\n\
+         let s = \"a Camera in a message\"; let k = BlpKind::Sprite; let mesh = Mesh::new();\n\
+         let w: crate::Image = todo!(); let d = bevy::light::DirectionalLight::default(); }\n\
+         enum Picture { Image, Mesh }\n\
+         pub struct Material { id: u32 } fn g(m: &Material) -> Material { todo!() }",
+    );
+    // Camera; Mesh twice and Image once (asset forms only); Visibility; DirectionalLight.
+    // Not: the comment, the string, `wmo::Material`, `BlpKind::Sprite`, `crate::Image`, the
+    // enum's own variants, the file's own `Material`.
+    let mut want = vec![0; RENDERING_TYPES.len()];
+    want[0] = 1;
+    want[1] = 1;
+    want[2] = 3;
+    want[4] = 1;
+    assert_eq!(count_rendering_types(&code), want);
+}
+
+/// Whether one file's code uses an adapter: names an adapter's crate (`bevy_adapter::…`).
+/// Counted per file, so how the names are written (one `use` or full paths) does not matter.
+fn uses_an_adapter(code: &str) -> bool {
+    let names: Vec<String> = ADAPTERS.iter().map(|(a, _)| a.replace('-', "_")).collect();
+    tokens(&blank_strings(code))
+        .iter()
+        .any(|t| matches!(t, Tok::Ident(id) if names.contains(id)))
+}
+
+#[test]
+fn the_files_that_use_an_adapter_in_the_mixed_crates_only_go_down() {
+    ratchet(
+        "adapter-files.txt",
+        &["files-using-an-adapter"],
+        |role| role == Some(Role::Mixed),
+        |code| vec![usize::from(uses_an_adapter(code))],
+        "the files of the mixed crates that use an adapter may not go up (renderer-interface.md, \
+         section 1b): new code calls the rendering interface, and rendering code moves into its \
+         adapter",
+    );
+}
+
+#[test]
+fn the_adapter_use_reader_ignores_comments_and_strings() {
+    assert!(uses_an_adapter(&strip_comments(
+        "fn f(s: Res<bevy_adapter::SceneLight>) {}"
+    )));
+    assert!(uses_an_adapter(&strip_comments(
+        "use bevy_adapter::{A, B};"
+    )));
+    assert!(!uses_an_adapter(&strip_comments(
+        "// bevy_adapter::SceneLight\nlet s = \"bevy_adapter::deliver_sky\";"
+    )));
 }

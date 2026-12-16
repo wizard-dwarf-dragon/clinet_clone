@@ -35,7 +35,7 @@ pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
 pub use global_light::{
     interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors, FireLightGain,
-    LightPack, LightReach, SceneLight, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
+    LightPack, LightReach, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
     SyntheticFireLight,
 };
 // The two halves of the shadow hand-over law the SHADOW RIG has to agree with the light packer
@@ -303,11 +303,14 @@ impl Plugin for LightingPlugin {
             .add_systems(
                 Update,
                 // The zone's light and the clock, then the Model's sky, then the renderer feeder
-                // delivers the sun and the moon (step M4a) before any reader runs.
+                // submits the sun and the moon (step M4a), which the adapter delivers before any
+                // reader runs.
                 (
                     update_time_lighting,
                     sky::update_sky,
                     global_light::describe_sky,
+                    // The Bevy adapter delivers what the feeder submitted, before any reader.
+                    bevy_adapter::deliver_sky,
                     apply_sky_backdrop,
                     update_dry_sky,
                 )
@@ -326,8 +329,8 @@ impl Plugin for LightingPlugin {
             .add_systems(
                 Update,
                 fog_model::update_fog_model
-                    // It reads the sun the feeder delivered this frame.
-                    .after(global_light::describe_sky)
+                    // It reads the sun the adapter delivered this frame.
+                    .after(bevy_adapter::deliver_sky)
                     .in_set(LightingResolveSet),
             );
         // The shared light buffer, packed after the resolve and uploaded in the render world.
@@ -412,17 +415,12 @@ mod ordering_tests {
             // MONKEY (fog)
             (
                 "lighting/fog_model.rs",
-                "update_fog_model: in the resolve set, .after(global_light::describe_sky)",
+                "update_fog_model: in the resolve set, .after(bevy_adapter::deliver_sky)",
             ),
             // MONKEY (daylight fixtures / portal bleed): both systems are PostUpdate.
             (
                 "lighting/daylight.rs",
                 "update_daylight_fixtures + update_bleed_fixtures: PostUpdate",
-            ),
-            // GFX (moonlight): chained in PostUpdate between build_light_data and the packer.
-            (
-                "lighting/moonlight.rs",
-                "update_moonlight: PostUpdate, chained before pack_monkey_frame",
             ),
             (
                 "clouds/layer.rs",

@@ -496,7 +496,7 @@ pub fn body_lift(a_g: [f32; 3], lift: f32) -> [f32; 3] {
 /// The body rows (`WaterBody`): each kind's optics from the clear-noon swatch (the ramp turbidity
 /// in the foam rows' spare lanes), the illuminant and the look's knobs.
 /// `travel` is the direct light's travel direction and `to_sun` the direction toward the sun, both
-/// as delivered in `FrameLight` (`SceneLight::direct_travel`, `SceneLight::to_sun`).
+/// as delivered in `FrameLight` (`SceneLight::shadow_travel`, `SceneLight::to_sun`).
 pub fn body_lanes(
     light: &WowLighting,
     travel: Vec3,
