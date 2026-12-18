@@ -337,7 +337,10 @@ pub(crate) mod schedule_tests {
         );
         // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
         // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
-        let (adapter, adapter_plugin) = bevy_adapter::new();
+        let (adapter, adapter_plugin) = bevy_adapter::new(
+            benilla_world::Delivery::Sky.place().into(),
+            benilla_world::Delivery::Light.place().into(),
+        );
         app.add_plugins(adapter_plugin)
             .insert_resource(benilla_world::Rendering::new(renderer::Counting::new(
                 adapter,
@@ -1045,8 +1048,9 @@ pub(crate) mod schedule_tests {
     /// Model's sun and moon) and `global_light::describe_sky` (the feeder), each against the
     /// exclusive collider finisher, the same pair every resolve system already has; neither
     /// touches colliders.
-    /// 2026-12-15, +1: the Bevy adapter's `bevy_adapter::deliver_sky`, chained into the light
-    /// resolve straight after `describe_sky` (the light now reaches its readers through the
+    /// 2026-12-15, +1: the Bevy adapter's sky delivery step, run in the light resolve straight
+    /// after `describe_sky` (since 2026-12-18 placed there by `benilla_world::Delivery::Sky`, the
+    /// place program start-up hands the adapter; the light reaches its readers through the
     /// rendering interface), against the exclusive collider finisher, the same pair every resolve
     /// system already has; it writes only the adapter's `SceneLight` and touches no collider.
     const UPDATE_ACTIONABLE_CEILING: usize = 4_929;

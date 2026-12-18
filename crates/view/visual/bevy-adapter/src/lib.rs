@@ -3,16 +3,19 @@
 //!
 //! Bevy's rendering code reads Bevy resources, so the adapter's translation of a light call is to
 //! deliver the records into its resource [`SceneLight`], which that code reads. A call made by the
-//! game is taken by [`BevyAdapter`] and delivered by the adapter's own systems, [`deliver_sky`]
-//! and [`deliver_light`], scheduled straight after the game's describing systems, so every reader
-//! sees this frame's light at the same point in the frame as before the interface. Today the
-//! game's lighting plugin schedules them; the adapter's own plugin is to (ledger row L1c).
+//! game is taken by [`BevyAdapter`] and put in the [`Inbox`]; the adapter's plugin schedules its
+//! two delivery steps, which take the calls out and write [`SceneLight`]
+//! (renderer-interface.md, section 3d).
 //!
-//! Make the pair with [`new`]: the adapter goes to the game behind the interface, the plugin into
-//! the Bevy app.
+//! The adapter cannot know where in the game's frame its calls are made, so program start-up
+//! hands it one [`Slot`] per delivery step: the place in the frame, after the call is made and
+//! before anything reads the delivered light, where the step runs. Make the pair with [`new`]: the
+//! adapter goes to the game behind the interface, the plugin into the Bevy app.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use bevy::ecs::intern::Interned;
+use bevy::ecs::schedule::{ScheduleLabel, SystemSet};
 use bevy::prelude::*;
 use render_records::{FrameLight, LightTable, SkySource};
 use renderer::Renderer;
@@ -59,10 +62,9 @@ struct Pending {
     light: Option<(FrameLight, LightTable)>,
 }
 
-/// What the adapter and its delivering systems share. Public only because the delivering systems
-/// name it; its contents are the adapter's alone.
+/// What the adapter and its delivery steps share: the calls taken, not yet delivered.
 #[derive(Resource, Clone, Default)]
-pub struct Inbox(Arc<Mutex<Pending>>);
+struct Inbox(Arc<Mutex<Pending>>);
 
 impl Inbox {
     fn with<T>(&self, f: impl FnOnce(&mut Pending) -> T) -> T {
@@ -75,28 +77,58 @@ pub struct BevyAdapter {
     inbox: Inbox,
 }
 
-/// Adds the adapter's side to a Bevy app: [`SceneLight`] and what the delivering systems read.
-/// [`deliver_sky`] and [`deliver_light`] run after the systems that call the interface; today the
-/// game's lighting plugin schedules them (ledger row L1c).
-pub struct BevyAdapterPlugin {
-    inbox: Inbox,
+/// A place in the frame where a delivery step runs: a schedule, and a system set in it that the
+/// game orders after the call it delivers and before every reader of what it delivers.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    /// The schedule the step runs in.
+    pub schedule: Interned<dyn ScheduleLabel>,
+    /// The set the step runs in.
+    pub set: Interned<dyn SystemSet>,
 }
 
-/// The adapter and its plugin, sharing one inbox.
-pub fn new() -> (BevyAdapter, BevyAdapterPlugin) {
+impl From<(Interned<dyn ScheduleLabel>, Interned<dyn SystemSet>)> for Slot {
+    fn from((schedule, set): (Interned<dyn ScheduleLabel>, Interned<dyn SystemSet>)) -> Self {
+        Self { schedule, set }
+    }
+}
+
+impl Slot {
+    /// The place `set` holds in `schedule`.
+    pub fn new(schedule: impl ScheduleLabel, set: impl SystemSet) -> Self {
+        Self {
+            schedule: schedule.intern(),
+            set: set.intern(),
+        }
+    }
+}
+
+/// Adds the adapter's side to a Bevy app: the [`Inbox`], [`SceneLight`], and the two delivery
+/// steps, each in the slot it was given.
+pub struct BevyAdapterPlugin {
+    inbox: Inbox,
+    sky: Slot,
+    light: Slot,
+}
+
+/// The adapter and its plugin, sharing one inbox. `sky` is where the delivery of
+/// [`Renderer::submit_sky`] runs, `light` where the delivery of [`Renderer::submit_light`] runs.
+pub fn new(sky: Slot, light: Slot) -> (BevyAdapter, BevyAdapterPlugin) {
     let inbox = Inbox::default();
     (
         BevyAdapter {
             inbox: inbox.clone(),
         },
-        BevyAdapterPlugin { inbox },
+        BevyAdapterPlugin { inbox, sky, light },
     )
 }
 
 impl Plugin for BevyAdapterPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.inbox.clone())
-            .init_resource::<SceneLight>();
+            .init_resource::<SceneLight>()
+            .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
+            .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));
     }
 }
 
@@ -112,7 +144,7 @@ impl Renderer for BevyAdapter {
 
 /// Delivers the sky submitted this frame into [`SceneLight`]. Writes only what changed, so a
 /// reader that watches for changes sees one only when the sky moved.
-pub fn deliver_sky(inbox: Res<Inbox>, mut scene: ResMut<SceneLight>) {
+fn deliver_sky(inbox: Res<Inbox>, mut scene: ResMut<SceneLight>) {
     let Some((sky, sun, moon)) = inbox.with(|p| p.sky.take()) else {
         return;
     };
@@ -126,7 +158,7 @@ pub fn deliver_sky(inbox: Res<Inbox>, mut scene: ResMut<SceneLight>) {
 }
 
 /// Delivers the light submitted this frame into [`SceneLight`]. Writes only what changed.
-pub fn deliver_light(inbox: Res<Inbox>, mut scene: ResMut<SceneLight>) {
+fn deliver_light(inbox: Res<Inbox>, mut scene: ResMut<SceneLight>) {
     let Some((frame, table)) = inbox.with(|p| p.light.take()) else {
         return;
     };
@@ -143,11 +175,20 @@ mod tests {
     use super::*;
     use render_records::PointLight;
 
+    #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    enum Place {
+        Sky,
+        Light,
+    }
+
     fn app() -> (App, BevyAdapter) {
-        let (adapter, plugin) = new();
+        let (adapter, plugin) = new(
+            Slot::new(Update, Place::Sky),
+            Slot::new(Update, Place::Light),
+        );
         let mut app = App::new();
-        app.add_plugins(plugin)
-            .add_systems(Update, (deliver_sky, deliver_light).chain());
+        app.configure_sets(Update, Place::Sky.before(Place::Light))
+            .add_plugins(plugin);
         (app, adapter)
     }
 

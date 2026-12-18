@@ -9,12 +9,15 @@ its checks, and an in-game check before the next one starts.
 
 Our architecture ([renderer-interface.md](renderer-interface.md),
 [client-packages.md](client-packages.md)) says every rendering engine sits behind **one rendering
-interface**, with one **adapter** per engine, and that new code goes into its package folder. We
-did not build the rendering interface or the adapter. Every step from M0 on was built around them:
-the records exist, but nothing reaches rendering through the interface, game code still creates
-Bevy meshes and materials itself, and engine decisions (which body the shadow holds, which lights
-get shadow slots) live outside any adapter. An independent review (2026-12-15) rated the code about
-15% of the way to "a new engine drops in".
+interface**, with one **adapter** per engine, and that new code goes into its package folder.
+When this plan was written (2026-12-15), we had not built the rendering interface or the adapter.
+Every step from M0 to M4 was built around them: the records existed, but nothing reached rendering
+through the interface, game code created Bevy meshes and materials itself, and engine decisions
+(which body the shadow holds, which lights get shadow slots) lived outside any adapter. An
+independent review (2026-12-15) rated the code about 15% of the way to "a new engine drops in".
+The rendering interface and the Bevy adapter now exist, with the frame's light as their first
+traffic (renderer-interface.md, sections 3b and 3d); everything else still goes around them, and
+the ledger counts what is left.
 
 **Our rule from now on: done wrong is not done.** Everything built since M0 counts as **not done**
 until it passes through the rendering interface into an adapter. We keep that code as working
@@ -42,6 +45,15 @@ flowchart TB
     P0 --> P1 --> P2 --> P3 --> P4 --> P5
 ```
 
+**The order we took (decided 2026-12-15).** Phase 1's design step was replaced by the Adapter
+pattern itself: "it's just an interface adapter pattern; trace the calls, route each one through
+the interface." So the interface crate (phase 1, step 3) and the Bevy adapter (phase 2, steps 1
+and 2) were built together with their first traffic, the frame's light, before phase 1's other
+steps. Those steps still come, before phase 3: the light records cleaned (step 2), the headless test
+adapter (step 3), the calls add up (step 4), the contract tests (step 5) and one colour space
+(step 6). The interface's calls and the adapter's inside are drawn in renderer-interface.md,
+sections 3b and 3d.
+
 ### Phase 0: guardrails (no visual change; 3 steps)
 
 1. **The ledger** ([ledger.md](ledger.md)). One public document listing every known place the
@@ -50,10 +62,13 @@ flowchart TB
    `MeshTag`, render layers, Bevy rendering imports outside the adapter). Each row names the phase
    and step that removes it. A row is closed only by the commit that removes the break. The
    Controller's rows join after phase 2. A separate check (`scripts/pins-only-go-down.py`) fails
-   any commit that raises the build check's pinned numbers.
+   any commit that raises the build check's pinned numbers, except a recount: when we change how a
+   list is counted, its counter's version goes up and it is measured again, recorded in the
+   ledger (decided 2026-12-18).
 2. **The architecture test.** A check that fails the build when:
    - the records crate gains any dependency;
-   - an adapter depends on the rendering interface crate, or on a game crate;
+   - an adapter depends on anything but the records, the rendering interface it implements and
+     its own engine (never on a game crate);
    - a Model or Controller crate depends on Bevy's rendering, wgpu, or an adapter;
    - **a ratchet:** a new file appears in a mixed crate, or the number of rendering reach-ins
      outside the adapter goes **up**. Each step may only lower the counts, and lowers the
@@ -72,7 +87,9 @@ records, feeder.
 
 ### Phase 1: the rendering interface is born (design step, then 5 build steps)
 
-1. **Design**, diagrams first (its own design document):
+1. **Design**, diagrams first. *Replaced by the Adapter pattern (see "The order we took"); the
+   calls are drawn in renderer-interface.md, section 3b, and its first calls are the frame's light,
+   `submit_sky` and `submit_light`. What follows still holds for the records:*
    only the calls phase 2 uses (submit the frame, render, results, and the call counts), and the
    records they carry (decided 2026-12-15). The calls that create, update and release meshes,
    textures, materials and instances come in phase 4, each with the subsystem that first needs
@@ -86,10 +103,11 @@ records, feeder.
    functions of their own) and a fixed layout a C or C++ engine can read. *No visual change.*
 3. **Build the interface crate** (`renderer`, in `crates/view/visual/`, per our naming table) and
    **a headless test adapter** that needs no GPU and keeps a record of every call it handles.
-4. **The "calls add up" test, layer 1:** the rendering interface counts every call it passes on,
-   by kind; every adapter counts every call it receives. Every frame the two must be equal, in the
+4. **The "calls add up" test, layer 1:** `Counting`, wrapped around the plugged-in adapter, counts
+   every call sent through the rendering interface, by kind (built 2026-12-15); every adapter counts
+   every call it receives. Every frame the two must be equal, in the
    contract tests and in the running game. With layer 3 this gives **three numbers per kind that
-   must be the same**: the calls the interface passed on, the calls the adapter received, and the
+   must be the same**: the calls sent through the interface, the calls the adapter received, and the
    calls that actually happened in the engine, read from the engine's side. We keep all three
    counters ourselves (the third counted from the engine's record or trace), the same size, and
    they wrap around the same way when they overflow, so we compare only whether they match.
@@ -105,13 +123,13 @@ records, feeder.
 
 1. **`bevy-adapter` crate** in `crates/view/visual/`. It implements the rendering interface: it
    depends on the interface, the records and Bevy. The launcher plugs it in behind the rendering
-   interface. (Started 2026-12-15 with the light: today the app's start-up code in the mixed
-   crates plugs it in, ledger row L1d.)
+   interface. (Started 2026-12-15 with the light; since 2026-12-18 the launcher and the
+   world viewer plug it in.)
 2. **The first traffic through the interface: the frame's light.** The feeder (a Controller crate)
    submits `FrameLight`, the light table and `ShadowSettings` through the interface; the adapter
    packs them for the GPU. The shared shortcut slot (`SceneLight`) is deleted. (Started
    2026-12-15: the frame's light goes through the interface; the slot moved into the adapter and
-   the packing has not yet, ledger rows L1a to L1c.) Which body the
+   the packing has not yet, ledger rows L1a and L1b.) Which body the
    shadow map holds and which lights get shadow slots become the adapter's own decisions, and
    `PointLight` loses its `shadow_slot`.
 3. **The "calls add up" test, layer 2:** the adapter marks everything it creates in Bevy's world
@@ -203,7 +221,7 @@ time, passes all of these before it is shown for approval:
 3. **The box-by-box report**: every box and arrow of the approved diagram, mapped to the crate, file
    or call that implements it.
 4. **The calls add up** (from phases 1 and 2): three numbers per kind of call must be the same (the
-   calls the interface passed on, the calls the adapter received, and, once phase 2's feasibility
+   calls sent through the interface, the calls the adapter received, and, once phase 2's feasibility
    test has shown how, the calls that actually happened in the engine); nothing drawable in Bevy's
    world lacks the adapter's stamp.
 
@@ -214,7 +232,8 @@ Also:
   proving no call goes around them.
 - Lighting we do not need is not carried through: it is deleted, not routed through the interface.
 - The architecture test fails the build on any new reach-in; the ratchet only goes down, and a
-  separate check (`scripts/pins-only-go-down.py`) fails any change that raises a pinned number.
+  separate check (`scripts/pins-only-go-down.py`) fails any change that raises a pinned number,
+  except a recount recorded in the ledger.
 - Every known break is a row of [the ledger](ledger.md), closed only by the commit that removes it.
 - Every step's package diagram shows real crates, and is checked against the approved diagrams
   before it is shown.

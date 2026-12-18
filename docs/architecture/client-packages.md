@@ -326,16 +326,18 @@ flowchart TB
         KA[kira-adapter]
     end
     RD --> RR
+    BA --> RD
     BA --> RR
     AD --> AR
+    KA --> AD
     KA --> AR
 ```
 
 | UML element | Crate | Folder | Today | When |
 |---|---|---|---|---|
 | The renderer's records | `render-records` | `view/visual/` | built (was `benilla-render`) | done |
-| «interface» Renderer (the rendering interface) | `renderer` | `view/visual/` | not built | first: phase 1 of restructure-plan.md |
-| BevyAdapter | `bevy-adapter` | `view/visual/` | inside the mixed crates | phase 2 of restructure-plan.md |
+| «interface» Renderer (the rendering interface) | `renderer` | `view/visual/` | built, with its first calls (the frame's light) | the rest call by call: restructure-plan.md |
+| BevyAdapter | `bevy-adapter` | `view/visual/` | built, implements the light calls; the rest of Bevy's rendering is still inside the mixed crates | phases 2 to 4 of restructure-plan.md |
 | The audio records / «interface» Audio | `audio-records` / `audio` | `view/audio/` | not built | Audio step |
 | The kira adapter | `kira-adapter` | `view/audio/` | inside `benilla-app` | Audio step |
 | Content loaders: one per file format | `mpq`, `blp`, `dbc`, `adt`, `wdt`, `wmo`, `m2` | `content/` | renamed (was `benilla-mpq` and the rest) | done |

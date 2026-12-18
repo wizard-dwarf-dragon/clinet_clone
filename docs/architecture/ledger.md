@@ -1,6 +1,6 @@
 # The ledger: every known break of the rendering architecture
 
-Status: **Open rows: 42; closed: 3 (2026-12-15).** It serves goal 1 (well-engineered software)
+Status: **Open rows: 40; closed: 5 (2026-12-18).** It serves goal 1 (well-engineered software)
 and goal 3 (the interfaces are our specifications) in [goals.md](goals.md): we cannot call the
 rendering interface done while code goes around it, so every known way it does is written down
 here.
@@ -55,17 +55,16 @@ on its own. Step numbers are those of restructure-plan.md.
 | **F11a** | Documents that said something untrue: stale status lines, the protocol split, terms ("door"), "honest about today" notes | Phase 0 | **closed** by 105855dd and 601baf17 |
 | **F11b** | Name clashes: `world::view` (a camera module named like our View package), `visibility` (named like Bevy's `Visibility`) | The camera module: the Controller's work, when the camera becomes a Model fact (outside this plan, on hold). `visibility`: phase 5, when the L3 draft is rebuilt | open |
 
-## 2. The step M1, M2 and M4 designs against the code
+## 2. The step M1, M2 and M4 designs against the code, and the light's route
 
-These designs (crates/view/visual/render-records/DESIGN.md) list what they left undone. Each item
-is a break of the architecture.
+These designs (crates/view/visual/render-records/DESIGN.md) list what they left undone, and rows L1a
+and L1b are what routing the frame's light through the rendering interface (2026-12-15) left
+undone. Each item is a break of the architecture.
 
 | Row | The break | Removed by |
 |---|---|---|
-| **L1a** | The frame's light now goes through the rendering interface into the Bevy adapter (2026-12-15), but its packing into GPU rows (`pack_light_data` in `global_light.rs`) still lives in `benilla-world` and reads the adapter's slot back (`bevy_adapter::SceneLight`); the adapter itself only stores the calls. The water rows packed with the light come from the zone light (`WowLighting`) | Phase 2, step 2: the packing moves into the adapter; its water rows wait for phase 4e (water) |
+| **L1a** | The frame's light now goes through the rendering interface into the Bevy adapter (2026-12-15), but its packing into GPU rows (`pack_light_data` in `global_light.rs`, and `pack_monkey_frame` beside it, which reads the delivered sun for the night ramp) still lives in `benilla-world` and reads the adapter's slot back (`bevy_adapter::SceneLight`); the adapter itself only stores the calls. The water rows packed with the light come from the zone light (`WowLighting`) | Phase 2, step 2: the packing moves into the adapter; its water rows wait for phase 4e (water) |
 | **L1b** | The rendering code that reads the frame's light sits in the mixed crates and reads the adapter's slot (`bevy_adapter::SceneLight`) directly, in 14 files: shadows, volumetric light and fog, sun shafts, the fog model, sky, clouds, the sun, water, the debug panel. Counted in `pinned/adapter-files.txt` | Phase 4: each subsystem's step moves its readers into the adapter; closed by the last of them |
-| **L1c** | The game's lighting plugin (`lighting/mod.rs`, `global_light.rs` in `benilla-world`) schedules the Bevy adapter's delivery steps (`deliver_sky`, `deliver_light`), so no other adapter can be plugged in, and a call made with no delivery step scheduled would wait unseen | Phase 2, step 2: the adapter's own plugin schedules its delivery |
-| **L1d** | The adapter is plugged in from start-up code inside the mixed crates (`benilla_app::run`, `worldview::run`, the headless schedule test in `game_plugins.rs`), not from the apps' own start-up (`launcher`, `world-viewer`) | Phase 2, step 1: the apps plug the adapter in |
 | **L2** | Which body (sun or moon) holds the shadow map, and the hand-over between them, is decided outside any adapter (`ShadowHandover`, `sun_shadow_strength`, `moon_shadow_weight` in `global_light.rs`; the shadow rig in `benilla-app/src/shadow_core.rs`) | Phase 2, step 2: the adapter's own choice |
 | **L3** | No scene snapshot and no feeder: the describe step (`global_light.rs`, in a mixed crate) reads game state directly and fills the light records | Phase 3: the sky to the first Model crate, the describe half to the feeder |
 | **L4** | Rows packed for the GPU straight from game state, not through records: the frame settings block (`MonkeyFrame`), the rain shelter grid, the per-model regions (bone palettes, rig tables, material animation rows) | The model regions: phase 4b. The rain shelter grid: phase 4e. The frame settings block: phase 4h |
@@ -107,30 +106,46 @@ down, and reach zero at the end of phase 4.
 | **R1** | Bevy meshes and their materials, 3D and 2D (`Mesh3d`, `MeshMaterial3d`, `Mesh2d`, `MeshMaterial2d`) | 100 | 94 | 4 | 0 | 198 | Phase 4, every step, 4k (tools and debug views) included |
 | **R2** | `MeshTag`, a per-instance number the shaders read | 62 | 54 | 0 | 0 | 116 | Phases 4a, 4b, 4c, 4e, 4g, 4i, 4j and 4k, each its own uses |
 | **R3** | `RenderLayers`, which camera sees what | 72 | 29 | 1 | 0 | 102 | Phases 4b, 4d, 4e, 4f, 4g, 4i, 4j and 4k, each its own uses |
-| **R4** | Engine crates named in code: Bevy's rendering modules (`render`, `pbr`, `camera`, `mesh`, `light`, `image`, `core_pipeline`, `post_process`, `anti_alias`, `gizmos`, `shader`, `sprite`, `sprite_render`, `ui_render`, `solari`), wgpu, naga, and `bevy_*` crates other than `bevy_ecs` and `bevy_app` (such as `bevy_egui`, `bevy_winit`) | 398 | 342 | 132 | 76 | 948 | Phase 4, every step; `benilla-assets` in 4l (content loaders) |
+| **R4** | Engine crates named in code: Bevy's rendering modules (`render`, `pbr`, `camera`, `mesh`, `light`, `image`, `core_pipeline`, `post_process`, `anti_alias`, `gizmos`, `shader`, `sprite`, `sprite_render`, `ui_render`, `solari`), wgpu, naga, and `bevy_*` crates other than `bevy_ecs` and `bevy_app` (such as `bevy_egui`, `bevy_winit`); never our own adapters (`bevy_adapter`), whose use is counted per file instead | 398 | 342 | 132 | 76 | 948 | Phase 4, every step; `benilla-assets` in 4l (content loaders) |
 | **R5** | Material stores read or changed (`Assets<…Material…>`) | 65 | 48 | 7 | 1 | 121 | Phase 4b, and each step whose subsystem owns materials; `benilla-assets` in 4l |
 | | | | | | | **1,485** | |
 
 The reach-ins above miss Bevy's rendering types that code names bare, as `bevy::prelude::*` brings
 them in. The build check counts them too (pinned in `pinned/rendering-types.txt`, since
-2026-12-15), wherever a name is bare or its path starts at Bevy; our own items of the same name
-are not counted. They may only go down, and reach zero at the end of phase 4.
+2026-12-15), wherever its path starts at Bevy (inside a `use bevy::{…}` group too) or it is bare.
+Not counted: our own items of the same name (a bare name the file declares as a `struct`, `enum`,
+`trait` or `union`, an enum variant where it is declared, a path that starts at our own crates);
+another library's type of the same name (`avian3d::…::Aabb`). A `type` alias and a `use … as` name
+count like the type they stand for. `Mesh` and `Image` are plain words in our code too, so they
+count only where a `<` comes just before their path or a `::` just after them (`Assets<Mesh>`,
+`Handle<bevy::image::Image>`, `Vec<Image>`, `Mesh::from(…)`). They may only go down, and reach zero
+at the end of phase 4.
 
 | Row | Bevy's rendering types, by kind | benilla-app | benilla-world | benilla-water | benilla-assets | Total | Removed by |
 |---|---|---|---|---|---|---|---|
 | **R6** | Lights and shadow settings (`DirectionalLight`, `SpotLight`, `AmbientLight`, `CascadeShadowConfig`, `NotShadowCaster`…) | 20 | 2 | 0 | 0 | 22 | Phase 4d (light and shadows) |
-| **R7** | Cameras and view settings (`Camera`, `Camera3d`, `Projection`, `Msaa`, `Tonemapping`, `ClearColor`, `RenderTarget`…) | 280 | 118 | 56 | 0 | 454 | Phase 4, every step that owns a view |
-| **R8** | Mesh and image assets (`Assets<Mesh>`, `Handle<Image>`, `Mesh::…`, `Image::…`) | 411 | 287 | 47 | 148 | 893 | Phase 4, every step; `benilla-assets` in 4l |
+| **R7** | Cameras and view settings (`Camera`, `Camera3d`, `Projection`, `Msaa`, `Tonemapping`, `ClearColor`, `RenderTarget`…) | 280 | 117 | 56 | 0 | 453 | Phase 4, every step that owns a view |
+| **R8** | Mesh and image assets (`Assets<Mesh>`, `Handle<Image>`, `Mesh::…`, `Image::…`) | 415 | 297 | 47 | 149 | 908 | Phase 4, every step; `benilla-assets` in 4l |
 | **R9** | Material definitions (`StandardMaterial`, `ExtendedMaterial`, `Material`, `AsBindGroup`, `MaterialPlugin`…) | 39 | 71 | 0 | 21 | 131 | Phase 4b, and each step whose subsystem owns materials; `benilla-assets` in 4l |
-| **R10** | Visibility and culling (`Visibility`, `InheritedVisibility`, `ViewVisibility`, `NoFrustumCulling`, `Aabb`) | 267 | 253 | 9 | 0 | 529 | Phase 4, every step |
-| **R11** | 2D and UI drawing (`Sprite`, `ImageNode`, `Text2d`, `MaterialNode`, `UiImage`) | 100 | 0 | 0 | 1 | 101 | Phase 4, the UI's step |
+| **R10** | Visibility and culling (`Visibility`, `InheritedVisibility`, `ViewVisibility`, `NoFrustumCulling`, `Aabb`) | 267 | 251 | 9 | 0 | 527 | Phase 4, every step |
+| **R11** | 2D and UI drawing (`Sprite`, `ImageNode`, `Text2d`, `MaterialNode`, `UiImage`) | 100 | 0 | 0 | 0 | 100 | Phase 4, the UI's step |
 | **R12** | Debug drawing (`Gizmos`, `GizmoConfigStore`) | 3 | 0 | 3 | 0 | 6 | Phase 4k (tools and debug views) |
 | **R13** | Shader assets (`Shader`) | 35 | 11 | 3 | 5 | 54 | Phase 4, every step; `benilla-assets` in 4l |
-| | | | | | | **2,190** | |
+| | | | | | | **2,201** | |
 
 The files of the mixed crates that use an adapter (section 1b) are pinned in
-`pinned/adapter-files.txt`: 8 in `benilla-app`, 8 in `benilla-world`, 3 in `benilla-water`
-(rows L1a to L1d).
+`pinned/adapter-files.txt`: 7 in `benilla-app`, 6 in `benilla-world`, 3 in `benilla-water`
+(rows L1a and L1b).
+
+### Recounts
+
+A recount happens when we change how a list is counted: the counter's version goes up, the list is
+measured again and its numbers may go up as well as down (scripts/pins-only-go-down.py reports the
+commit as a recount). Each one is recorded here.
+
+| Date | List, counter | What changed in the counting | Effect |
+|---|---|---|---|
+| 2026-12-18 | `rendering-types.txt`, counter 1 to 2 | Closes the holes the review of cc6bc2eb found: an enum variant counted where it is declared; a `type` alias hid a Bevy type in its whole file; `use … as` names went uncounted; a name inside a `use` group was read without the path in front of the group; `Mesh` and `Image` behind a full Bevy path (`Handle<bevy::image::Image>`) went uncounted; raw strings and the char `'"'` hid the code after them | R7 −1 (`CollisionLayer::Camera`); R10 −2 (the physics library's `Aabb`, not Bevy's); R11 −1 (`BlpVariant::Sprite`); R8 +15 (full-path uses that were always there). Total 2,190 to 2,201 |
 
 ## 6. Closed rows
 
@@ -139,3 +154,5 @@ The files of the mixed crates that use an adapter (section 1b) are pinned in
 | F9 | 5f13fd93 | The build check runs in `scripts/check.sh` and `scripts/gates.sh`, and in CI for pull requests from forks and manual runs |
 | F11a | 105855dd and 601baf17 | Independent checkers compared the documents with the code and the plan |
 | M3e | 601baf17, following the sixth revision's names | The diagram's namespace matches the crate's name |
+| L1c | The commit that fixes the review of cc6bc2eb (2026-12-18) | The adapter's own plugin schedules its delivery steps, at the places program start-up hands it (`benilla_world::Delivery`); the game's lighting plugin only orders those places. An independent checker confirmed the frame's order is unchanged |
+| L1d | The same commit | `launcher` and `world-viewer` make the adapter and plug it in; `benilla_app::run` and `worldview::run` take it. The headless schedule test in `game_plugins.rs` still plugs it in itself: test code builds its own app |

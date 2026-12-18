@@ -2,10 +2,12 @@
 
 This crate holds the **records**: what the game hands a renderer, as plain data. It depends on
 nothing, so Bevy's renderer today, a wgpu renderer or a C++ renderer later can all read it. The
-**rendering interface** passes calls carrying these records to an **adapter**, which translates
-them into its own engine; the adapter never sees the rendering interface. Neither is built yet, so
-the steps M1 to M4 below went around them and **are not done** (renderer-interface.md, seventh
-revision): the rendering interface and the Bevy adapter are built first, in phases 1 and 2 of
+**rendering interface**'s calls carry these records, and each **adapter implements** the interface
+(the Adapter pattern): a call lands in the adapter, which translates the records into its own
+engine. The steps M1 to M4 below were built before either existed, went around them, and **are not
+done** (renderer-interface.md, seventh revision). The rendering interface and the Bevy adapter now
+exist, with the frame's light as their first calls (renderer-interface.md, sections 3b and 3d); the
+rest follows the phases of
 [docs/architecture/restructure-plan.md](../../../../docs/architecture/restructure-plan.md). The
 whole design is in
 [docs/architecture/renderer-interface.md](../../../../docs/architecture/renderer-interface.md); this
@@ -209,7 +211,7 @@ flowchart LR
     SET --> SNAP
     SNAP -- snapshot --> RFEED
     RFEED -- FrameLight + LightTable --> RIF
-    RIF -- passes calls to --> PACK
+    Adapter -- implements --> RIF
     PACK -- GPU buffers --> LAYOUT
     INPUTS -. same numbers .- LAYOUT
     SH -- ask --> SCENEW
@@ -232,8 +234,9 @@ In plain words:
 Not done: each of these breaks the architecture and is a row of
 [the ledger](../../../../docs/architecture/ledger.md):
 
-- **The rendering interface is not built yet** (it is built first, in phase 1 of the restructure
-  plan). Today the describe step hands the records straight to the packer, around it (row L1).
+- **The packing is not in the adapter yet.** The records now go through the rendering interface
+  into the Bevy adapter, but the packer still lives in the mixed `benilla-world` crate and reads the
+  adapter's delivered light back (rows L1a and L1b).
 - **The snapshot and the feeder are not separate code yet** (row L3). `lighting::global_light`'s describe
   step (in the mixed `benilla-world` crate) reads the game state directly and fills `FrameLight`
   and `LightTable`. Moving that reading into the Model's scene snapshot, and the hand-over into the
@@ -409,7 +412,7 @@ flowchart LR
     subgraph Controller["«package» Controller"]
         RF[Renderer feeder]
     end
-    RIF{{"«interface» Renderer<br/>the rendering interface: passes calls on"}}
+    RIF{{"«interface» Renderer<br/>the rendering interface: names the calls"}}
     REC[["Record definitions (render-records)<br/>MaterialData, FrameLight, LightTable<br/>shapes only, no data"]]
     subgraph Visual["View, Visual half: rendering side"]
         AD[Bevy adapter<br/>translates the records;<br/>its own bit table, private bits,<br/>generated shader names]
@@ -418,7 +421,7 @@ flowchart LR
     WL -- "materials, in general terms" --> RF
     GL -. later .-> RF
     RF -- "calls, carrying records" --> RIF
-    RIF -- "passes calls to" --> AD
+    AD -- implements --> RIF
     AD -- "its own engine calls" --> EN
     WL -. uses .-> REC
     RF -. uses .-> REC
@@ -428,12 +431,13 @@ flowchart LR
 
 In plain words:
 
-- **Calls go one way:** loader → feeder → interface → adapter → engine. Nothing on the rendering
-  side calls back.
+- **Calls go one way:** loader → feeder → interface → adapter → engine. The adapter implements the
+  interface, so a call on the interface lands in the adapter. Nothing on the rendering side calls
+  back.
 - **The record definitions are shared shapes, not data.** The loaders fill real `MaterialData`
-  from them, the interface passes them, the adapter translates them.
-- **Not done** (ledger rows M3a to M3d): the rendering interface and the feeder are not built yet
-  (phases 1 and 2 of the restructure plan), and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
+  from them, the interface's calls carry them, the adapter translates them.
+- **Not done** (ledger rows M3a to M3d): the interface has no material calls yet (they come with
+  phase 4) and the feeder is not separate code yet, and the code that builds materials (`model_render`, `world_assets`, the portrait, spell
   effects, the debug inspector) mixes describing (loader work) with Bevy material building
   (adapter work) in the mixed crates. M3 separates the two inside that code: a describe step that
   fills `MaterialData`, and the adapter's translation. They move to their own folders in phase 3.
@@ -594,9 +598,9 @@ classDiagram
     SceneSnapshot ..> ZoneLight : reads the sky colour
     RendererFeeder --> SceneSnapshot : triggers, receives
     RendererFeeder ..> FrameLight : fills from the snapshot
-    RendererFeeder --> Renderer : submit, carrying FrameLight
+    RendererFeeder --> Renderer : submit_sky, submit_light
     FrameLight *-- SkySource : sun, moon
-    Renderer --> BevyAdapter : passes calls
+    BevyAdapter ..|> Renderer : implements
     BevyAdapter ..> FrameLight : reads, translates
 ```
 
@@ -719,8 +723,8 @@ flowchart LR
     end
     FEED -- "1. build this frame's snapshot" --> SCENE
     SCENE -- "2. snapshot (read only)" --> FEED
-    FEED -- "3. submit FrameLight" --> IFACE
-    IFACE -- "passes calls to" --> P
+    FEED -- "3. submit_sky, submit_light" --> IFACE
+    Adapter -- implements --> IFACE
     P -- "writes the rows" --> SC
     SH -- ask --> SC
     WAT -- ask --> SC
@@ -748,9 +752,10 @@ In plain words:
   same one sun and moon: the sun's glint reads the sun's record instead of the old `sun_specular`
   colour, so it follows the new dawn and dusk, and the moon's glint takes its colour from the
   moon's record. Wet surfaces, the water's floor and its shadows follow the body the shadow holds.
-- **Not done** (ledger rows L1 to L3): the rendering interface is not built yet (phase 1 of the
-  restructure plan builds it first). Today the feeder hands `FrameLight` to the adapter through
-  one shared slot (`SceneLight`, as since M1). The feeder's code is today's describe step in the mixed `benilla-world` crate, and
+- **Not done** (ledger rows L1a to L3): the feeder now hands `FrameLight` to the adapter through
+  the rendering interface (renderer-interface.md, sections 3d and 4b), but the packer, the shadow
+  rig, the discs and the other readers of the delivered light still live in the mixed crates and
+  read the adapter's `SceneLight` from there. The feeder's code is today's describe step in the mixed `benilla-world` crate, and
   there is no general scene snapshot yet: in M4 the snapshot's sky part is one small Model
   question (sun, moon, sky colour) that the describe step calls. Both move to their package
   folders in phase 3; the scene snapshot grows with each subsystem in phase 4.
@@ -841,8 +846,8 @@ own added light kept its 22:00–04:00 brightness ramp until M4b.
 
 - No Bevy, no wgpu: this crate's `Cargo.toml` lists no dependencies.
 - Records only: no behaviour and no translation. Each adapter translates the records into its own
-  engine; the rendering interface (its own crate, `renderer`, built in phase 1) only passes calls
-  on. Adapters may depend on this crate, never on the rendering interface. Enforced by
+  engine; the rendering interface (its own crate, `renderer`) names the calls, and each adapter
+  implements it, so an adapter depends on this crate and on the interface. Enforced by
   `crates/tools/build-check`.
 - Every record is `#[repr(C)]` with fixed-size fields; a C or C++ renderer reads the same bytes.
 - A change to these records, or to the scene modules' questions, updates this file in the same

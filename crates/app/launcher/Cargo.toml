@@ -19,6 +19,10 @@ trace_chrome = ["benilla-app/trace_chrome"]
 [dependencies]
 # `default-features = false`, or `--no-default-features` here still builds benilla-app with `dev`.
 benilla-app = { workspace = true }
+# Program start-up chooses the renderer: the Bevy adapter behind the rendering interface.
+benilla-world = { workspace = true }
+renderer = { workspace = true }
+bevy-adapter = { workspace = true }
 
 [build-dependencies]
 buildstamp = { workspace = true }

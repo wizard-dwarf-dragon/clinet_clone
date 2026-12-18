@@ -242,7 +242,9 @@ pub use bevy::app::AppExit;
 
 /// Builds and runs the client app. `build` is the launcher's compile-time git stamp, passed in as
 /// data so the sha lives in the shim's fingerprint and a commit does not recompile this crate.
-pub fn run(build: BuildId) -> AppExit {
+/// `rendering` is the renderer the launcher plugged in behind the rendering interface, and
+/// `adapter` the plugin its adapter adds to the app.
+pub fn run(build: BuildId, rendering: benilla_world::Rendering, adapter: impl Plugin) -> AppExit {
     // `WOW_HOVER_LOG_REPORT=<csv>` and `WOW_CAPTURE=list` print and exit before any setup.
     if let Ok(path) = std::env::var("WOW_HOVER_LOG_REPORT") {
         dev::report_recorded_hover_log(&path);
@@ -355,13 +357,8 @@ pub fn run(build: BuildId) -> AppExit {
     // No `game://` source: the five UI shaders are compiled in by `crate::shaders`
     // (`embedded://benilla_app/shaders/…`), so no build-machine path reaches the binary.
 
-    // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
-    // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
-    let (adapter, adapter_plugin) = bevy_adapter::new();
-    app.add_plugins(adapter_plugin)
-        .insert_resource(benilla_world::Rendering::new(renderer::Counting::new(
-            adapter,
-        )));
+    // The rendering interface, with the renderer the launcher plugged in behind it.
+    app.add_plugins(adapter).insert_resource(rendering);
     app.add_plugins(benilla_world::boot::tuned_default_plugins(Window {
         title: "benilla".into(),
         // Born in the player's display mode (`gxWindow` read straight off `config.toml`) rather

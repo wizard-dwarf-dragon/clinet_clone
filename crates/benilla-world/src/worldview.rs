@@ -52,8 +52,14 @@ const FOVY: f32 = 1.221_730_5;
 
 /// Builds and runs the world viewer; `build` is the launcher shim's compile-time git stamp and
 /// `water` the water's passes (`benilla_water`, a crate above this one), added beside the engine
-/// as the client adds them.
-pub fn run(build: BuildId, water: impl Plugin) -> AppExit {
+/// as the client adds them. `rendering` is the renderer the world viewer plugged in behind the
+/// rendering interface, and `adapter` the plugin its adapter adds to the app.
+pub fn run(
+    build: BuildId,
+    water: impl Plugin,
+    rendering: crate::Rendering,
+    adapter: impl Plugin,
+) -> AppExit {
     let mut app = App::new();
     app.insert_resource(build);
 
@@ -122,11 +128,8 @@ pub fn run(build: BuildId, water: impl Plugin) -> AppExit {
     // `report_check` needs one for the exit code.
     .add_plugins(crate::mac_quit::MacQuitPlugin);
 
-    // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
-    // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
-    let (adapter, adapter_plugin) = bevy_adapter::new();
-    app.add_plugins(adapter_plugin)
-        .insert_resource(crate::Rendering::new(renderer::Counting::new(adapter)));
+    // The rendering interface, with the renderer the world viewer plugged in behind it.
+    app.add_plugins(adapter).insert_resource(rendering);
     // The cut line: the engine's whole plugin group, the same one the client adds.
     app.add_plugins(crate::world_plugins::WorldPlugins);
     app.add_plugins(water);

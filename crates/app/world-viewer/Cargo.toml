@@ -13,6 +13,9 @@ workspace = true
 benilla-world = { workspace = true, features = ["default"] }
 # The water's passes, an engine plugin above `benilla-world`.
 benilla-water = { workspace = true, features = ["default"] }
+# Program start-up chooses the renderer: the Bevy adapter behind the rendering interface.
+renderer = { workspace = true }
+bevy-adapter = { workspace = true }
 
 [build-dependencies]
 buildstamp = { workspace = true }

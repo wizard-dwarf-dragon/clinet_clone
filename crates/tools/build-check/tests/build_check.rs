@@ -96,6 +96,9 @@ struct Member {
     folder: String,
     /// Every declared dependency: (name, kind), all kinds and all platforms.
     declared: Vec<(String, String)>,
+    /// The declared dependencies the crate's code knows under another name (`x = { package =
+    /// "…" }`): (package name, the name the code uses).
+    renamed: Vec<(String, String)>,
 }
 
 struct Workspace {
@@ -160,12 +163,25 @@ impl Workspace {
                     (d["name"].as_str().expect("dep name").to_string(), kind)
                 })
                 .collect();
+            let renamed = p["dependencies"]
+                .as_array()
+                .expect("dependencies")
+                .iter()
+                .filter_map(|d| {
+                    let to = d["rename"].as_str()?;
+                    Some((
+                        d["name"].as_str().expect("dep name").to_string(),
+                        to.to_string(),
+                    ))
+                })
+                .collect();
             members.insert(
                 id.to_string(),
                 Member {
                     name,
                     folder,
                     declared,
+                    renamed,
                 },
             );
         }
@@ -475,6 +491,104 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
     );
 }
 
+#[test]
+fn no_crate_knows_an_adapter_under_another_name() {
+    let ws = Workspace::get();
+    let mut broken = Vec::new();
+    for m in ws.members.values() {
+        for (dep, to) in &m.renamed {
+            if ADAPTERS.iter().any(|(a, _)| a == dep) {
+                broken.push(format!("{}: {dep} as {to}", m.name));
+            }
+        }
+    }
+    fail_if_any(
+        &broken,
+        "an adapter is always known by its own name, so the count of the files that use it sees \
+         every use (renderer-interface.md, section 1b):",
+    );
+}
+
+/// The `pub` re-exports in one file's code that hand rendering on: a `pub use` (of any
+/// visibility wider than the file's own) whose path starts at an adapter, or at Bevy or another
+/// outside engine, except the parts the game side may use (`bevy_ecs`, `bevy_app`, `bevy::ecs`,
+/// `bevy::app`). Each is given as its path's first two names.
+fn rendering_re_exports(code: &str) -> Vec<String> {
+    let t = tokens(&blank_strings(code));
+    let adapters: Vec<String> = ADAPTERS.iter().map(|(a, _)| a.replace('-', "_")).collect();
+    let mut out = Vec::new();
+    for k in 0..t.len() {
+        if t[k] != Tok::Ident("use".into()) || k == 0 {
+            continue;
+        }
+        // `pub use`, or `pub(crate) use` and the like.
+        let public = t[k - 1] == Tok::Ident("pub".into())
+            || (t[k - 1] == Tok::Ungroup
+                && (1..k)
+                    .rev()
+                    .find(|&i| t[i] == Tok::Group)
+                    .is_some_and(|i| i > 0 && t[i - 1] == Tok::Ident("pub".into())));
+        if !public {
+            continue;
+        }
+        let Some(Tok::Ident(first)) = t.get(k + 1) else {
+            continue;
+        };
+        let second = match (t.get(k + 2), t.get(k + 3)) {
+            (Some(Tok::Path), Some(Tok::Ident(n))) => n.as_str(),
+            _ => "",
+        };
+        let rendering = adapters.contains(first)
+            || (first == "bevy" && !matches!(second, "app" | "ecs"))
+            || (first != "bevy"
+                && is_engine_part(first)
+                && !GAME_SIDE_BEVY.contains(&first.as_str()));
+        if rendering {
+            out.push(format!("{first}::{second}"));
+        }
+    }
+    out
+}
+
+#[test]
+fn nothing_outside_the_adapters_hands_rendering_on() {
+    let ws = Workspace::get();
+    let roles = ws.roles();
+    let mut broken = Vec::new();
+    for m in ws.members.values() {
+        if !outside_the_adapters(roles.get(m.name.as_str()).copied()) || m.folder == SELF_FOLDER {
+            continue;
+        }
+        let mut files = Vec::new();
+        files_under(&ws.root, &ws.root.join(&m.folder), &mut files);
+        for f in files.iter().filter(|f| f.ends_with(".rs")) {
+            let src = std::fs::read_to_string(ws.root.join(f)).unwrap_or_default();
+            for path in rendering_re_exports(&strip_comments(&src)) {
+                broken.push(format!("{f}: pub use {path}…"));
+            }
+        }
+    }
+    fail_if_any(
+        &broken,
+        "nothing outside the adapters re-exports Bevy's rendering or an adapter: a re-export would \
+         let other files use them under a name no count sees (renderer-interface.md, section 1b):",
+    );
+}
+
+#[test]
+fn the_re_export_reader_reads_code_as_meant() {
+    let found = rendering_re_exports(&strip_comments(
+        "pub use bevy::app::AppExit; pub use bevy_ecs::prelude::*; use bevy::prelude::*;\n\
+         pub use bevy::camera::visibility::Visibility as Vis; pub(crate) use bevy_render::X;\n\
+         pub use bevy_adapter::SceneLight; // pub use bevy::pbr::Y;\n\
+         pub use crate::view::Camera;",
+    ));
+    assert_eq!(
+        found,
+        ["bevy::camera", "bevy_render::X", "bevy_adapter::SceneLight"]
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // The ratchet (restructure-plan.md, phase 0, item 2). Its pinned numbers live in `pinned/`.
 // ---------------------------------------------------------------------------------------------
@@ -509,54 +623,121 @@ const RENDER_MODULES: &[&str] = &[
 
 /// The code of a Rust file with its comments removed (string contents are kept).
 fn strip_comments(src: &str) -> String {
-    let b = src.as_bytes();
+    scrub(src, false)
+}
+
+/// Reads Rust source as the compiler does, far enough to tell code from comments and from
+/// literals: line and nested block comments; plain, byte and raw strings (`r#"…"#`, any number of
+/// `#`); char literals (`'"'`, `'\''`) apart from lifetimes (`'a`). Comments are removed, keeping
+/// their line breaks; with `blank`, the contents of string literals are removed too, keeping their
+/// quotes. Everything outside literals that is not ASCII becomes a space.
+fn scrub(src: &str, blank: bool) -> String {
+    let c: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut i = 0;
-    let mut in_str = false;
-    while i < b.len() {
-        let c = b[i];
-        if in_str {
-            out.push(c as char);
-            if c == b'\\' && i + 1 < b.len() {
-                out.push(b[i + 1] as char);
-                i += 2;
+    while i < c.len() {
+        let ch = c[i];
+        let before = if i > 0 { c[i - 1] } else { ' ' };
+        // A raw string: `r`, `br`, then `#`s and a quote, not inside a name (`for"` is no prefix).
+        let raw_from = if ch == 'r' && !ident(before) {
+            Some(i + 1)
+        } else if ch == 'b' && c.get(i + 1) == Some(&'r') && !ident(before) {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_from {
+            let hashes = c[j..].iter().take_while(|&&h| h == '#').count();
+            j += hashes;
+            if c.get(j) == Some(&'"') {
+                out.extend(&c[i..=j]);
+                let mut k = j + 1;
+                while k < c.len()
+                    && !(c[k] == '"'
+                        && c[k + 1..]
+                            .iter()
+                            .take(hashes)
+                            .filter(|&&h| h == '#')
+                            .count()
+                            == hashes)
+                {
+                    if !blank || c[k] == '\n' {
+                        out.push(c[k]);
+                    }
+                    k += 1;
+                }
+                let close = (k + 1 + hashes).min(c.len());
+                out.extend(&c[k.min(c.len())..close]);
+                i = close;
                 continue;
             }
-            if c == b'"' {
-                in_str = false;
-            }
-            i += 1;
-        } else if c == b'"' && (i == 0 || b[i - 1] != b'\'') {
-            in_str = true;
+        }
+        if ch == '"' {
             out.push('"');
+            let mut k = i + 1;
+            while k < c.len() && c[k] != '"' {
+                let n = if c[k] == '\\' { 2 } else { 1 };
+                for &x in &c[k..(k + n).min(c.len())] {
+                    if !blank || x == '\n' {
+                        out.push(x);
+                    }
+                }
+                k += n;
+            }
+            if k < c.len() {
+                out.push('"');
+            }
+            i = k + 1;
+            continue;
+        }
+        if ch == '\'' {
+            // `'\…'` and `'x'` are char literals; `'a` with no closing quote is a lifetime.
+            let end = if c.get(i + 1) == Some(&'\\') {
+                (i + 3..c.len()).find(|&k| c[k] == '\'')
+            } else if c.get(i + 2) == Some(&'\'') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(e) = end {
+                out.push_str("' '");
+                i = e + 1;
+                continue;
+            }
+            out.push('\'');
             i += 1;
-        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
+            continue;
+        }
+        if ch == '/' && c.get(i + 1) == Some(&'/') {
+            while i < c.len() && c[i] != '\n' {
                 i += 1;
             }
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            continue;
+        }
+        if ch == '/' && c.get(i + 1) == Some(&'*') {
             let mut depth = 0;
-            while i < b.len() {
-                if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            while i < c.len() {
+                if c[i] == '/' && c.get(i + 1) == Some(&'*') {
                     depth += 1;
                     i += 2;
-                } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
                     depth -= 1;
                     i += 2;
                     if depth == 0 {
                         break;
                     }
                 } else {
-                    if b[i] == b'\n' {
+                    if c[i] == '\n' {
                         out.push('\n');
                     }
                     i += 1;
                 }
             }
-        } else {
-            out.push(if c.is_ascii() { c as char } else { ' ' });
-            i += 1;
+            continue;
         }
+        out.push(if ch.is_ascii() { ch } else { ' ' });
+        i += 1;
     }
     out
 }
@@ -570,6 +751,10 @@ enum Tok {
     Comma,
     Lt,
     Gt,
+    /// `(` or `[`.
+    Group,
+    /// `)` or `]`.
+    Ungroup,
     Other,
 }
 
@@ -601,6 +786,8 @@ fn tokens(code: &str) -> Vec<Tok> {
             b',' => Tok::Comma,
             b'<' => Tok::Lt,
             b'>' => Tok::Gt,
+            b'(' | b'[' => Tok::Group,
+            b')' | b']' => Tok::Ungroup,
             _ => Tok::Other,
         });
         i += 1;
@@ -725,6 +912,13 @@ fn lowering() -> bool {
     std::env::var_os("BUILD_CHECK_LOWER").is_some()
 }
 
+/// `BUILD_CHECK_RECOUNT=1 cargo test -p build-check` re-measures a counted list whose counter has
+/// changed (its version is above the list's), up or down, and stamps the list with the new
+/// version. Each recount is recorded in docs/architecture/ledger.md, section 5.
+fn recounting() -> bool {
+    std::env::var_os("BUILD_CHECK_RECOUNT").is_some()
+}
+
 #[test]
 fn no_new_file_appears_in_a_mixed_crate() {
     let ws = Workspace::get();
@@ -763,8 +957,14 @@ fn no_new_file_appears_in_a_mixed_crate() {
 /// One ratchet: per crate folder and kind, the count measured now may not exceed `pinned/<file>`
 /// (lines of "folder kind count"). Measured in every crate `measured_in` accepts, on each Rust
 /// file's code with its comments removed. `rule` says why the count may not go up.
+///
+/// `version` is the version of the counter: it goes up whenever how this list is counted
+/// changes. The list's first line, `# counter N`, says which version measured it (none: 1). A list
+/// measured by an older counter is not compared; it is re-measured ([`recounting`]), and
+/// scripts/pins-only-go-down.py reports that commit as a recount.
 fn ratchet(
     file: &str,
+    version: u32,
     kinds: &[&'static str],
     measured_in: impl Fn(Option<Role>) -> bool,
     count: impl Fn(&str) -> Vec<usize>,
@@ -793,8 +993,37 @@ fn ratchet(
         }
     }
     let pinned_text = read_pinned(file);
+    let pinned_version = pinned_text
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("# counter "))
+        .map_or(1, |v| v.trim().parse().expect("pinned counter version"));
+    let write = |measured: &BTreeMap<(String, &str), usize>| {
+        let mut text = format!("# counter {version}\n");
+        for ((folder, kind), n) in measured {
+            writeln!(text, "{folder} {kind} {n}").expect("write to a string");
+        }
+        std::fs::write(pinned_path(file), text).expect("write the pinned counts");
+    };
+    assert!(
+        pinned_version <= version,
+        "pinned/{file} was measured by counter {pinned_version}, newer than this one ({version})"
+    );
+    if pinned_version < version {
+        assert!(
+            recounting(),
+            "how pinned/{file} is counted changed (counter {pinned_version} -> {version}): \
+             re-measure it with BUILD_CHECK_RECOUNT=1 and record the recount in \
+             docs/architecture/ledger.md, section 5"
+        );
+        write(&measured);
+        return;
+    }
     let mut pinned: BTreeMap<(String, &str), usize> = BTreeMap::new();
-    for line in pinned_text.lines().filter(|l| !l.trim().is_empty()) {
+    for line in pinned_text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let [folder, kind, n] = parts[..] else {
             panic!("pinned/{file}: bad line {line:?}");
@@ -828,11 +1057,7 @@ fn ratchet(
          it):\n  {}",
         fell.join("\n  ")
     );
-    let mut text = String::new();
-    for ((folder, kind), n) in &measured {
-        writeln!(text, "{folder} {kind} {n}").expect("write to a string");
-    }
-    std::fs::write(pinned_path(file), text).expect("write the pinned counts");
+    write(&measured);
 }
 
 /// Everywhere but the adapters and engines, whose job rendering is.
@@ -844,6 +1069,7 @@ fn outside_the_adapters(role: Option<Role>) -> bool {
 fn the_rendering_reach_ins_only_go_down() {
     ratchet(
         "reach-ins.txt",
+        1,
         REACH_INS,
         outside_the_adapters,
         |code| count_reach_ins(code).to_vec(),
@@ -869,27 +1095,7 @@ fn the_reach_in_counter_reads_code_as_meant() {
 /// The code with the contents of its string literals blanked out, so a word in a message is not
 /// counted as code. Comments must be removed first ([`strip_comments`]).
 fn blank_strings(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut chars = code.chars().peekable();
-    let mut in_str = false;
-    let mut prev = ' ';
-    while let Some(c) = chars.next() {
-        if in_str {
-            if c == '\\' {
-                chars.next();
-            } else if c == '"' {
-                in_str = false;
-                out.push('"');
-            }
-        } else {
-            if c == '"' && prev != '\'' {
-                in_str = true;
-            }
-            out.push(c);
-        }
-        prev = c;
-    }
-    out
+    scrub(code, true)
 }
 
 /// Bevy's rendering types that the reach-ins above do not see, by kind: code mostly names them
@@ -971,54 +1177,149 @@ fn rendering_type_kinds() -> Vec<&'static str> {
     RENDERING_TYPES.iter().map(|(kind, _)| *kind).collect()
 }
 
-/// The Bevy rendering types named in one file's code, in [`RENDERING_TYPES`] order. A name counts
-/// when it is bare or its path starts at Bevy (`bevy::…`, `bevy_render::…`); a path that starts
-/// anywhere else (`crate::`, `wmo::`, `Kind::Sprite`) names one of our own items, and so does a
-/// name the file declares itself (`struct Material` in the WMO loader).
+/// Where the file declares an enum variant: the token of each variant's name, the first name of
+/// an item in an enum's body (`Sprite` in `enum Kind { #[default] Sprite, Mesh(u32) }`).
+fn enum_variants(t: &[Tok]) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for k in 0..t.len() {
+        if t[k] != Tok::Ident("enum".into()) {
+            continue;
+        }
+        let Some(open) = (k + 1..t.len()).find(|&i| t[i] == Tok::Open) else {
+            continue;
+        };
+        let (mut braces, mut groups, mut item_start) = (1usize, 0usize, true);
+        for (i, tok) in t.iter().enumerate().skip(open + 1) {
+            match tok {
+                Tok::Open => braces += 1,
+                Tok::Close => {
+                    braces -= 1;
+                    if braces == 0 {
+                        break;
+                    }
+                }
+                Tok::Group => groups += 1,
+                Tok::Ungroup => groups = groups.saturating_sub(1),
+                Tok::Comma if braces == 1 && groups == 0 => {
+                    item_start = true;
+                    continue;
+                }
+                Tok::Ident(_) if braces == 1 && groups == 0 && item_start => {
+                    out.insert(i);
+                    item_start = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Where the path that ends at token `k` starts: the index of its first name. Crosses the groups
+/// of a `use` (`bevy::{prelude::*, camera::Camera}` starts at `bevy`).
+fn path_root(t: &[Tok], k: usize) -> usize {
+    let mut root = k;
+    loop {
+        while root >= 2 && t[root - 1] == Tok::Path && matches!(t[root - 2], Tok::Ident(_)) {
+            root -= 2;
+        }
+        // Inside a `…::{ … }` group: walk back to the group's `{`, then on along its path.
+        let mut i = root;
+        let mut depth = 0usize;
+        while i > 0 {
+            match t[i - 1] {
+                Tok::Close => depth += 1,
+                Tok::Open if depth > 0 => depth -= 1,
+                Tok::Open => break,
+                Tok::Ident(_) | Tok::Path | Tok::Comma | Tok::Other => {}
+                _ => return root,
+            }
+            i -= 1;
+        }
+        if i >= 3 && t[i - 1] == Tok::Open && t[i - 2] == Tok::Path {
+            if let Tok::Ident(_) = t[i - 3] {
+                root = i - 3;
+                continue;
+            }
+        }
+        return root;
+    }
+}
+
+/// The Bevy rendering types named in one file's code, in [`RENDERING_TYPES`] order.
+///
+/// A name counts wherever its path starts at Bevy (`bevy::…`, `bevy_render::…`, also inside a
+/// `use bevy::{…}` group). A bare name counts unless the file declares an item of that name
+/// itself (a `struct`, `enum`, `trait` or `union`: `struct Material` in the WMO loader); an enum
+/// variant's own name, where it is declared, is not counted either. A path that starts anywhere
+/// else (`crate::`, `wmo::`, `Kind::Sprite`) names one of our own items. A name brought in under
+/// another (`Visibility as Vis`) counts under both. `Mesh` and `Image` are also plain words in our
+/// code, so they count only where a `<` comes just before their path or a `::` just after them:
+/// `Assets<Mesh>`, `Handle<bevy::image::Image>`, `Vec<Image>`, `Mesh::from(…)`, `Image::new(…)`;
+/// not in `use bevy::mesh::Mesh;` (the uses that follow it count).
 fn count_rendering_types(code: &str) -> Vec<usize> {
     let t = tokens(&blank_strings(code));
     let declared: BTreeSet<&str> = t
         .windows(2)
         .filter_map(|w| match (&w[0], &w[1]) {
             (Tok::Ident(kw), Tok::Ident(name))
-                if matches!(kw.as_str(), "struct" | "enum" | "trait" | "type" | "union") =>
+                if matches!(kw.as_str(), "struct" | "enum" | "trait" | "union") =>
             {
                 Some(name.as_str())
             }
             _ => None,
         })
         .collect();
-    let mut n = vec![0usize; RENDERING_TYPES.len()];
-    for k in 0..t.len() {
-        let Tok::Ident(id) = &t[k] else { continue };
-        if declared.contains(id.as_str()) {
-            continue;
-        }
-        let Some(kind) = RENDERING_TYPES
+    let variants = enum_variants(&t);
+    let kind_of = |id: &str| {
+        RENDERING_TYPES
             .iter()
-            .position(|(_, names)| names.contains(&id.as_str()))
-        else {
-            continue;
-        };
+            .position(|(_, names)| names.contains(&id))
+    };
+    // The kind of a Bevy rendering type named at `k`, if this occurrence counts.
+    let counted = |k: usize| -> Option<usize> {
+        let Tok::Ident(id) = &t[k] else { return None };
+        let kind = kind_of(id)?;
+        if variants.contains(&k) {
+            return None;
+        }
+        let root = path_root(&t, k);
         if ASSET_ONLY.contains(&id.as_str())
-            && !(k > 0 && t[k - 1] == Tok::Lt)
+            && !(root > 0 && t[root - 1] == Tok::Lt)
             && t.get(k + 1) != Some(&Tok::Path)
         {
-            continue;
-        }
-        let mut root = k;
-        while root >= 2 && t[root - 1] == Tok::Path && matches!(t[root - 2], Tok::Ident(_)) {
-            root -= 2;
+            return None;
         }
         if root < k {
             let Tok::Ident(first) = &t[root] else {
                 unreachable!()
             };
-            if first != "bevy" && !is_engine_part(first) {
-                continue;
+            return (first == "bevy" || is_engine_part(first)).then_some(kind);
+        }
+        (!declared.contains(id.as_str())).then_some(kind)
+    };
+    let mut aliases: BTreeMap<&str, usize> = BTreeMap::new();
+    for k in 0..t.len().saturating_sub(2) {
+        if let (Tok::Ident(r#as), Tok::Ident(alias)) = (&t[k + 1], &t[k + 2]) {
+            if r#as == "as" {
+                if let Some(kind) = counted(k) {
+                    aliases.insert(alias.as_str(), kind);
+                }
             }
         }
-        n[kind] += 1;
+    }
+    let mut n = vec![0usize; RENDERING_TYPES.len()];
+    for k in 0..t.len() {
+        if let Some(kind) = counted(k) {
+            n[kind] += 1;
+        } else if let Tok::Ident(id) = &t[k] {
+            if let Some(&kind) = aliases.get(id.as_str()) {
+                let after_as = k > 0 && t[k - 1] == Tok::Ident("as".into());
+                if !after_as && path_root(&t, k) == k {
+                    n[kind] += 1;
+                }
+            }
+        }
     }
     n
 }
@@ -1027,6 +1328,9 @@ fn count_rendering_types(code: &str) -> Vec<usize> {
 fn the_rendering_types_named_outside_the_adapters_only_go_down() {
     ratchet(
         "rendering-types.txt",
+        // 2 (2026-12-18): enum variants where declared, `type` aliases and `use … as` names,
+        // paths inside `use` groups, `Mesh`/`Image` behind a full path, raw strings.
+        2,
         &rendering_type_kinds(),
         outside_the_adapters,
         count_rendering_types,
@@ -1056,6 +1360,64 @@ fn the_rendering_type_counter_reads_code_as_meant() {
     assert_eq!(count_rendering_types(&code), want);
 }
 
+#[test]
+fn the_source_reader_tells_code_from_comments_and_literals() {
+    let code = blank_strings(&strip_comments(
+        "let a = r#\"say \"hi\" Camera\"#; let q = '\"'; let e = '\\''; fn f<'a>(x: &'a Camera) {}\n\
+         let b = b\"Camera\"; let c = br\"Camera\"; // Camera\n\
+         /* Camera /* nested */ Camera */ let d = \"x\\\"Camera\"; let z: Visibility;",
+    ));
+    let n = count_rendering_types(&code);
+    let kind = |name: &str| {
+        RENDERING_TYPES
+            .iter()
+            .position(|(_, names)| names.contains(&name))
+            .unwrap()
+    };
+    // Only `&'a Camera` and `Visibility` are code.
+    assert_eq!(n[kind("Camera")], 1, "{code}");
+    assert_eq!(n[kind("Visibility")], 1, "{code}");
+}
+
+#[test]
+fn the_rendering_type_counter_sees_through_every_disguise() {
+    let kind = |name: &str| {
+        RENDERING_TYPES
+            .iter()
+            .position(|(_, names)| names.contains(&name))
+            .unwrap()
+    };
+    let one = |code: &str| count_rendering_types(&strip_comments(code));
+    // An enum's own variant is one of our names where it is declared, and reached through its
+    // enum's path; a Bevy type in the variant's fields still counts. (A variant brought in bare by
+    // `use K::*` would count: the counter errs toward counting.)
+    let n = one("enum K { #[default] Sprite, Other(Camera) } fn f(k: K) { let s = K::Sprite; }");
+    assert_eq!(n[kind("Sprite")], 0);
+    assert_eq!(n[kind("Camera")], 1);
+    // A `type` declares nothing: the alias, its Bevy target and every use count.
+    let n = one("type Camera = bevy::prelude::Camera; fn f(c: Query<&Camera>, d: Camera) {}");
+    assert_eq!(n[kind("Camera")], 4);
+    // A Bevy-rooted path counts even where the file declares the same name.
+    let n = one("struct Camera; fn f(c: bevy::prelude::Camera) {}");
+    assert_eq!(n[kind("Camera")], 1);
+    // Inside a `use bevy::{…}` group, with or without a module in front; `use … as` counts both.
+    let n = one(
+        "use bevy::{prelude::*, camera::Camera, render::view::Visibility as Vis};\n\
+         fn f(a: Vis, b: Vis) {}",
+    );
+    assert_eq!(n[kind("Camera")], 1);
+    assert_eq!(n[kind("Visibility")], 3);
+    // `Mesh` and `Image` only in their asset forms, Bevy-rooted or bare.
+    let n = one("use bevy::mesh::Mesh; fn f(a: Vec<Image>, b: Option<bevy::mesh::Mesh>) {}");
+    assert_eq!(n[kind("Mesh")], 2);
+    // Another library's type of the same name, inside a group, is not Bevy's.
+    let n = one("use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};");
+    assert_eq!(n[kind("Aabb")], 0);
+    // Our own paths and their aliases do not.
+    let n = one("use wmo::Material as WmoMaterial; fn f(m: WmoMaterial) {}");
+    assert_eq!(n[kind("Material")], 0);
+}
+
 /// Whether one file's code uses an adapter: names an adapter's crate (`bevy_adapter::…`).
 /// Counted per file, so how the names are written (one `use` or full paths) does not matter.
 fn uses_an_adapter(code: &str) -> bool {
@@ -1069,6 +1431,7 @@ fn uses_an_adapter(code: &str) -> bool {
 fn the_files_that_use_an_adapter_in_the_mixed_crates_only_go_down() {
     ratchet(
         "adapter-files.txt",
+        1,
         &["files-using-an-adapter"],
         |role| role == Some(Role::Mixed),
         |code| vec![usize::from(uses_an_adapter(code))],

@@ -2,7 +2,7 @@
 
 Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised on 2026-12-14; sixth revision (names) accepted;
 seventh and eighth revisions (2026-12-15) waiting for review (see "Revision history" at the end). Our goals, which
-come before this design, are in [goals.md](goals.md). Built so far: the records (`render-records`) and the build check (`crates/tools/build-check`). The rendering interface and the Bevy adapter are not built yet; they come first ([restructure-plan.md](restructure-plan.md), phases 1 and 2). Step M went around them and is not done. Every
+come before this design, are in [goals.md](goals.md). Ninth revision (2026-12-18) accepted. Built so far: the records (`render-records`), the build check (`crates/tools/build-check`), the rendering interface (`renderer`) with its first two calls, `submit_sky` and `submit_light`, and the Bevy adapter (`bevy-adapter`) that implements them (sections 3b and 3d). The rest of the interface is built call by call ([restructure-plan.md](restructure-plan.md)). Step M went around the interface and is not done. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 The packages as a whole, the View's Audio half and the folder layout are in
 [client-packages.md](client-packages.md).
@@ -340,6 +340,8 @@ classDiagram
     direction TB
     class Renderer {
         <<interface>>
+        submit_sky(sky colour, sun SkySource, moon SkySource)
+        submit_light(FrameLight, LightTable)
         create_mesh(MeshData) MeshHandle
         create_texture(TextureData) TextureHandle
         create_render_target(size, format) TextureHandle
@@ -347,7 +349,10 @@ classDiagram
         update_material(MaterialHandle, MaterialData)
         create_instance(InstanceData) InstanceHandle
         update_instance(InstanceHandle, InstanceChange)
-        release_mesh / release_texture / release_material / release_instance
+        release_mesh(MeshHandle)
+        release_texture(TextureHandle)
+        release_material(MaterialHandle)
+        release_instance(InstanceHandle)
         submit(FrameDescription)
         render(Surface)
         results() FrameResults
@@ -359,8 +364,6 @@ classDiagram
     class FrameDescription {
         frame : number
         views : list of CameraView
-        light : FrameLight
-        lights : LightTable
         settings : RenderSettings
         overlay : OverlayDrawList
     }
@@ -370,9 +373,15 @@ classDiagram
         light : FrameLight of its own, or the world's
         takes : which shared data it uses
     }
+    class SkySource {
+        direction : toward the body
+        kind : at infinity, or a point
+        angular size : how soft its shadows are
+        colour, strength
+    }
     class FrameLight {
-        sun, moon : direction, colour, strength
-        sky : colours
+        sun, moon : SkySource
+        sky : colour
         fog : colour, distances
         exposure
         emissive switch
@@ -416,14 +425,16 @@ classDiagram
         picking : owner id under the mouse
         timings
     }
+    Renderer ..> SkySource : submit_sky
+    Renderer ..> FrameLight : submit_light
+    Renderer ..> LightTable : submit_light
     Renderer ..> FrameDescription : submit
     Renderer ..> InstanceData : create_instance
     Renderer ..> InstanceChange : update_instance
     Renderer ..> FrameResults : results returns a copy
     Renderer ..> Handle : every handle is one
     FrameDescription *-- CameraView
-    FrameDescription *-- FrameLight
-    FrameDescription *-- LightTable
+    FrameLight *-- SkySource
     LightTable o-- PointLight
     FrameDescription *-- OverlayDrawList
     InstanceData --> MaterialData : by handle
@@ -445,11 +456,18 @@ classDiagram
 - **Each instance carries its owner,** the game's own id for the object it shows. Picking reports
   that id, so "what is under the mouse" leads straight back to a unit.
 - **One frame description per frame,** for what is cheap and changes every frame: the views, the
-  light, the settings and the UI overlay. **Point lights are a deliberate exception** to "register
-  once": there are at most a few hundred, they are small, and the engine re-bins them every frame
-  anyway, so they are resent each frame. The description is a *description*, not commands, so the
-  engine is free to sort, cull, batch and bin lights its own way (this is where leftovers row 26's
-  light binning lives).
+  settings and the UI overlay. The description is a *description*, not commands, so the engine is
+  free to sort, cull and batch its own way.
+- **The frame's light comes in two calls of its own,** because the game knows it in two parts.
+  `submit_sky` carries the sky's colour, the sun and the moon (each a `SkySource`): they are known
+  early in the frame, and much of the frame depends on them (the sky itself, the clouds, the water,
+  the shadow's direction). `submit_light` carries the whole light, a `FrameLight` and the
+  `LightTable` of every point light, once fog and the point lights are gathered, late in the frame.
+  Its sky, sun and moon are those of the same frame's `submit_sky` (the game describes both from one
+  sky), so an engine that wants the light once a frame may use `submit_light` alone. **Point lights
+  are a deliberate exception** to "register once": there are at most a few hundred, they are small,
+  and the engine re-bins them every frame anyway, so they are resent each frame, and the engine bins
+  them its own way (this is where leftovers row 26's light binning lives).
 - **Camera views.** The world camera is one `CameraView`, built from the Model's camera state. A portrait, the
   character pane, the login scene and a UI model preview are views too, each with its own light,
   drawn into a **render target** made with `create_render_target`. That returns an ordinary
@@ -479,7 +497,8 @@ classDiagram
   instances still use, or that the GPU is still drawing, only marks it: the engine frees it once
   nothing uses it any more. The handle is dead at once (its generation is retired).
 - **One thread calls the interface.** The frame loop calls it from one thread, in this order each
-  frame: create/update/release calls, `submit`, `render(Surface)`, `results()`. The engine may
+  frame: `submit_sky`, create/update/release calls, `submit_light`, `submit`, `render(Surface)`,
+  `results()`. The engine may
   draw frame N on its own render thread while the game builds frame N+1 (pipelining, as Bevy does
   today); that is the engine's business and invisible to the game side.
 - **Errors are returned, never thrown across the boundary.** A create call that fails (out of
@@ -489,6 +508,130 @@ classDiagram
   Controller clears the feeder's handle cache and registers everything again **from the
   Model**. This works precisely because the Model holds every ground truth: nothing is lost with
   the GPU.
+
+### 3d. Inside the Bevy adapter
+
+```mermaid
+classDiagram
+    direction TB
+    namespace game {
+        class ProgramStartUp {
+            launcher, world viewer
+            chooses the adapter, once
+        }
+        class RendererFeeder {
+            describe_sky : early in the frame
+            build_light_data : late in the frame
+        }
+        class Delivery {
+            Sky : straight after describe_sky
+            Light : straight after build_light_data
+            place() gives schedule and set
+        }
+        class Rendering {
+            the game's hold on the interface
+            knows only a Renderer
+        }
+    }
+    namespace renderer {
+        class Renderer {
+            <<interface>>
+            submit_sky
+            submit_light
+        }
+        class Counting {
+            counts each call by kind
+            passes it on unchanged
+            counts() CallCounts
+        }
+    }
+    namespace bevy_adapter {
+        class BevyAdapter {
+            takes each call
+            puts its records in the inbox
+        }
+        class BevyAdapterPlugin {
+            adds Inbox and SceneLight to Bevy
+            schedules the delivery steps
+            sky : Slot
+            light : Slot
+        }
+        class Slot {
+            schedule
+            set
+        }
+        class Inbox {
+            the calls taken, not yet delivered
+            at most one sky, one light
+        }
+        class DeliverySteps {
+            deliver_sky
+            deliver_light
+            write only what changed
+        }
+        class SceneLight {
+            frame : FrameLight
+            table : LightTable
+            to_sun()
+            to_moon()
+            shadow_travel()
+        }
+    }
+    class BevyRenderingCode {
+        light packer, fog, sky, clouds
+        water, shadow rig
+    }
+    ProgramStartUp --> Rendering : hands the renderer to
+    ProgramStartUp --> Counting : wraps the adapter in
+    ProgramStartUp --> BevyAdapter : makes, with its plugin
+    ProgramStartUp --> BevyAdapterPlugin : hands it the places, adds it to the app
+    ProgramStartUp ..> Delivery : reads the places
+    RendererFeeder --> Delivery : orders the places in the frame
+    BevyAdapterPlugin *-- Slot
+    RendererFeeder --> Rendering : calls through
+    Rendering --> Renderer : holds one
+    Counting ..|> Renderer : implements
+    Counting --> Renderer : wraps any renderer
+    BevyAdapter ..|> Renderer : implements
+    BevyAdapter --> Inbox : puts calls in
+    BevyAdapterPlugin --> Inbox : shares
+    BevyAdapterPlugin --> DeliverySteps : schedules
+    DeliverySteps --> Inbox : takes the calls out
+    DeliverySteps --> SceneLight : writes
+    BevyRenderingCode ..> SceneLight : reads
+    class DebugPanel {
+        light readout
+    }
+    DebugPanel ..> SceneLight : reads (ledger L1b)
+```
+
+**Plain English.**
+- **Program start-up** (the launcher and the world viewer) is the one place that chooses the
+  adapter, once. It makes the Bevy adapter together with its plugin, wraps the adapter in `Counting`,
+  and hands the result to `Rendering`.
+- **`Rendering` is the game's hold on the interface.** It knows only "a Renderer", never which
+  engine is behind it. The renderer feeder's steps call through it: `describe_sky` early in the
+  frame, `build_light_data` late.
+- **`Counting`** implements the interface too: it wraps any renderer, counts each call by kind and
+  passes it on unchanged. Its counts are the "sent" numbers of "the calls add up".
+- **`BevyAdapter` implements the interface.** Bevy's rendering code runs inside Bevy's frame and
+  reads Bevy's own data, so the adapter does not draw when called: it puts each call's records in
+  the **Inbox**, a letterbox it shares with its plugin. The Inbox holds at most one sky and one light,
+  the latest of each.
+- **`BevyAdapterPlugin`** adds the Inbox and `SceneLight` to Bevy and schedules the adapter's two
+  **delivery steps**. The adapter knows nothing of the game, so it does not know on its own where
+  "straight after `describe_sky`" is. The game names two places in its frame, **`Delivery`** `Sky`
+  and `Light`, and its lighting plugin orders them: `Sky` straight after `describe_sky`, `Light`
+  straight after `build_light_data`. Program start-up reads those places and hands them to the
+  adapter as two **`Slot`s** (a schedule and a set), and adds the plugin to the app. So `deliver_sky`
+  runs straight after `describe_sky`, `deliver_light` straight after `build_light_data`, and every reader sees this frame's light at the same point in the frame.
+  Each takes its call out of the Inbox and writes into `SceneLight` only what changed, so a reader
+  that watches for changes sees one only when the light moved.
+- **`SceneLight`** is the frame's light as the adapter delivered it. **Bevy's rendering code** reads
+  it: the light packer, the fog, the sky, the clouds, the water and the shadow rig. Outside the
+  rendering code only the debug panel reads it (ledger row L1b).
+- No arrow goes from the adapter to the game. The adapter knows only the interface it implements
+  and the records.
 
 ## 4. One frame, end to end
 
@@ -509,16 +652,18 @@ sequenceDiagram
     C->>M: 3. build this frame's scene snapshot (renderer feeder asks)
     M->>M: the snapshot rules decide what is seen (reads only)
     M-->>C: snapshot: new, changed, gone, lights, camera, UI layout
-    C->>R: 4. create_* for new things, update_instance for changes, release_* for gone things
-    C->>R: 5. submit(FrameDescription for frame N, incl. the UI overlay)
+    C->>R: 4. submit_sky, then create_* for new things, update_instance for changes, release_* for gone things
+    C->>R: 5. submit_light, and submit(FrameDescription for frame N, incl. the UI overlay)
     C->>R: 6. render(Surface)
-    Note over R,A: 7. the plugged-in adapter IS the Renderer: it implements the interface
+    R->>A: 7. each call lands in the plugged-in adapter, which implements the interface
     A->>E: 8. the adapter translates the records into its engine's own calls
     E->>E: 9. cull, sort, bin lights, shadows, draw every view on the GPU
     E-->>A: 10. results of an EARLIER frame (N-1 or N-2) arrive from the GPU
     A->>A: 11. keep them as the latest FrameResults
     C->>R: 12. results()
-    A-->>C: a copy of its latest FrameResults, labelled with its frame (e.g. N-1)
+    R->>A: results() lands in the adapter
+    A-->>R: a copy of its latest FrameResults, labelled with its frame (e.g. N-1)
+    R-->>C: the copy, through the interface
     C->>M: 13. update state (e.g. the hovered unit)
     Note over C,E: the change of step 13 is drawn in frame N+1
 ```
@@ -531,7 +676,8 @@ sequenceDiagram
    seen (reading only) and hands back the snapshot in its own terms.
 4. The feeder translates it into handles: it registers new things, sends changes for objects that
    changed, and releases what is gone.
-5. It submits one FrameDescription for the frame, including the UI overlay.
+5. It submits the frame's light in its two calls (the sky early in the frame, the whole light
+   late; section 3b) and one FrameDescription for the frame, including the UI overlay.
 6. It asks for the frame to be drawn to the window.
 7. The Controller holds only the interface, but the object behind it is the plugged-in adapter,
    which implements it: each call lands in the adapter, with its records.
@@ -543,11 +689,60 @@ sequenceDiagram
 11. The adapter keeps them as its latest FrameResults.
 12. At the end of the frame, the Controller calls `results()` on the interface. Like every other
     call, it lands in the adapter, which hands back a copy of its latest FrameResults, labelled with
-    the frame it came from.
+    the frame it came from. The copy comes back through the interface: the Controller knows only
+    the interface, never the adapter.
 13. The Controller hands the result to the Model, for example which unit the mouse is over. That
     change is drawn in the next frame.
 
 No arrow from the rendering side reaches the Model or the Controller.
+
+### 4b. One frame's light, through the Bevy adapter
+
+```mermaid
+sequenceDiagram
+    box Game side
+        participant F as Renderer feeder
+        participant H as Rendering (the game's hold)
+    end
+    participant R as «interface» Renderer
+    box Bevy adapter
+        participant A as BevyAdapter
+        participant I as Inbox
+        participant D as Delivery steps
+        participant S as SceneLight
+    end
+    participant B as Bevy's rendering code
+    Note over F,B: frame N, early: the sky
+    F->>H: 1. describe_sky reads the Model's sky
+    H->>R: 2. submit_sky(sky, sun, moon)
+    R->>A: the call lands in the adapter (Counting counts it on the way)
+    A->>I: 3. keep the sky
+    D->>I: 4. deliver_sky takes it out (straight after describe_sky)
+    D->>S: 5. write sky, sun, moon if they changed
+    B->>S: 6. sky, clouds, water, shadow direction read it
+    Note over F,B: frame N, late: the whole light
+    F->>H: 7. build_light_data gathers fog and every point light
+    H->>R: 8. submit_light(FrameLight, LightTable)
+    R->>A: the call lands in the adapter (Counting counts it on the way)
+    A->>I: 9. keep the light
+    D->>I: 10. deliver_light takes it out
+    D->>S: 11. write the light and the table if they changed
+    B->>S: 12. the light packer reads it, every surface is lit
+```
+
+**Plain English.**
+1. Early in the frame, the feeder's `describe_sky` reads the Model's sky.
+2. It calls `submit_sky` through `Rendering`, the game's hold on the interface.
+3. `Counting` counts the call and passes it on; the adapter keeps the sky in its Inbox.
+4. The adapter's `deliver_sky` runs straight after `describe_sky` and takes the sky out.
+5. It writes the sky, sun and moon into `SceneLight`, if they changed.
+6. The sky, the clouds, the water and the shadow's direction read them.
+7. Late in the frame, the feeder's `build_light_data` gathers the fog and every point light.
+8. It calls `submit_light` through `Rendering`.
+9. Counted and passed on, the light lands in the Inbox.
+10. `deliver_light` runs straight after `build_light_data` and takes it out.
+11. It writes the frame's light and the light table into `SceneLight`, if they changed.
+12. The light packer reads them, and every surface is lit by them.
 
 ## 5. Modding check (asked of every design step)
 
@@ -578,7 +773,8 @@ flowchart LR
 1. `render-records`: the records, with **no Bevy and no wgpu dependency**, and the build check of
    section 1b. The rendering interface itself (the `Renderer` calls), in its own small crate,
    `renderer`: **not built in M**, which is why M's later steps went around it. Seventh revision:
-   it is built before any new rendering work (docs/architecture/restructure-plan.md, phase 1).
+   it is built before any new rendering work. Ninth revision: it is built, with its first two calls
+   (`submit_sky`, `submit_light`), and the Bevy adapter implements it (sections 3b, 3d).
 2. `FrameLight` and the point-light table in that crate, as plain records. This closes leftovers
    rows 13 and 15, and gives row 26's binning its home.
 3. One `scene.wgsl` that every surface shader reaches only through named functions (sun
@@ -597,9 +793,10 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
 
 ## 7. Decisions (2026-12-14)
 
-1. **Name of the interface crate:** `benilla-render`, renamed `render-records` (sixth revision). (Fifth revision, decided 2026-12-14: it
-   holds the records; the rendering interface gets **its own small crate**, `renderer`, so adapters depend on
-   the records without being able to see the rendering interface, and the build enforces it.)
+1. **Name of the interface crate:** `benilla-render`, renamed `render-records` (sixth revision). It
+   holds the records; the rendering interface has **its own small crate**, `renderer`. Each adapter
+   depends on both, because it implements the interface (ninth revision, which replaces the fifth
+   revision's "adapters never see the interface").
 2. **First Model–View cleanup area:** the **Appearance** fact (fade, tint, highlight) replacing
    material swaps and `MeshTag` writes in game code. Decided as "right after M"; the
    restructure plan now places it in phase 4b.
@@ -614,6 +811,25 @@ its old reach-in code in the same step. As each area moves, the Bevy adapter get
    these diagrams, with no prefix.
 
 ## Revision history
+
+### Ninth revision (2026-12-18): the Adapter pattern, as built
+- **Each adapter implements the rendering interface** (the classic Adapter pattern), so a call on
+  the interface *is* a call on the plugged-in adapter. Each adapter depends on the interface crate
+  `renderer` and on the records. This **replaces** the fifth revision's three pieces (an interface
+  that "forwards calls" and adapters that "depend on the records only, never on the interface"):
+  the interface names the calls, the adapter translates them, and nothing sits in between.
+- **`Counting`** wraps any renderer, counts each call by kind and passes it on unchanged (section 3a).
+- **The frame's light is its own two calls,** `submit_sky` and `submit_light` (section 3b), because
+  the game knows it in two parts: the sky, sun and moon early in the frame, the whole light late.
+  `FrameDescription` no longer carries the light. The record `SkySource` (one sky body) is drawn.
+- **New section 3d** draws the Bevy adapter's inside: the adapter, its plugin, the Inbox, the
+  delivery steps and `SceneLight`; the game's hold, `Rendering`; and program start-up, the one place
+  that plugs the adapter in. The adapter's own plugin schedules its delivery steps.
+- **New section 4b:** one frame's light, step by step, through the Bevy adapter.
+- 3c's call order includes the two light calls.
+- **Section 4, every call and every answer crosses the interface:** step 7 is an arrow from the
+  interface to the adapter, and the copy of FrameResults goes back from the adapter to the
+  interface, then to the Controller, which never hears from the adapter directly.
 
 ### Eighth revision (2026-12-15): the interface is our specification
 - Our goals now come first, in [goals.md](goals.md): well-engineered software; work that comes with

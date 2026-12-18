@@ -309,8 +309,6 @@ impl Plugin for LightingPlugin {
                     update_time_lighting,
                     sky::update_sky,
                     global_light::describe_sky,
-                    // The Bevy adapter delivers what the feeder submitted, before any reader.
-                    bevy_adapter::deliver_sky,
                     apply_sky_backdrop,
                     update_dry_sky,
                 )
@@ -322,6 +320,14 @@ impl Plugin for LightingPlugin {
                     .after(crate::schedule::WorldStage::Net)
                     // This frame's submersion verdict, which the sky-pass suppression also reads.
                     .after(crate::liquid::SubmersionVerdict),
+            )
+            // The renderer delivers the submitted sky here, before any reader.
+            .configure_sets(
+                crate::Delivery::Sky.place().0,
+                crate::Delivery::Sky
+                    .after(global_light::describe_sky)
+                    .before(apply_sky_backdrop)
+                    .in_set(LightingResolveSet),
             );
         // MONKEY (fog): LightFogBand.dbc and the per-frame fog rows.
         app.init_resource::<fog_model::FogBandTable>()
@@ -329,8 +335,8 @@ impl Plugin for LightingPlugin {
             .add_systems(
                 Update,
                 fog_model::update_fog_model
-                    // It reads the sun the adapter delivered this frame.
-                    .after(bevy_adapter::deliver_sky)
+                    // It reads the sun the renderer delivered this frame.
+                    .after(crate::Delivery::Sky)
                     .in_set(LightingResolveSet),
             );
         // The shared light buffer, packed after the resolve and uploaded in the render world.
@@ -415,7 +421,7 @@ mod ordering_tests {
             // MONKEY (fog)
             (
                 "lighting/fog_model.rs",
-                "update_fog_model: in the resolve set, .after(bevy_adapter::deliver_sky)",
+                "update_fog_model: in the resolve set, .after(crate::Delivery::Sky)",
             ),
             // MONKEY (daylight fixtures / portal bleed): both systems are PostUpdate.
             (

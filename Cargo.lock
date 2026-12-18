@@ -4160,7 +4160,10 @@ name = "launcher"
 version = "0.2.0"
 dependencies = [
  "benilla-app",
+ "benilla-world",
+ "bevy-adapter",
  "buildstamp",
+ "renderer",
 ]
 
 [[package]]
@@ -8089,7 +8092,9 @@ version = "0.2.0"
 dependencies = [
  "benilla-water",
  "benilla-world",
+ "bevy-adapter",
  "buildstamp",
+ "renderer",
 ]
 
 [[package]]

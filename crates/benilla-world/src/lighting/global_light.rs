@@ -466,7 +466,6 @@ pub(super) fn register(app: &mut App) {
             // MONKEY (p0 MonkeyFrame): the programme block is packed right after the table.
             (
                 build_light_data,
-                bevy_adapter::deliver_light,
                 pack_light_data,
                 super::normal_maps::update_normal_maps,
                 super::relief::update_relief,
@@ -477,6 +476,14 @@ pub(super) fn register(app: &mut App) {
                 .in_set(LightPack)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(super::update_time_lighting),
+        )
+        // The renderer delivers the submitted light here, before the pack reads it.
+        .configure_sets(
+            crate::Delivery::Light.place().0,
+            crate::Delivery::Light
+                .after(build_light_data)
+                .before(pack_light_data)
+                .in_set(LightPack),
         );
     // A headless build (no GPU, `backends: None`), as the schedule tests use, has no render app.
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -1448,20 +1455,27 @@ mod tests {
             .init_resource::<EmissiveTier>()
             .init_resource::<SpellLightGain>()
             // The feeder's two halves, each delivered by the adapter, then the pack: the plugin's
-            // order.
+            // order, all in one schedule.
             .add_systems(
                 Update,
+                (describe_sky, build_light_data, pack_light_data).chain(),
+            )
+            .configure_sets(
+                Update,
                 (
-                    describe_sky,
-                    bevy_adapter::deliver_sky,
-                    build_light_data,
-                    bevy_adapter::deliver_light,
-                    pack_light_data,
-                )
-                    .chain(),
+                    crate::Delivery::Sky
+                        .after(describe_sky)
+                        .before(build_light_data),
+                    crate::Delivery::Light
+                        .after(build_light_data)
+                        .before(pack_light_data),
+                ),
             );
-        // The Bevy adapter behind the interface, as the program plugs it in.
-        let (adapter, plugin) = bevy_adapter::new();
+        // The Bevy adapter behind the interface, as a program's start-up plugs it in.
+        let (adapter, plugin) = bevy_adapter::new(
+            bevy_adapter::Slot::new(Update, crate::Delivery::Sky),
+            bevy_adapter::Slot::new(Update, crate::Delivery::Light),
+        );
         app.add_plugins(plugin)
             .insert_resource(crate::Rendering::new(adapter));
         app.world_mut()

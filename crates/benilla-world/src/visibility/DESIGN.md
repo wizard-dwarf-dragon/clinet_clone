@@ -70,7 +70,7 @@ flowchart LR
     subgraph Controller["«package» Controller"]
         FEED[Renderer feeder<br/>triggers, translates,<br/>no game decisions]
     end
-    IFACE{{"«interface» Renderer<br/>the rendering interface<br/>not built yet"}}
+    IFACE{{"«interface» Renderer<br/>the rendering interface"}}
     subgraph View["«package» View, Visual half"]
         subgraph Adapter["Bevy adapter"]
             TABLE[World table<br/>every piece that can<br/>block light, on the GPU]
@@ -83,8 +83,7 @@ flowchart LR
     FEED -- "1. build the snapshot" --> SCENE
     SCENE -- "2. snapshot (read only)" --> FEED
     FEED -- "3. FrameLight, ShadowSettings,<br/>instances and changes" --> IFACE
-    IFACE -- "passes calls to" --> VIS
-    IFACE -- "passes calls to" --> TABLE
+    Adapter -- implements --> IFACE
     VIS -- "draws from" --> TABLE
     VIS --> NEAR
     SH -- ask --> SC
@@ -257,10 +256,11 @@ In plain words:
 - **The CPU's commands do not grow with the world:** per cascade, one cull run and one draw
   command per vertex layout (a handful: static scenery, terrain, models, posed models).
 
-### Honest about today
+### Not done
 
-- **The rendering interface is not built yet** (phase 1 of the restructure plan builds it). Until then `FrameLight` and
-  `ShadowSettings` reach the adapter through the shared slot used since M1 (`SceneLight`), and
+- **The rendering interface has only the light calls so far** (`submit_sky`, `submit_light`;
+  renderer-interface.md, section 3b). `FrameLight` reaches the adapter through them; `ShadowSettings`
+  and the instance calls do not exist yet, and
   the settings come from today's settings code (`VideoConfig`) through the describe step in the
   mixed `benilla-world` crate.
 - **The adapter is not its own crate yet.** Its render code lives in the mixed crates. L3's code

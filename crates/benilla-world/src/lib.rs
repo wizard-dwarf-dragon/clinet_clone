@@ -34,6 +34,35 @@ impl std::ops::DerefMut for Rendering {
     }
 }
 
+/// The places in the game's frame where the plugged-in renderer may deliver what the game
+/// submitted through the rendering interface: each one after the call is made and before anything
+/// reads what it delivered. The game orders them; program start-up hands them to the adapter it
+/// plugs in (renderer-interface.md, section 3d).
+#[derive(bevy::prelude::SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Delivery {
+    /// After `submit_sky`, early in the frame (`Update`).
+    Sky,
+    /// After `submit_light`, late in the frame (`PostUpdate`).
+    Light,
+}
+
+impl Delivery {
+    /// The schedule this place is in, and the place itself.
+    pub fn place(
+        self,
+    ) -> (
+        bevy::ecs::intern::Interned<dyn bevy::ecs::schedule::ScheduleLabel>,
+        bevy::ecs::intern::Interned<dyn bevy::ecs::schedule::SystemSet>,
+    ) {
+        use bevy::ecs::schedule::{ScheduleLabel, SystemSet};
+        let schedule = match self {
+            Delivery::Sky => bevy::app::Update.intern(),
+            Delivery::Light => bevy::app::PostUpdate.intern(),
+        };
+        (schedule, self.intern())
+    }
+}
+
 /// Test fixtures shared with dependent crates: ordinary public code, since `#[cfg(test)]` code is
 /// not compiled for a downstream crate.
 pub mod testing {
