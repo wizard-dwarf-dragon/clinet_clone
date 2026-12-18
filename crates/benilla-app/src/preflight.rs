@@ -20,7 +20,9 @@
 
 use std::collections::HashMap;
 
-use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+use bevy::camera::NormalizedRenderTarget;
+use bevy::camera::RenderTarget;
+use bevy::prelude::Camera2d;
 use bevy::prelude::*;
 use bevy::render::view::Msaa;
 use bevy::window::PrimaryWindow;
@@ -125,11 +127,12 @@ fn camera_2d_msaa_agrees(
     let mut first: HashMap<NormalizedRenderTarget, (Entity, Option<String>, u32)> = HashMap::new();
     for (entity, target, msaa, name) in &cams {
         // A target that will not normalize has no depth texture yet.
-        let Some(key) = target.normalize(primary) else {
+        let Some(key) = renderer_feeder::RendererFeeder::render_target_normalize(target, primary)
+        else {
             continue;
         };
         let label = name.map(|n| n.as_str().to_owned());
-        let samples = msaa.samples();
+        let samples = <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa);
         let Some((other, other_label, other_samples)) = first.get(&key) else {
             first.insert(key, (entity, label, samples));
             continue;

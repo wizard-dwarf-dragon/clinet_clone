@@ -32,7 +32,11 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::prelude::*;
 use bevy::render::render_resource::FilterMode;
 

@@ -21,29 +21,66 @@
 //! pair.
 use crate::video::VideoConfig;
 use benilla_world::view::WorldCamera;
-use bevy::{
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    image::ToExtents,
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::{CachedTexture, TextureCache},
-        view::{Msaa, ViewDepthTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-    shader::ShaderDefVal,
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BlendComponent;
+use bevy::render::render_resource::BlendFactor;
+use bevy::render::render_resource::BlendOperation;
+use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CommandEncoder;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::LoadOp;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipeline;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::StoreOp;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::CachedTexture;
+use bevy::render::texture::TextureCache;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::view::ViewUniform;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::view::ViewUniforms;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::shader::ShaderDefVal;
+use bevy::{ecs::query::QueryItem, prelude::*};
+use wgpu::TextureDescriptor;
 
 pub(crate) struct AmbientOcclusionPlugin;
 
@@ -169,7 +206,7 @@ impl Plugin for AmbientOcclusionPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<AoNode>>(&mut *render_app
             .insert_resource(AoShader(shader))
             .init_resource::<SpecializedRenderPipelines<AoPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
@@ -181,10 +218,9 @@ impl Plugin for AmbientOcclusionPlugin {
                     // MONKEY (reviewfix-a): one uniform per view, rewritten, not allocated per frame.
                     prepare_ao_uniforms.in_set(RenderSystems::PrepareResources),
                 ),
-            )
-            .add_render_graph_node::<ViewNodeRunner<AoNode>>(Core3d, AoLabel)
+            ), Core3d, AoLabel)
             // After every solid path (static_gx precedes MainOpaquePass), before the water copy.
-            .add_render_graph_edges(Core3d, (Node3d::MainOpaquePass, AoLabel));
+            , Core3d, (Node3d::MainOpaquePass, AoLabel));
     }
 }
 
@@ -223,7 +259,10 @@ fn update_ao(
             }
             continue;
         }
-        let binding = TextureUsages::TEXTURE_BINDING.bits();
+        let binding =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_bits(
+                &TextureUsages::TEXTURE_BINDING,
+            );
         if camera3d.depth_texture_usages.0 & binding == 0 {
             camera3d.depth_texture_usages.0 |= binding;
         }
@@ -270,58 +309,63 @@ enum Stage {
 const AO_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 fn init_pipeline(mut commands: Commands, shader: Res<AoShader>, fullscreen: Res<FullscreenShader>) {
-    let plain = || texture_2d(TextureSampleType::Float { filterable: false });
+    let plain = || {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(
+            TextureSampleType::Float { filterable: false },
+        )
+    };
     let depth_entry = |multisampled: bool| {
         if multisampled {
-            texture_depth_2d_multisampled()
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d_multisampled(
+            )
         } else {
-            texture_depth_2d()
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d()
         }
     };
     let with_depth = |label: &'static str, multisampled: bool| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             label,
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
                     depth_entry(multisampled),
                     plain(),
-                    uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<AoView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<AoView>(false),
                 ),
             ),
         )
     };
-    let blur_layout = BindGroupLayoutDescriptor::new(
+    let blur_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ssao_blur_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
-            ((0, plain()), (3, uniform_buffer::<AoView>(false))),
+            ((0, plain()), (3, <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<AoView>(false))),
         ),
     );
     // GFX (ssilvb): the two GI layouts. The indirect colour rides binding 1 in the blur (where
     // the uniform already sat at 3, leaving the slot free) and binding 4 in the apply.
-    let blur_gi_layout = BindGroupLayoutDescriptor::new(
+    let blur_gi_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ssao_blur_gi_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
             (
                 (0, plain()),
                 (1, plain()),
-                (3, uniform_buffer::<AoView>(false)),
+                (3, <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<AoView>(false)),
             ),
         ),
     );
     let apply_gi = |multisampled: bool| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "ssao_apply_gi_layout",
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
                     depth_entry(multisampled),
                     plain(),
-                    uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<AoView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<AoView>(false),
                     plain(),
                 ),
             ),
@@ -418,7 +462,7 @@ impl SpecializedRenderPipeline for AoPipeline {
         RenderPipelineDescriptor {
             label: Some(label.into()),
             layout: vec![layout],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: defs,
@@ -454,13 +498,12 @@ fn prepare_pipelines(
     for (target, msaa) in &all_views {
         for stage in [Stage::Ao, Stage::Blur, Stage::Apply] {
             for gi in [false, true] {
-                specialized.specialize(
-                    &cache,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache,
                     &pipeline,
                     (
                         stage,
-                        target.main_texture_format(),
-                        msaa.samples(),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa),
                         debug,
                         gi,
                     ),
@@ -469,10 +512,10 @@ fn prepare_pipelines(
         }
     }
     for (entity, target, msaa, gi) in &views {
-        let format = target.main_texture_format();
-        let samples = msaa.samples();
+        let format = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target);
+        let samples = <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa);
         let ids = [Stage::Ao, Stage::Blur, Stage::Apply].map(|stage| {
-            specialized.specialize(&cache, &pipeline, (stage, format, samples, debug, gi))
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache, &pipeline, (stage, format, samples, debug, gi))
         });
         commands.entity(entity).insert(ViewAoPipelines(ids));
     }
@@ -500,11 +543,15 @@ fn prepare_textures(
         };
         let half = UVec2::new(size.x.div_ceil(2), size.y.div_ceil(2)).max(UVec2::ONE);
         let mut texture = |label: &'static str| {
-            cache.get(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cache_get(
+                &mut cache,
                 &device,
                 TextureDescriptor {
                     label: Some(label),
-                    size: half.to_extents(),
+                    size:
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::u_vec2_to_extents(
+                            half,
+                        ),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
@@ -541,12 +588,18 @@ fn prepare_ao_uniforms(
     for (entity, settings, uniform) in &mut views {
         match uniform {
             Some(mut uniform) => {
-                uniform.0.set(*settings);
-                uniform.0.write_buffer(&device, &queue);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+                    &mut uniform.0,
+                    *settings,
+                );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut uniform.0, &device, &queue);
             }
             None => {
-                let mut uniform = UniformBuffer::from(*settings);
-                uniform.write_buffer(&device, &queue);
+                let mut uniform =
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_from(
+                        *settings,
+                    );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut uniform, &device, &queue);
                 commands.entity(entity).insert(AoUniform(uniform));
             }
         }
@@ -578,83 +631,85 @@ impl ViewNode for AoNode {
         let gi = textures.bounce.is_some();
         let cache = world.resource::<PipelineCache>();
         let (Some(ao), Some(blur), Some(apply)) = (
-            cache.get_render_pipeline(ids.0[0]),
-            cache.get_render_pipeline(ids.0[1]),
-            cache.get_render_pipeline(ids.0[2]),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.0[0]),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.0[1]),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.0[2]),
         ) else {
             return Ok(());
         };
-        if !depth
-            .texture
-            .usage()
-            .contains(TextureUsages::TEXTURE_BINDING)
-        {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                &depth.texture,
+            ),
+            TextureUsages::TEXTURE_BINDING,
+        ) {
             return Ok(());
         }
-        let Some(view) = world.resource::<ViewUniforms>().uniforms.binding() else {
+        let Some(view) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms) else {
             return Ok(());
         };
         let layouts = world.resource::<AoPipeline>();
-        let ms = (depth.texture.sample_count() > 1) as usize;
-        let device = context.render_device().clone();
-        let params = settings.0.binding().unwrap();
+        let ms = (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+            &depth.texture,
+        ) > 1) as usize;
+        let device = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(context).clone();
+        let params =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(
+                &settings.0,
+            )
+            .unwrap();
 
         // `main_texture_view` is the single-sample texture the opaque pass resolved into. At tier
         // 3 it is read twice over: once for the bright-pixel mask, and once per newly-occluded
         // tap as the radiance that tap bounces.
-        let ao_bind = device.create_bind_group(
-            "ssao",
-            &cache.get_bind_group_layout(&layouts.ao_layouts[ms]),
-            &BindGroupEntries::sequential((
-                depth.view(),
-                target.main_texture_view(),
+        let ao_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "ssao",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &layouts.ao_layouts[ms]),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(target),
                 view.clone(),
                 params.clone(),
             )),
         );
         let blur_bind = match &textures.bounce {
-            Some([raw_bounce, _]) => device.create_bind_group(
-                "ssao_gi_blur",
-                &cache.get_bind_group_layout(&layouts.blur_layouts[1]),
-                &BindGroupEntries::with_indices((
+            Some([raw_bounce, _]) => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "ssao_gi_blur",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &layouts.blur_layouts[1]),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                     (0, &textures.raw.default_view),
                     (1, &raw_bounce.default_view),
                     (3, params.clone()),
                 )),
             ),
-            None => device.create_bind_group(
-                "ssao_blur",
-                &cache.get_bind_group_layout(&layouts.blur_layouts[0]),
-                &BindGroupEntries::with_indices((
+            None => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "ssao_blur",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &layouts.blur_layouts[0]),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                     (0, &textures.raw.default_view),
                     (3, params.clone()),
                 )),
             ),
         };
         let apply_bind = match &textures.bounce {
-            Some([_, blurred_bounce]) => device.create_bind_group(
-                "ssao_gi_apply",
-                &cache.get_bind_group_layout(&layouts.apply_layouts[1][ms]),
-                &BindGroupEntries::sequential((
-                    depth.view(),
+            Some([_, blurred_bounce]) => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "ssao_gi_apply",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &layouts.apply_layouts[1][ms]),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                     &textures.blurred.default_view,
                     view,
                     params,
                     &blurred_bounce.default_view,
                 )),
             ),
-            None => device.create_bind_group(
-                "ssao_apply",
-                &cache.get_bind_group_layout(&layouts.apply_layouts[0][ms]),
-                &BindGroupEntries::sequential((
-                    depth.view(),
+            None => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "ssao_apply",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &layouts.apply_layouts[0][ms]),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                     &textures.blurred.default_view,
                     view,
                     params,
                 )),
             ),
         };
-        let diagnostics = context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
         let half_pass = |encoder: &mut CommandEncoder,
                          label: &'static str,
                          outs: &[&TextureView],
@@ -676,20 +731,28 @@ impl ViewNode for AoNode {
                     })
                 })
                 .collect();
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(&mut *encoder, &RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &attachments,
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let span = diagnostics.pass_span(&mut pass, label);
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind, offsets);
-            pass.draw(0..3, 0..1);
-            span.end(&mut pass);
+            let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, label);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+                &mut pass, pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+                &mut pass, 0, bind, offsets,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+                &mut pass,
+                0..3,
+                0..1,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(span, &mut pass);
         };
-        let encoder = context.command_encoder();
+        let encoder = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context);
         let (ao_outs, blur_outs): (Vec<&TextureView>, Vec<&TextureView>) = match &textures.bounce {
             Some([raw_bounce, blurred_bounce]) => (
                 vec![&textures.raw.default_view, &raw_bounce.default_view],
@@ -718,18 +781,31 @@ impl ViewNode for AoNode {
         );
         // The main attachment (MSAA + resolve when multisampled), so later passes load it darkened.
         let apply_label = if gi { "ssao_gi_apply" } else { "ssao_apply" };
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(&mut *encoder, &RenderPassDescriptor {
             label: Some(apply_label),
-            color_attachments: &[Some(target.get_color_attachment())],
+            color_attachments: &[Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_get_color_attachment(target))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        let span = diagnostics.pass_span(&mut pass, apply_label);
-        pass.set_pipeline(apply);
-        pass.set_bind_group(0, &apply_bind, &[view_offset.offset]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, apply_label);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, apply,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &apply_bind,
+            &[view_offset.offset],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }
@@ -768,7 +844,13 @@ mod tests {
             .unwrap()
             .depth_texture_usages
             .0;
-        assert!(usage & TextureUsages::TEXTURE_BINDING.bits() != 0);
+        assert!(
+            usage
+                & <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_bits(
+                    &TextureUsages::TEXTURE_BINDING
+                )
+                != 0
+        );
         app.world_mut()
             .resource_mut::<VideoConfig>()
             .ambient_occlusion = 2;

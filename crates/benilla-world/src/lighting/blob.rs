@@ -6,8 +6,11 @@
 //! [`super::OffWorldLightBuffers`] so it takes the world's surface and law rows (normal maps, relief, gains).
 
 use bevy::prelude::*;
-use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 
 use super::global_light::{
     commit_raw, light_blob_bytes, pack_model_core_rows, LIGHT_HEADER_ROWS, MAX_LIVE_POINT_LIGHTS,
@@ -88,12 +91,15 @@ impl LightBlob {
     /// A buffer of the full layout's size, never just what was written: wgpu validates the bound
     /// size against `wow_model.wgsl`'s whole struct at every draw, and zeroes the unwritten rest.
     pub fn create(&self, device: &RenderDevice, label: &'static str) -> Buffer {
-        device.create_buffer(&BufferDescriptor {
-            label: Some(label),
-            size: light_blob_bytes(),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            device,
+            &BufferDescriptor {
+                label: Some(label),
+                size: light_blob_bytes(),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        )
     }
 
     /// Writes the header rows and the point table in one write. The MonkeyFrame block after the
@@ -102,7 +108,12 @@ impl LightBlob {
     pub fn write(&self, queue: &RenderQueue, buffer: &Buffer) {
         let mut head = self.rows.to_vec();
         head.extend_from_slice(&self.points);
-        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&head));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            queue,
+            buffer,
+            0,
+            bytemuck::cast_slice(&head),
+        );
     }
 }
 

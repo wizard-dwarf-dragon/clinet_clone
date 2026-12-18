@@ -2,9 +2,20 @@
 //! lane-coverage tests that keep a new lane from shipping unwarmed.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::primitives::MeshAabb;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
 use bevy::ecs::system::SystemParam;
-use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
+use bevy::image::Image;
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::MeshTag;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::Material;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh2d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::MeshMaterial2d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 use formats::{FogPolicy, ModelBlend, RenderSubmesh};
@@ -87,7 +98,7 @@ pub(super) fn spawn_menagerie(
     let mut layouts: Vec<(Handle<Mesh>, Option<bevy::camera::primitives::Aabb>, bool)> = Vec::new();
     for colors in [false, true] {
         let stat = benilla_assets::submesh_to_static_mesh(&warm_quad(colors, false));
-        let aabb = stat.compute_aabb();
+        let aabb = renderer_feeder::RendererFeeder::mesh_compute_aabb(&stat);
         layouts.push((meshes.add(stat), aabb, false));
         let skin = benilla_assets::submesh_to_skinned_mesh(&warm_quad(colors, true));
         layouts.push((meshes.add(skin), None, true));
@@ -350,7 +361,7 @@ pub(super) fn spawn_menagerie(
             &[(part, Transform::IDENTITY)],
             &[Vec4::new(0.0, 0.0, 0.0, 1.0)],
         );
-        let aabb = Some(bevy::camera::primitives::Aabb::from_min_max(mn, mx));
+        let aabb = Some(renderer_feeder::RendererFeeder::aabb_from_min_max(mn, mx));
         let mesh = meshes.add(mesh);
         for mat in &mats {
             spawn_model_rig(commands, cam, None, &mesh, &aabb, false, mat);
@@ -563,21 +574,36 @@ pub(super) fn spawn_menagerie(
     // which can be long after the cover lifts. Each rig sits on layers 0 and 31: the world camera
     // mints the forward pipeline, the shadow views (when a sun rig is live) the depth one. Meshes
     // are the production attribute sets (`empty_shadow_mesh` / `empty_cutout_mesh`), non-empty.
-    let proxy_layers = bevy::camera::visibility::RenderLayers::from_layers(&[
+    let proxy_layers = renderer_feeder::RendererFeeder::render_layers_from_layers(&[
         0,
         crate::shadow_core::PLAYER_SHADOW_LAYER,
     ]);
     let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
     let mut solid_mesh = crate::shadow_core::empty_shadow_mesh();
-    solid_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, tri.to_vec());
-    solid_mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut solid_mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        tri.to_vec(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(
+        &mut solid_mesh,
+        Indices::U32(vec![0, 1, 2]),
+    );
     let mut cutout_mesh = crate::shadow_core::empty_cutout_mesh();
-    cutout_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, tri.to_vec());
-    cutout_mesh.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut cutout_mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        tri.to_vec(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut cutout_mesh,
         Mesh::ATTRIBUTE_UV_0,
         vec![[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0]],
     );
-    cutout_mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    renderer_feeder::RendererFeeder::mesh_insert_indices(
+        &mut cutout_mesh,
+        Indices::U32(vec![0, 1, 2]),
+    );
     if let Some(store) = lanes.shadow_solid.as_mut() {
         let solid = store.add(crate::shadow_core::ShadowCasterMaterial {});
         spawn_lane_rig(
@@ -662,9 +688,11 @@ pub(super) fn spawn_warm_mirror(
     commands: &mut Commands,
     images: &mut Assets<Image>,
 ) -> (Entity, bevy::camera::visibility::RenderLayers) {
-    use bevy::camera::{ClearColorConfig, RenderTarget};
-    let layer = bevy::camera::visibility::RenderLayers::layer(crate::portrait::WARM_MIRROR_LAYER);
-    let mut image = Image::new_fill(
+    use bevy::camera::ClearColorConfig;
+    use bevy::camera::RenderTarget;
+    let layer =
+        renderer_feeder::RendererFeeder::render_layers_layer(crate::portrait::WARM_MIRROR_LAYER);
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         bevy::render::render_resource::Extent3d {
             width: 64,
             height: 64,
@@ -761,19 +789,21 @@ fn spawn_lane_rig<M: Material>(
 /// A tiny triangle with POSITION + UV_0 only, the `Stars.m2` layout. Main-world-resident, so
 /// `calculate_bounds` covers it.
 fn warm_pos_uv_mesh() -> Mesh {
-    let mut m = Mesh::new(
+    let mut m = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    m.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut m,
         Mesh::ATTRIBUTE_POSITION,
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
     );
-    m.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut m,
         Mesh::ATTRIBUTE_UV_0,
         vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
     );
-    m.insert_indices(Indices::U32(vec![0, 1, 2]));
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut m, Indices::U32(vec![0, 1, 2]));
     m
 }
 

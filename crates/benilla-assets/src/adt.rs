@@ -10,7 +10,10 @@ use std::sync::Arc;
 
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::image::Image;
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use formats::{
@@ -104,16 +107,28 @@ pub fn chunks_to_mesh(parts: &[(&ChunkMesh, &ChunkShading)]) -> Option<Mesh> {
         indices.extend(chunk.indices.iter().map(|i| i + base));
         positions.extend(chunk_positions);
     }
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_1, uv1);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_COLOR,
+        colors,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     Some(mesh)
 }
 

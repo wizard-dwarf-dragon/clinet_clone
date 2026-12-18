@@ -3,6 +3,7 @@
 
 use avian3d::prelude::*;
 use bevy::app::PluginGroupBuilder;
+use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 
 use benilla_assets::materials::{TerrainMaterial, WowModelMaterial};
@@ -217,7 +218,7 @@ impl Plugin for WorldFoundation {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
         {
-            app.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
+            app.insert_resource(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_asset_bytes_per_frame_new(
                 mb * 1024 * 1024,
             ));
         }

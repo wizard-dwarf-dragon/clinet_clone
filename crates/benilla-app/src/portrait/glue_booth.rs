@@ -5,8 +5,14 @@
 //! [`GLUE_SLOT`].
 
 use benilla_assets::M2Model;
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
 use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
 use bevy::window::PrimaryWindow;
@@ -469,7 +475,7 @@ pub(super) fn spawn_glue_booth(
     portraits
         .0
         .insert(GLUE_SLOT.to_string(), PortraitSource::Live(image.clone()));
-    let layer = RenderLayers::layer(GLUE_LAYER);
+    let layer = renderer_feeder::RendererFeeder::render_layers_layer(GLUE_LAYER);
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
         .id();
@@ -494,12 +500,14 @@ pub(super) fn spawn_glue_booth(
         // GlueXML frames draw over it, so a ghost selection tints the scene and not the UI.
         benilla_world::ffx_glow::FfxGlow::GLUE_SCENE,
         // Placeholder: `sync_glue_booth` sets transform and projection on the first bake.
-        Projection::from(bevy::camera::PerspectiveProjection {
-            fov: super::PORTRAIT_FOV,
-            near: 0.02,
-            far: 100.0,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            bevy::camera::PerspectiveProjection {
+                fov: super::PORTRAIT_FOV,
+                near: 0.02,
+                far: 100.0,
+                ..default()
+            },
+        ),
         layer.clone(),
         BoothCam(GLUE_SLOT.to_string()),
     ));
@@ -980,12 +988,14 @@ pub(super) fn sync_glue_scene(
         let vert_fov = glue_scene_framing(cam.fov, aspect, scene.art);
         let rig = (
             Transform::from_translation(cam.eye).looking_at(cam.target, up),
-            Projection::from(PerspectiveProjection {
-                fov: vert_fov,
-                near: cam.near,
-                far: cam.far.max(1000.0),
-                ..default()
-            }),
+            renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+                PerspectiveProjection {
+                    fov: vert_fov,
+                    near: cam.near,
+                    far: cam.far.max(1000.0),
+                    ..default()
+                },
+            ),
         );
         aim(&mut cams, GLUE_SLOT, &rig);
     }
@@ -1034,13 +1044,19 @@ fn resize_target(images: &mut Assets<Image>, target: &Handle<Image>, w: u32, h: 
     benilla_assets::write_gated(
         images,
         target,
-        |image| image.width() != w || image.height() != h,
         |image| {
-            image.resize(Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            });
+            renderer_feeder::RendererFeeder::image_width(image) != w
+                || renderer_feeder::RendererFeeder::image_height(image) != h
+        },
+        |image| {
+            renderer_feeder::RendererFeeder::image_resize(
+                &mut *image,
+                Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
         },
     );
 }
@@ -1274,12 +1290,14 @@ pub(super) fn sync_glue_booth(
                 GLUE_SLOT,
                 &(
                     t,
-                    Projection::from(PerspectiveProjection {
-                        fov: diag_to_vert(record_fov, PORTRAIT_ASPECT),
-                        near: 0.02,
-                        far: 100.0,
-                        ..default()
-                    }),
+                    renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+                        PerspectiveProjection {
+                            fov: diag_to_vert(record_fov, PORTRAIT_ASPECT),
+                            near: 0.02,
+                            far: 100.0,
+                            ..default()
+                        },
+                    ),
                 ),
             );
         }
@@ -1616,10 +1634,10 @@ mod tests {
             .init_asset::<Image>();
         let handle = {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-            images.add(Image::new_target_texture(
+            images.add(renderer_feeder::RendererFeeder::image_new_target_texture(
                 64,
                 64,
-                bevy::render::render_resource::TextureFormat::bevy_default(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_bevy_default::<bevy::render::render_resource::TextureFormat>(),
                 None,
             ))
         };
@@ -1655,7 +1673,13 @@ mod tests {
         assert!(drain(&mut app) > 0, "a real resize must still be published");
         let images = app.world().resource::<Assets<Image>>();
         let image = images.get(&handle).expect("target still there");
-        assert_eq!((image.width(), image.height()), (128, 96));
+        assert_eq!(
+            (
+                renderer_feeder::RendererFeeder::image_width(image),
+                renderer_feeder::RendererFeeder::image_height(image)
+            ),
+            (128, 96)
+        );
     }
 
     fn light(

@@ -2,6 +2,7 @@
 //! focused editbox's text) into glyph [`UiQuad`]s, with the editbox's selection and caret, the
 //! ellipsis, the drop shadow and the hyperlink spans.
 
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use benilla_ui::order::ZTarget;
@@ -473,6 +474,7 @@ mod tests {
 /// that draws its text is only as tall as that text, and the caret must not be cut to it.
 #[cfg(test)]
 mod caret_tests {
+    use bevy::image::Image;
     use bevy::prelude::*;
     use bevy::window::PrimaryWindow;
 
@@ -606,6 +608,7 @@ mod caret_tests {
 /// and this arm, on the client faces.
 #[cfg(test)]
 mod icon_tests {
+    use bevy::image::Image;
     use bevy::prelude::*;
 
     use benilla_ui::script::{QuadContent, UiScript};

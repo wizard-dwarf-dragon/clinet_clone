@@ -20,9 +20,13 @@ use bevy::asset::io::{
     VecReader,
 };
 use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
-use bevy::image::{Image, ImageSampler};
+use bevy::image::Image;
+use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 
 use crate::map_folder;
 
@@ -207,7 +211,7 @@ fn put_alpha(mips: &mut [Vec<u8>], depth: Option<&[Vec<u8>]>) {
 /// An Rgba8Unorm image from a mip chain (level 0 first), for the render world only.
 fn chain_image(w: u32, h: u32, mips: Vec<Vec<u8>>) -> Image {
     let levels = mips.len() as u32;
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: w,
             height: h,

@@ -6,6 +6,7 @@
 use benilla_assets::materials::{TorchBinds, WowModelMaterial};
 use benilla_assets::ModelSubmesh;
 use bevy::ecs::system::SystemParam;
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 use formats::ModelBlend;

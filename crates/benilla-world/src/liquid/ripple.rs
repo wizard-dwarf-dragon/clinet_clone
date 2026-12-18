@@ -27,10 +27,16 @@
 //! slope it can no longer resolve into roughness.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::math::Vec2;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 
 /// Edge length of the generated map. Small on purpose: the shader samples it at three different
 /// world scales, so its own texel grid never becomes the visible detail.
@@ -275,7 +281,7 @@ pub(super) fn ripple_map(seed: u32) -> (Image, RippleStats) {
         started.elapsed().as_secs_f64() * 1e3
     );
 
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: SIZE as u32,
             height: SIZE as u32,

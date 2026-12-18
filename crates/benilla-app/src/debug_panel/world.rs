@@ -43,11 +43,23 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
                 .resolve(guid, &world.net_commands)
                 .unwrap_or("…")
                 .to_string();
-            ui.strong(name);
-            ui.label(egui::RichText::new(format!("guid {guid:#x}")).color(OVERLAY_TEXT_DIM));
+            renderer_feeder::RendererFeeder::ui_strong(&mut *ui, name);
+            renderer_feeder::RendererFeeder::ui_label(
+                &mut *ui,
+                renderer_feeder::RendererFeeder::rich_text_color(
+                    renderer_feeder::RendererFeeder::rich_text_new(format!("guid {guid:#x}")),
+                    OVERLAY_TEXT_DIM,
+                ),
+            );
         }
         None => {
-            ui.label(egui::RichText::new("offline — no character").color(OVERLAY_TEXT_DIM));
+            renderer_feeder::RendererFeeder::ui_label(
+                &mut *ui,
+                renderer_feeder::RendererFeeder::rich_text_color(
+                    renderer_feeder::RendererFeeder::rich_text_new("offline — no character"),
+                    OVERLAY_TEXT_DIM,
+                ),
+            );
         }
     }
 
@@ -59,7 +71,7 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
             .as_ref()
             .and_then(|c| c.0.name(id))
             .unwrap_or("?");
-        ui.label(format!("map {id} · {name}"));
+        renderer_feeder::RendererFeeder::ui_label(&mut *ui, format!("map {id} · {name}"));
     }
 
     // Zone: top zone and leaf area, and the indoor claim, from the same sources the zone text
@@ -92,8 +104,14 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
             }
             None => line.push_str("  ·  sky gradient"),
         }
-        ui.label(line);
-        ui.label(egui::RichText::new(format!("leaf area {leaf}")).color(OVERLAY_TEXT_DIM));
+        renderer_feeder::RendererFeeder::ui_label(&mut *ui, line);
+        renderer_feeder::RendererFeeder::ui_label(
+            &mut *ui,
+            renderer_feeder::RendererFeeder::rich_text_color(
+                renderer_feeder::RendererFeeder::rich_text_new(format!("leaf area {leaf}")),
+                OVERLAY_TEXT_DIM,
+            ),
+        );
     }
 
     // The exterior-scene gate: the WMO room the camera's down-ray claims and the portal windows
@@ -122,7 +140,15 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
             )
         }
     };
-    ui.label(egui::RichText::new(format!("{room_line}  ·  {window_line}")).color(OVERLAY_TEXT_DIM));
+    renderer_feeder::RendererFeeder::ui_label(
+        &mut *ui,
+        renderer_feeder::RendererFeeder::rich_text_color(
+            renderer_feeder::RendererFeeder::rich_text_new(format!(
+                "{room_line}  ·  {window_line}"
+            )),
+            OVERLAY_TEXT_DIM,
+        ),
+    );
 
     // Position and facing in raw WoW coords; the tile underfoot and the stream's residency.
     let Some(player) = world.player.as_ref().filter(|p| p.active) else {
@@ -131,17 +157,33 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
     let [x, y, z] = bevy_to_wow(player.pos);
     let o = player.facing().rem_euclid(std::f32::consts::TAU);
     let detached = player.detached;
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(format!("{x:.1}  {y:.1}  {z:.1}")).monospace());
-    ui.label(
-        egui::RichText::new(format!("facing {o:.2} rad ({:.0}°)", o.to_degrees()))
-            .color(OVERLAY_TEXT_DIM),
+    renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 4.0);
+    renderer_feeder::RendererFeeder::ui_label(
+        &mut *ui,
+        renderer_feeder::RendererFeeder::rich_text_monospace(
+            renderer_feeder::RendererFeeder::rich_text_new(format!("{x:.1}  {y:.1}  {z:.1}")),
+        ),
+    );
+    renderer_feeder::RendererFeeder::ui_label(
+        &mut *ui,
+        renderer_feeder::RendererFeeder::rich_text_color(
+            renderer_feeder::RendererFeeder::rich_text_new(format!(
+                "facing {o:.2} rad ({:.0}°)",
+                o.to_degrees()
+            )),
+            OVERLAY_TEXT_DIM,
+        ),
     );
     let (tx, ty) = world_to_tile(x, y);
     let (spawned, requested) = world.streamer.residency();
-    ui.label(
-        egui::RichText::new(format!("tile {tx},{ty}  ·  {spawned}/{requested} spawned"))
-            .color(OVERLAY_TEXT_DIM),
+    renderer_feeder::RendererFeeder::ui_label(
+        &mut *ui,
+        renderer_feeder::RendererFeeder::rich_text_color(
+            renderer_feeder::RendererFeeder::rich_text_new(format!(
+                "tile {tx},{ty}  ·  {spawned}/{requested} spawned"
+            )),
+            OVERLAY_TEXT_DIM,
+        ),
     );
 
     // Free-flying: the lines above stay the frozen body; this line and the buttons below use
@@ -156,11 +198,17 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
         })
         .flatten();
     if let Some([cx, cy, cz]) = detached_at {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(format!("camera {cx:.1}  {cy:.1}  {cz:.1}"))
-                .monospace()
-                .color(OVERLAY_TEXT_DIM),
+        renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 4.0);
+        renderer_feeder::RendererFeeder::ui_label(
+            &mut *ui,
+            renderer_feeder::RendererFeeder::rich_text_color(
+                renderer_feeder::RendererFeeder::rich_text_monospace(
+                    renderer_feeder::RendererFeeder::rich_text_new(format!(
+                        "camera {cx:.1}  {cy:.1}  {cz:.1}"
+                    )),
+                ),
+                OVERLAY_TEXT_DIM,
+            ),
         );
     }
 
@@ -171,16 +219,25 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
     } else {
         "copy .go xyz"
     };
-    if ui.button(copy_label).clicked() {
+    if renderer_feeder::RendererFeeder::response_clicked(
+        &renderer_feeder::RendererFeeder::ui_button(&mut *ui, copy_label),
+    ) {
         let line = match map_id {
             Some(id) => format!(".go xyz {gx:.2} {gy:.2} {gz:.2} {id}"),
             None => format!(".go xyz {gx:.2} {gy:.2} {gz:.2}"),
         };
-        ui.ctx().copy_text(line);
+        renderer_feeder::RendererFeeder::context_copy_text(
+            renderer_feeder::RendererFeeder::ui_ctx(ui),
+            line,
+        );
     }
     // The button form of the dev chord's `G`, only while detached: attached, the camera sits
     // behind the avatar.
-    if detached_at.is_some() && ui.button("land here").clicked() {
+    if detached_at.is_some()
+        && renderer_feeder::RendererFeeder::response_clicked(
+            &renderer_feeder::RendererFeeder::ui_button(&mut *ui, "land here"),
+        )
+    {
         world.land.write(LandHere);
     }
 }

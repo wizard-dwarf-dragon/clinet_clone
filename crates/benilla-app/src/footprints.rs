@@ -24,6 +24,7 @@
 
 use std::collections::VecDeque;
 
+use bevy::image::Image;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 

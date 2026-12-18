@@ -18,6 +18,7 @@
 //! submerge/emerge is instant (`0x458650` → `0x460af0`). Day is 05:30 ≤ t < 21:00 on the
 //! server-synced clock, a hard step with no fade (`0x4578c0`, via the `0x642710` range check).
 
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 
 use formats::AreaSoundCatalog;

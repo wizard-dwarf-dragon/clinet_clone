@@ -1,6 +1,10 @@
 //! The retained pass's per-frame CPU scene walk: admission per cell, WMO group and prop set, the
 //! dead-region reap, the fader exile scan and the `WOW_GX_CENSUS` line.
 
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Projection;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use super::render::GxDoodadVis;
@@ -342,7 +346,7 @@ pub(super) fn cull_cells(
                     center: center.into(),
                     radius,
                 };
-                if !frustum.intersects_sphere(&sphere, false) {
+                if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &sphere, false) {
                     continue;
                 }
             }
@@ -399,7 +403,7 @@ pub(super) fn cull_cells(
                         center: center.into(),
                         radius,
                     };
-                    if !frustum.intersects_sphere(&sphere, false) {
+                    if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &sphere, false) {
                         continue;
                     }
                 }
@@ -469,7 +473,7 @@ pub(super) fn cull_cells(
                         center: center.into(),
                         radius,
                     };
-                    if !frustum.intersects_sphere(&sphere, false) {
+                    if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &sphere, false) {
                         continue;
                     }
                 }

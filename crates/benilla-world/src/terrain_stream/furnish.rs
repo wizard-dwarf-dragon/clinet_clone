@@ -6,7 +6,9 @@
 use std::time::Instant;
 
 use benilla_assets::{chunks_to_mesh, AdtTile};
-use bevy::camera::primitives::MeshAabb;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use super::TerrainStreamer;
@@ -91,7 +93,7 @@ pub(super) fn furnish_tile_cells(
             };
             // The Aabb is computed here: the mesh is `RENDER_WORLD`-only, so `calculate_bounds`
             // may find it already extracted, and the exterior cull fails open on a missing Aabb.
-            let aabb = mesh.compute_aabb();
+            let aabb = renderer_feeder::RendererFeeder::mesh_compute_aabb(&mesh);
             let handle = meshes.add(mesh);
             commands.entity(root).with_children(|cells| {
                 let mut cell = cells.spawn((
@@ -147,6 +149,7 @@ mod tests {
     fn a_tile_waits_for_its_liquid_build_to_be_furnished() {
         use crate::terrain_stream::{StreamActivity, TerrainStreamer, TileState, ViewFocus};
         use benilla_assets::AdtTile;
+        use bevy::mesh::Mesh;
         use bevy::prelude::*;
         use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
 

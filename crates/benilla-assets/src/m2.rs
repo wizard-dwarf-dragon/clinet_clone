@@ -7,6 +7,7 @@ use std::sync::Arc;
 use bevy::animation::graph::AnimationGraph;
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
+use bevy::image::Image;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
@@ -564,7 +565,9 @@ impl AssetLoader for M2ModelLoader {
         let (skeleton, inverse_bindposes) = build_skeleton(&skeleton_raw);
         let inverse_bindposes = ctx.add_labeled_asset(
             "inverse_bindposes".to_string(),
-            SkinnedMeshInverseBindposes::from(inverse_bindposes),
+            renderer_feeder::RendererFeeder::skinned_mesh_inverse_bindposes_from_vec(
+                inverse_bindposes,
+            ),
         );
 
         // Attachments, markers and clip events all take the pivots the joints were built from.

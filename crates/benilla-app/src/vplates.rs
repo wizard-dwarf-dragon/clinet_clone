@@ -18,6 +18,7 @@
 //!   click on it selects.
 //! - With a target, every other plate dims ([`DIM_ALPHA`]).
 
+use bevy::camera::Camera;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -545,7 +546,7 @@ fn drive_vplates(
         return;
     };
     let cam_tf = GlobalTransform::from(*cam_pose);
-    let Some(viewport) = cam.logical_viewport_size() else {
+    let Some(viewport) = renderer_feeder::RendererFeeder::camera_logical_viewport_size(cam) else {
         script.retire_nameplates();
         return;
     };

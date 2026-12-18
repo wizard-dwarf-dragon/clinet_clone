@@ -367,6 +367,7 @@ impl WorldCollision<'_, '_> {
 mod liquid_trace_mask {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
 
     /// A headless world holding one 10×10 horizontal surface on [`CollisionLayer::Liquid`].
@@ -659,6 +660,7 @@ mod liquid_trace_mask {
 mod contact_pipeline {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
 
     /// A static 10×10 floor and a kinematic 4×4 slab on it: a transport resting on terrain.

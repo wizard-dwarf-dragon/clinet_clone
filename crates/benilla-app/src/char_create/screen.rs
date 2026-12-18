@@ -2,6 +2,9 @@
 //! scales a 1024×768 virtual screen to the window, so every authored offset and size below is the
 //! reference's number times `height / 768`.
 
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui_render::ui_material::MaterialNode;
 use bevy::window::PrimaryWindow;

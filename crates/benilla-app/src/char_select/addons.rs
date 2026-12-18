@@ -13,6 +13,8 @@
 //! once at open through [`crate::ui_script::addons::installed_rows`] and
 //! [`crate::ui_script::addons::EnableStore`], as world entry does.
 
+use bevy::camera::visibility::Visibility;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui_render::ui_material::MaterialNode;
 

@@ -18,10 +18,16 @@ pub mod params;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashMap;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
@@ -178,7 +184,7 @@ fn foam_image(
         warn!("water foam: {path} unavailable — no water foam");
         return None;
     };
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width: w,
             height: h,

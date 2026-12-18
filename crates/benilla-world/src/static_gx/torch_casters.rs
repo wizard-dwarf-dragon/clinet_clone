@@ -19,13 +19,32 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::math::{DMat4, DVec3};
+use bevy::mesh::Mesh;
 use bevy::platform::collections::HashMap;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::mesh::allocator::MeshAllocator;
-use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
+use bevy::render::mesh::RenderMesh;
+use bevy::render::mesh::RenderMeshBufferInfo;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::*;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DepthBiasState;
+use bevy::render::render_resource::DepthStencilState;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::PrimitiveState;
+use bevy::render::render_resource::RenderPipeline;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::StencilState;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::VertexAttribute;
+use bevy::render::render_resource::VertexFormat;
+use bevy::render::render_resource::VertexState;
+use bevy::render::render_resource::VertexStepMode;
+use bevy::shader::Shader;
 
 use super::render::{GxCasterItem, GxCellDraw, GxWorld};
 use super::torch_depth::{
@@ -108,16 +127,15 @@ pub(super) type CasterLayout = (u64, u64);
 /// The caster layout of an uploaded mesh, `None` if it has no positions or no index buffer.
 pub(super) fn caster_layout(mesh: &RenderMesh) -> Option<CasterLayout> {
     let layout = &mesh.layout.0;
-    let index = layout
-        .attribute_ids()
+    let index = <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_attribute_ids(layout)
         .iter()
         .position(|id| *id == Mesh::ATTRIBUTE_POSITION.id)?;
-    let attribute = layout.layout().attributes.get(index)?;
+    let attribute = <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_layout(layout).attributes.get(index)?;
     if attribute.format != VertexFormat::Float32x3 {
         return None;
     }
     matches!(mesh.buffer_info, RenderMeshBufferInfo::Indexed { .. })
-        .then_some((layout.layout().array_stride, attribute.offset))
+        .then_some((<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_layout(layout).array_stride, attribute.offset))
 }
 
 /// One draw into one cube face: `mesh`'s index `ranges` (all of it when empty) with matrix `mat`
@@ -365,11 +383,11 @@ impl TorchPipelines {
     }
 
     pub fn clear<'a>(&self, cache: &'a PipelineCache) -> Option<&'a RenderPipeline> {
-        cache.get_render_pipeline(self.clear)
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, self.clear)
     }
 
     pub fn copy<'a>(&self, cache: &'a PipelineCache) -> Option<&'a RenderPipeline> {
-        cache.get_render_pipeline(self.copy)
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, self.copy)
     }
 
     /// Both rect pipelines compiled: until then no square can be cleared, so nothing renders.
@@ -383,7 +401,7 @@ impl TorchPipelines {
         *self
             .by_layout
             .entry(key)
-            .or_insert_with(|| cache.queue_render_pipeline(descriptor(layout, shader, key)))
+            .or_insert_with(|| <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(cache, descriptor(layout, shader, key)))
     }
 
     /// The compiled pipeline for `key`, if it has been queued and is ready.
@@ -392,7 +410,7 @@ impl TorchPipelines {
         key: CasterLayout,
         cache: &'a PipelineCache,
     ) -> Option<&'a RenderPipeline> {
-        cache.get_render_pipeline(*self.by_layout.get(&key)?)
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, *self.by_layout.get(&key)?)
     }
 }
 
@@ -450,7 +468,9 @@ pub(super) fn mesh_usable(
     pipes: &mut TorchPipelines,
     cache: &PipelineCache,
 ) -> bool {
-    let Some(mesh) = meshes.get(id) else {
+    let Some(mesh) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(meshes, id)
+    else {
         return false;
     };
     if let RenderMeshBufferInfo::Indexed { count: 0, .. } = mesh.buffer_info {
@@ -461,8 +481,8 @@ pub(super) fn mesh_usable(
     };
     pipes.id(key, cache);
     pipes.get(key, cache).is_some()
-        && allocator.mesh_vertex_slice(&id).is_some()
-        && allocator.mesh_index_slice(&id).is_some()
+        && <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_vertex_slice(allocator, &id).is_some()
+        && <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_index_slice(allocator, &id).is_some()
 }
 
 #[cfg(test)]

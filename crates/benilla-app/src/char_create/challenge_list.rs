@@ -12,6 +12,8 @@
 //! is a panel pinned beside the frame rather than `ChallengesTooltip` following the row, and the
 //! `UI-DialogBox-Gold-Dragon2/3` ornaments are not drawn.
 
+use bevy::camera::visibility::Visibility;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui_render::ui_material::MaterialNode;
 

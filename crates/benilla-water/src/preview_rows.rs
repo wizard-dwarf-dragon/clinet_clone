@@ -6,7 +6,10 @@
 //! where the eye is; no map data.
 
 use bevy::camera::primitives::Aabb;
+use bevy::camera::Camera;
+use bevy::camera::Projection;
 use bevy::ecs::entity::EntityHashMap;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -262,7 +265,8 @@ fn drive_under_lanes(
         let (fwd, right, up) = (t.forward(), t.right(), t.up());
         let tan_v = (p.fov * 0.5).tan();
         let tan_h = tan_v * p.aspect_ratio;
-        let height = camera.physical_target_size().map_or(900.0, |s| s.y as f32);
+        let height = renderer_feeder::RendererFeeder::camera_physical_target_size(camera)
+            .map_or(900.0, |s| s.y as f32);
         row(0, [pos.x, pos.y, pos.z, p.near]);
         row(1, [fwd.x, fwd.y, fwd.z, 2.0 * tan_v / height.max(1.0)]);
         row(

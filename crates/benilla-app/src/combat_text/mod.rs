@@ -53,6 +53,7 @@ pub(crate) use law::{
     damage_color, melee_styled, miss_word, spell_text, DamageSource, DamageTextGates,
 };
 
+use bevy::camera::Camera;
 use bevy::prelude::*;
 
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
@@ -154,7 +155,9 @@ pub(crate) fn float_combat_text(
         .single()
         .ok()
         .map(|(c, pose)| (c, GlobalTransform::from(*pose)));
-    let viewport = cam.as_ref().and_then(|(c, _)| c.logical_viewport_size());
+    let viewport = cam
+        .as_ref()
+        .and_then(|(c, _)| renderer_feeder::RendererFeeder::camera_logical_viewport_size(c));
     for spawn in spawns.read() {
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop

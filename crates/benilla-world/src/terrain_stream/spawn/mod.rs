@@ -20,6 +20,7 @@ use std::time::Instant;
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{M2Model, WmoModel};
 use bevy::camera::primitives::Aabb;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use formats::{world_to_tile, M2Bounds};
 
@@ -967,7 +968,7 @@ pub fn m2_anim_bound(bounds: &Option<M2Bounds>) -> Option<Aabb> {
     let (a, c) = (wow_to_bevy(b.bbox_min), wow_to_bevy(b.bbox_max));
     let (lo, hi) = (a.min(c), a.max(c));
     // A degenerate (all-zero) authored box counts as none.
-    (hi.cmpgt(lo).any()).then(|| Aabb::from_min_max(lo, hi))
+    (hi.cmpgt(lo).any()).then(|| renderer_feeder::RendererFeeder::aabb_from_min_max(lo, hi))
 }
 
 /// An M2's fade sphere: authored sphere radius × scale, centred on the authored box (model-local).

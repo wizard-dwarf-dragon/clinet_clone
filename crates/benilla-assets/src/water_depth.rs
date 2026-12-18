@@ -1,4 +1,5 @@
 //! Shared water settings and image binding, independent of world streaming.
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 
@@ -58,8 +59,12 @@ pub struct WaterDepthImage(pub Handle<Image>);
 
 impl FromWorld for WaterDepthImage {
     fn from_world(world: &mut World) -> Self {
-        use bevy::{asset::RenderAssetUsages, render::render_resource::*};
-        let mut image = Image::new_fill(
+        use bevy::asset::RenderAssetUsages;
+        use bevy::render::render_resource::Extent3d;
+        use bevy::render::render_resource::TextureDimension;
+        use bevy::render::render_resource::TextureFormat;
+        use bevy::render::render_resource::TextureUsages;
+        let mut image = renderer_feeder::RendererFeeder::image_new_fill(
             Extent3d::default(),
             TextureDimension::D2,
             &0f32.to_le_bytes(),
@@ -87,8 +92,12 @@ pub struct WaterReflectionImage(pub Handle<Image>);
 
 impl FromWorld for WaterReflectionImage {
     fn from_world(world: &mut World) -> Self {
-        use bevy::{asset::RenderAssetUsages, render::render_resource::*};
-        let mut image = Image::new_fill(
+        use bevy::asset::RenderAssetUsages;
+        use bevy::render::render_resource::Extent3d;
+        use bevy::render::render_resource::TextureDimension;
+        use bevy::render::render_resource::TextureFormat;
+        use bevy::render::render_resource::TextureUsages;
+        let mut image = renderer_feeder::RendererFeeder::image_new_fill(
             Extent3d::default(),
             TextureDimension::D2,
             &[0u8; 8],
@@ -129,8 +138,12 @@ pub struct WaterColourImage(pub Handle<Image>);
 
 impl FromWorld for WaterColourImage {
     fn from_world(world: &mut World) -> Self {
-        use bevy::{asset::RenderAssetUsages, render::render_resource::*};
-        let mut image = Image::new_fill(
+        use bevy::asset::RenderAssetUsages;
+        use bevy::render::render_resource::Extent3d;
+        use bevy::render::render_resource::TextureDimension;
+        use bevy::render::render_resource::TextureFormat;
+        use bevy::render::render_resource::TextureUsages;
+        let mut image = renderer_feeder::RendererFeeder::image_new_fill(
             Extent3d::default(),
             TextureDimension::D2,
             &[0u8; 8],

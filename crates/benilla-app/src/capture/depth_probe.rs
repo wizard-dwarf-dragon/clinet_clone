@@ -23,23 +23,44 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::camera::Camera;
+use bevy::camera::Projection;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::ecs::query::QueryItem;
+use bevy::image::Image;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-};
-use bevy::render::render_resource::{
-    Buffer, BufferDescriptor, BufferUsages, Extent3d, MapMode, Origin3d, TexelCopyBufferInfo,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureUsages,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::MapMode;
+use bevy::render::render_resource::Origin3d;
+use bevy::render::render_resource::TexelCopyBufferInfo;
+use bevy::render::render_resource::TexelCopyBufferLayout;
+use bevy::render::render_resource::TexelCopyTextureInfo;
+use bevy::render::render_resource::TextureAspect;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewDepthTexture};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::view::ExtractedView;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use super::probes::ProbeClock;
 use benilla_world::liquid::WaterPassImages;
@@ -95,7 +116,7 @@ impl Plugin for DepthProbePlugin {
             warn!("depth: no render app — inert");
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<LinearReadbackNode>>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<DepthReadbackNode>>(&mut *render_app
             .init_resource::<DepthFramesRead>()
             .init_resource::<LinearCopied>()
             .add_systems(
@@ -105,14 +126,12 @@ impl Plugin for DepthProbePlugin {
                     // The node encodes the copy in the graph; after submit, staging maps.
                     read_depth.after(RenderSystems::Render),
                 ),
-            )
-            .add_render_graph_node::<ViewNodeRunner<DepthReadbackNode>>(Core3d, DepthReadbackLabel)
+            ), Core3d, DepthReadbackLabel)
             // After the opaque pass (`Opaque3d` and `AlphaMask3d`), before the transmissive one.
             // The retained static pass draws before the opaque pass, so its walls are in the read.
             // `WOW_DEPTH_AFTER=1` copies after the transparent pass instead, to read the depth the
             // transparent pass itself wrote.
-            .add_render_graph_edges(
-                Core3d,
+            , Core3d,
                 if std::env::var_os("WOW_DEPTH_AFTER").is_some() {
                     (
                         Node3d::MainTransparentPass,
@@ -129,12 +148,9 @@ impl Plugin for DepthProbePlugin {
             )
             // The water's linear depth is written between the transmissive and transparent passes
             // (`benilla_water`'s pyramid seed), so it is read after the transparent pass.
-            .add_render_graph_node::<ViewNodeRunner<LinearReadbackNode>>(
-                Core3d,
+            , Core3d,
                 LinearReadbackLabel,
-            )
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d,
                 (
                     Node3d::MainTransparentPass,
                     LinearReadbackLabel,
@@ -210,11 +226,13 @@ fn collect_quads(
     let (Ok((camera, cam_tf, projection)),) = (cam.single(),) else {
         return;
     };
-    let Some(vp) = camera.physical_viewport_size() else {
+    let Some(vp) = renderer_feeder::RendererFeeder::camera_physical_viewport_size(camera) else {
         return;
     };
     // The frame's own matrices, the same pair `depthdump` projects with.
-    let clip_from_world = projection.get_clip_from_view() * cam_tf.to_matrix().inverse();
+    let clip_from_world =
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**projection)
+            * cam_tf.to_matrix().inverse();
     for (entity, emitter) in &emitters {
         if !bones.is_empty() && !bones.contains(&emitter.bone()) {
             continue;
@@ -358,7 +376,7 @@ fn prepare_staging(
     let Ok(depth) = view.single() else { return };
     if linear.is_none() {
         commands.insert_resource(LinearStaging {
-            buffer: device.create_buffer(&BufferDescriptor {
+            buffer: <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(&device, &BufferDescriptor {
                 label: Some("wow_depth_linear_readback"),
                 size: LINEAR_ROW * watch.pixels.len().max(1) as u64,
                 usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
@@ -366,19 +384,24 @@ fn prepare_staging(
             }),
         });
     }
-    let size = depth.texture.size();
+    let size =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(&depth.texture);
     // `Depth32Float` is 4 bytes a texel; a buffer copy's row stride is 256-byte aligned.
-    let bytes_per_row = RenderDevice::align_copy_bytes_per_row(size.width as usize * 4) as u32;
+    let bytes_per_row = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_align_copy_bytes_per_row(size.width as usize * 4) as u32;
     if staging.is_some_and(|s| s.bytes_per_row == bytes_per_row && s.height == size.height) {
         return;
     }
     commands.insert_resource(DepthStaging {
-        buffer: device.create_buffer(&BufferDescriptor {
-            label: Some("wow_depth_readback"),
-            size: u64::from(bytes_per_row) * u64::from(size.height),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        }),
+        buffer:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+                &device,
+                &BufferDescriptor {
+                    label: Some("wow_depth_readback"),
+                    size: u64::from(bytes_per_row) * u64::from(size.height),
+                    usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                },
+            ),
         bytes_per_row,
         height: size.height,
     });
@@ -420,16 +443,21 @@ impl ViewNode for DepthReadbackNode {
         {
             return Ok(());
         }
-        let size = depth.texture.size();
+        let size =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(&depth.texture);
         // `COPY_SRC` lands only on the texture allocated after `arm`, so the first armed frame
         // still has the old one.
-        if !depth.texture.usage().contains(TextureUsages::COPY_SRC) {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                &depth.texture,
+            ),
+            TextureUsages::COPY_SRC,
+        ) {
             return Ok(());
         }
         // Depth-stencil formats reject partial copies (wgpu-core `validate_texture_copy_range`), so
         // the whole texture goes across.
-        render_context.command_encoder().copy_texture_to_buffer(
-            TexelCopyTextureInfo {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_copy_texture_to_buffer(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), TexelCopyTextureInfo {
                 texture: &depth.texture,
                 mip_level: 0,
                 origin: Origin3d::ZERO,
@@ -483,28 +511,35 @@ impl ViewNode for LinearReadbackNode {
         {
             return Ok(());
         }
-        let Some(image) = watch
-            .linear
-            .and_then(|id| world.resource::<RenderAssets<GpuImage>>().get(id))
-        else {
+        let Some(image) = watch.linear.and_then(|id| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                world.resource::<RenderAssets<GpuImage>>(),
+                id,
+            )
+        }) else {
             return Ok(());
         };
         // The one-texel placeholder (no water plugin, or not yet sized), or an image that cannot
         // be copied: nothing to read.
-        let size = image.texture.size();
+        let size =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(&image.texture);
         if size.width <= 1
             || size.height <= 1
-            || !image.texture.usage().contains(TextureUsages::COPY_SRC)
+            || !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                    &image.texture,
+                ),
+                TextureUsages::COPY_SRC,
+            )
         {
             return Ok(());
         }
-        let encoder = render_context.command_encoder();
+        let encoder = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context);
         for (i, &(x, y)) in watch.pixels.iter().enumerate() {
             if x >= size.width || y >= size.height {
                 continue;
             }
-            encoder.copy_texture_to_buffer(
-                TexelCopyTextureInfo {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_copy_texture_to_buffer(&mut *encoder, TexelCopyTextureInfo {
                     texture: &image.texture,
                     mip_level: 0,
                     origin: Origin3d { x, y, z: 0 },
@@ -566,18 +601,38 @@ fn read_depth(
         return;
     };
     // Mirrors the node's own skip: no copy was encoded this frame, so there is nothing to map.
-    if !depth.texture.usage().contains(TextureUsages::COPY_SRC) {
+    if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(&depth.texture),
+        TextureUsages::COPY_SRC,
+    ) {
         return;
     }
-    let size = depth.texture.size();
-    let slice = staging.buffer.slice(..);
-    slice.map_async(MapMode::Read, |_| {});
-    let linear_slice = linear.as_ref().map(|l| l.buffer.slice(..));
+    let size =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(&depth.texture);
+    let slice = <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(
+        &staging.buffer,
+        ..,
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_map_async(
+        &slice,
+        MapMode::Read,
+        |_| {},
+    );
+    let linear_slice = linear.as_ref().map(|l| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(&l.buffer, ..)
+    });
     if let Some(l) = &linear_slice {
-        l.map_async(MapMode::Read, |_| {});
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_map_async(
+            l,
+            MapMode::Read,
+            |_| {},
+        );
     }
     // Block, so a frame's numbers never arrive under a later frame's index.
-    if let Err(e) = device.poll(bevy::render::render_resource::PollType::wait_indefinitely()) {
+    if let Err(e) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_poll(
+        &device,
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::poll_type_wait_indefinitely(),
+    ) {
         error!("depth: poll failed: {e}");
         return;
     }
@@ -597,8 +652,8 @@ fn read_depth(
     }
     let view_from_clip = view.clip_from_view.inverse();
     {
-        let data = slice.get_mapped_range();
-        let linear_data = linear_slice.as_ref().map(|l| l.get_mapped_range());
+        let data = <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_get_mapped_range(&slice);
+        let linear_data = linear_slice.as_ref().map(|l| <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_get_mapped_range(l));
         // The linear depth at probe pixel `i`, when this frame copied it.
         let linear_at = |i: usize| {
             let at = i * LINEAR_ROW as usize;
@@ -641,9 +696,9 @@ fn read_depth(
             report_quad(frame, q, &data, &staging, size.width, size.height);
         }
     }
-    staging.buffer.unmap();
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_unmap(&staging.buffer);
     if let Some(l) = &linear {
-        l.buffer.unmap();
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_unmap(&l.buffer);
     }
 }
 

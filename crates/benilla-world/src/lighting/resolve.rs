@@ -2,6 +2,7 @@
 //! (the server's, a debug scrub, or the noon fallback) into [`super::WowLighting`], with the scene
 //! fog, the camera-in-WMO interior-fog crossfade and the startup seed.
 
+use bevy::prelude::ClearColor;
 use bevy::prelude::*;
 
 use crate::dev_state::DebugState;

@@ -8,6 +8,7 @@
 use benilla_protocol::{
     CharEnumItem, CHARACTER_FLAG_GHOST, CHARACTER_FLAG_HIDE_CLOAK, CHARACTER_FLAG_HIDE_HELM,
 };
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::CharSkinSlot;
 

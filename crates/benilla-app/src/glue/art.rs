@@ -2,6 +2,7 @@
 //! `CharacterCreate.lua` and the glue palette. Every piece is optional: with no client data the
 //! screens fall back to plain text buttons.
 
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use benilla_assets::WorldAssets;
@@ -224,7 +225,7 @@ impl GlueArt {
             images: &mut Assets<Image>,
         ) -> Option<(Handle<Image>, Vec2)> {
             let h = assets.sprite_texture(path, images)?;
-            let size = images.get(&h)?.size_f32();
+            let size = renderer_feeder::RendererFeeder::image_size_f32(images.get(&h)?);
             Some((h, size))
         }
         fn arrow(
@@ -318,7 +319,7 @@ impl GlueArt {
         ) -> Option<ScrollBtnArt> {
             let base = format!("Interface\\Buttons\\UI-ScrollBar-Scroll{dir}Button-");
             let h = assets.sprite_texture(&format!("{base}Up"), images)?;
-            let size = images.get(&h)?.size_f32();
+            let size = renderer_feeder::RendererFeeder::image_size_f32(images.get(&h)?);
             Some(ScrollBtnArt {
                 up: h,
                 down: assets.sprite_texture(&format!("{base}Down"), images)?,

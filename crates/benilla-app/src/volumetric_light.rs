@@ -39,33 +39,72 @@ use benilla_world::{
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
 };
-use bevy::{
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    pbr::{
-        GpuLights, LightMeta, ViewLightsUniformOffset, ViewShadowBindings, MAX_CASCADES_PER_LIGHT,
-        MAX_DIRECTIONAL_LIGHTS,
-    },
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::{CachedTexture, TextureCache},
-        view::{Msaa, ViewDepthTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-    shader::ShaderDefVal,
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::pbr::GpuLights;
+use bevy::pbr::LightMeta;
+use bevy::pbr::ViewLightsUniformOffset;
+use bevy::pbr::ViewShadowBindings;
+use bevy::pbr::MAX_CASCADES_PER_LIGHT;
+use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BindGroupLayoutEntryBuilder;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipeline;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::CachedTexture;
+use bevy::render::texture::TextureCache;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::view::ViewUniform;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::view::ViewUniforms;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::shader::ShaderDefVal;
+use bevy::{ecs::query::QueryItem, prelude::*};
 use bevy_adapter::SceneLight;
+use wgpu::TextureDescriptor;
 
 pub(crate) struct VolumetricLightPlugin;
 
@@ -157,17 +196,16 @@ impl Plugin for VolumetricLightPlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("volumetric_light.wgsl"),
                 "volumetric_light.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<VolLightNode>>(&mut *render_app
             .insert_resource(VolLightShader(shader))
             .init_resource::<SpecializedRenderPipelines<VolLightPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
@@ -177,10 +215,7 @@ impl Plugin for VolumetricLightPlugin {
                     prepare_pipelines.in_set(RenderSystems::Prepare),
                     prepare_resources.in_set(RenderSystems::PrepareResources),
                 ),
-            )
-            .add_render_graph_node::<ViewNodeRunner<VolLightNode>>(Core3d, VolLightLabel)
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d, VolLightLabel), Core3d,
                 (
                     Node3d::EndMainPass,
                     FogLabel,
@@ -276,7 +311,10 @@ fn update_views(
             }
             continue;
         };
-        camera3d.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        camera3d.depth_texture_usages.0 |=
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_bits(
+                &TextureUsages::TEXTURE_BINDING,
+            );
         let weather_amount = weather
             .sky_density
             .max(weather.effect_density)
@@ -356,9 +394,9 @@ pub(crate) struct VolLightLabel;
 
 fn depth_entry(multisampled: bool) -> BindGroupLayoutEntryBuilder {
     if multisampled {
-        texture_depth_2d_multisampled()
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d_multisampled()
     } else {
-        texture_depth_2d()
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d()
     }
 }
 
@@ -369,39 +407,39 @@ fn init_pipeline(
     fullscreen: Res<FullscreenShader>,
 ) {
     let march_layouts = [false, true].map(|multisampled| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "vol_light_march_layout",
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
                     depth_entry(multisampled),
-                    uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<GpuLights>(true),
-                    texture_2d_array(TextureSampleType::Depth),
-                    sampler(SamplerBindingType::Comparison),
-                    uniform_buffer::<VolLightView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GpuLights>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<VolLightView>(false),
                 ),
             ),
         )
     });
-    let blur_layout = BindGroupLayoutDescriptor::new(
+    let blur_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "vol_light_blur_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
-            (texture_2d(TextureSampleType::Float { filterable: false }),),
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),),
         ),
     );
     let composite_layouts = [false, true].map(|multisampled| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "vol_light_composite_layout",
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
                     depth_entry(multisampled),
-                    texture_2d(TextureSampleType::Float { filterable: false }),
-                    uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<VolLightView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<VolLightView>(false),
                 ),
             ),
         )
@@ -412,12 +450,16 @@ fn init_pipeline(
         composite_layouts,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        comparison: device.create_sampler(&SamplerDescriptor {
-            compare: Some(CompareFunction::GreaterEqual),
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            ..default()
-        }),
+        comparison:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+                &device,
+                &SamplerDescriptor {
+                    compare: Some(CompareFunction::GreaterEqual),
+                    min_filter: FilterMode::Linear,
+                    mag_filter: FilterMode::Linear,
+                    ..default()
+                },
+            ),
     });
 }
 
@@ -477,7 +519,7 @@ impl SpecializedRenderPipeline for VolLightPipeline {
         RenderPipelineDescriptor {
             label: Some(label.into()),
             layout: vec![layout],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: defs,
@@ -503,23 +545,24 @@ fn prepare_pipelines(
 ) {
     // Warm every reachable key on every 3-D view, feature on or off (the `pipe_warm` census
     // contract): enabling the row later hits the cache, never a live compile.
-    let mut keys = |format: TextureFormat, multisampled: bool| ViewVolLightPipelines {
-        march: specialized.specialize(&cache, &pipeline, VolLightKey::March { multisampled }),
-        blur: specialized.specialize(&cache, &pipeline, VolLightKey::Blur),
-        composite: specialized.specialize(
-            &cache,
+    let mut keys = |format: TextureFormat, multisampled: bool| {
+        ViewVolLightPipelines {
+        march: <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache, &pipeline, VolLightKey::March { multisampled }),
+        blur: <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache, &pipeline, VolLightKey::Blur),
+        composite: <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache,
             &pipeline,
             VolLightKey::Composite {
                 format,
                 multisampled,
             },
         ),
+    }
     };
     for (target, msaa) in &all_views {
-        keys(target.main_texture_format(), msaa.samples() > 1);
+        keys(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target), <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa) > 1);
     }
     for (entity, target, msaa) in &views {
-        let ids = keys(target.main_texture_format(), msaa.samples() > 1);
+        let ids = keys(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target), <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa) > 1);
         commands.entity(entity).insert(ids);
     }
 }
@@ -543,17 +586,24 @@ fn prepare_resources(
         };
         match uniform {
             Some(mut uniform) => {
-                uniform.0.set(*view);
-                uniform.0.write_buffer(&device, &queue);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+                    &mut uniform.0,
+                    *view,
+                );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut uniform.0, &device, &queue);
             }
             None => {
-                let mut uniform = UniformBuffer::from(*view);
-                uniform.write_buffer(&device, &queue);
+                let mut uniform =
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_from(
+                        *view,
+                    );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut uniform, &device, &queue);
                 commands.entity(entity).insert(VolLightUniform(uniform));
             }
         }
         let mut half = |label: &'static str| {
-            textures.get(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cache_get(
+                &mut textures,
                 &device,
                 TextureDescriptor {
                     label: Some(label),
@@ -609,34 +659,40 @@ impl ViewNode for VolLightNode {
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
         let (Some(march), Some(blur), Some(composite)) = (
-            cache.get_render_pipeline(ids.march),
-            cache.get_render_pipeline(ids.blur),
-            cache.get_render_pipeline(ids.composite),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.march),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.blur),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, ids.composite),
         ) else {
             return Ok(());
         };
-        if !depth
-            .texture
-            .usage()
-            .contains(TextureUsages::TEXTURE_BINDING)
-        {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                &depth.texture,
+            ),
+            TextureUsages::TEXTURE_BINDING,
+        ) {
             return Ok(());
         }
         let (Some(view), Some(lights), Some(params)) = (
-            world.resource::<ViewUniforms>().uniforms.binding(),
-            world.resource::<LightMeta>().view_gpu_lights.binding(),
-            uniform.0.binding(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<LightMeta>().view_gpu_lights),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&uniform.0),
         ) else {
             return Ok(());
         };
         let settings = world.resource::<VolLightPipeline>();
-        let multisampled = (depth.texture.sample_count() > 1) as usize;
-        let device = context.render_device();
-        let march_bind = device.create_bind_group(
-            "vol_light_march",
-            &cache.get_bind_group_layout(&settings.march_layouts[multisampled]),
-            &BindGroupEntries::sequential((
-                depth.view(),
+        let multisampled =
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+                &depth.texture,
+            ) > 1) as usize;
+        let device =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
+                context,
+            );
+        let march_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "vol_light_march",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.march_layouts[multisampled]),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                 view.clone(),
                 lights,
                 &shadows.directional_light_depth_texture_view,
@@ -644,24 +700,22 @@ impl ViewNode for VolLightNode {
                 params.clone(),
             )),
         );
-        let blur_bind = device.create_bind_group(
-            "vol_light_blur",
-            &cache.get_bind_group_layout(&settings.blur_layout),
-            &BindGroupEntries::sequential((&half.march.default_view,)),
+        let blur_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "vol_light_blur",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.blur_layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((&half.march.default_view,)),
         );
-        let out = target.post_process_write();
-        let composite_bind = device.create_bind_group(
-            "vol_light_composite",
-            &cache.get_bind_group_layout(&settings.composite_layouts[multisampled]),
-            &BindGroupEntries::sequential((
+        let out = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let composite_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "vol_light_composite",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.composite_layouts[multisampled]),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 out.source,
-                depth.view(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                 &half.blur.default_view,
                 view,
                 params,
             )),
         );
-        let diagnostics = context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
         let stages: [(&str, &TextureView, &RenderPipeline, &BindGroup, &[u32]); 3] = [
             (
                 "vol_light_march",
@@ -686,9 +740,7 @@ impl ViewNode for VolLightNode {
             ),
         ];
         for (label, destination, pipeline, bind, offsets) in stages {
-            let mut pass = context
-                .command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
+            let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(RenderPassColorAttachment {
                         view: destination,
@@ -700,11 +752,19 @@ impl ViewNode for VolLightNode {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-            let span = diagnostics.pass_span(&mut pass, label);
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind, offsets);
-            pass.draw(0..3, 0..1);
-            span.end(&mut pass);
+            let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, label);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+                &mut pass, pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+                &mut pass, 0, bind, offsets,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+                &mut pass,
+                0..3,
+                0..1,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(span, &mut pass);
         }
         Ok(())
     }

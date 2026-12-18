@@ -34,16 +34,28 @@
 //! [`drive_reflection`]) and, measured, it bought 1.7 %.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::{ClearColorConfig, PerspectiveProjection, RenderTarget};
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::camera::RenderTarget;
+use bevy::image::Image;
 use bevy::math::Mat3;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_resource::{
-    Buffer, BufferDescriptor, BufferUsages, Extent3d, TextureDimension, TextureFormat,
-    TextureUsages,
-};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use super::floor_share::FloorOnScreen;
 use super::WaterChunkInfo;
@@ -438,14 +450,17 @@ fn setup_reflection(
         chain2: images.add(super::mirror_chain::chain_image(size)),
         size,
     });
-    commands.insert_resource(WaterReflectBuffer(device.create_buffer(
-        &BufferDescriptor {
-            label: Some("water_reflect_params"),
-            size: std::mem::size_of::<WaterReflectData>() as u64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        },
-    )));
+    commands.insert_resource(WaterReflectBuffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("water_reflect_params"),
+                size: std::mem::size_of::<WaterReflectData>() as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        ),
+    ));
 }
 
 /// `$WOW_NO_REFLECT=1` — the reflection pass's kill switch, in the mould of `$WOW_NO_LIQUID` and
@@ -510,7 +525,7 @@ fn trace_surfaces() -> bool {
 /// An HDR colour target with an alpha channel — the same `Rgba16Float` the world camera renders,
 /// so the reflected colours arrive on the same scale the water is mixing them into.
 fn reflection_image(size: UVec2) -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: size.x.max(1),
             height: size.y.max(1),
@@ -1339,8 +1354,7 @@ pub(super) fn drive_reflection(
         Projection::Perspective(p) => p.fov,
         _ => PerspectiveProjection::default().fov,
     };
-    let aspect = camera
-        .physical_target_size()
+    let aspect = renderer_feeder::RendererFeeder::camera_physical_target_size(camera)
         .map_or(16.0 / 9.0, |s| s.x as f32 / s.y.max(1) as f32);
     let Some((plane, lowest_visible, second)) = plane_near(
         eye_pos,
@@ -1377,9 +1391,10 @@ pub(super) fn drive_reflection(
     // Half the main view, and re-made when that moves (render scale moves it too). A new asset
     // rather than a resize in place, which is how the world backdrop does the same job — the
     // materials are re-pointed at it by `restamp_reflection_target`.
-    let want = camera.physical_target_size().map_or(reflect.size, |s| {
-        (s / reflect_downscale()).max(UVec2::splat(64))
-    });
+    let want = renderer_feeder::RendererFeeder::camera_physical_target_size(camera)
+        .map_or(reflect.size, |s| {
+            (s / reflect_downscale()).max(UVec2::splat(64))
+        });
     if want != reflect.size {
         reflect.image = images.add(reflection_image(want));
         reflect.image2 = images.add(reflection_image(want));
@@ -1492,7 +1507,12 @@ fn upload_reflect(
     let (Some(buffer), Some(data)) = (buffer, data) else {
         return;
     };
-    queue.write_buffer(&buffer.0, 0, bytemuck::cast_slice(&data.0));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
+        &buffer.0,
+        0,
+        bytemuck::cast_slice(&data.0),
+    );
     // The rect row's one writer: the rectangle is computed after visibility, which runs after
     // `drive_reflection`, so it is current only here. The same queue's later write lands over the
     // zeros the block carries in that row.
@@ -1504,7 +1524,8 @@ fn upload_reflect(
             r.max.y as f32,
         ]
     });
-    queue.write_buffer(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
         &buffer.0,
         (LOOK_WATER_RECT * 4) as u64,
         bytemuck::cast_slice(&r),
@@ -1514,7 +1535,8 @@ fn upload_reflect(
     // and the plane pass's images, which this frame did not build.
     let floor = floor.map_or_else(FloorOnScreen::default, |f| *f);
     let on = [f32::from(floor.occluded)];
-    queue.write_buffer(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
         &buffer.0,
         ((LOOK_QUALITY + 1) * 4) as u64,
         bytemuck::cast_slice(&on),

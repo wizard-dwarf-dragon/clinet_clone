@@ -872,10 +872,14 @@ fn debug_select_shot(
     if entered_at.elapsed(&time) < at {
         return;
     }
-    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+
     commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(out.clone()));
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(),
+        )
+        .observe(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(out.clone()),
+        );
     info!("char select: shot instrument writing {out}");
     *done = true;
 }

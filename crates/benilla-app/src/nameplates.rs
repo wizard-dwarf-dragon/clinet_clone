@@ -21,7 +21,11 @@
 
 use std::collections::HashMap;
 
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::InheritedVisibility;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
@@ -205,7 +209,8 @@ const BAKE_PX: f32 = 36.0;
 /// into the layout cell (the `[0x17c]` load param), as in the 2-D path.
 fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String]) -> Mesh {
     use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::{Indices, PrimitiveTopology};
+    use bevy::mesh::Indices;
+    use bevy::mesh::PrimitiveTopology;
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
@@ -264,14 +269,22 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String]) -> Mesh {
         }
     }
     drop(e);
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     mesh
 }
 
@@ -374,7 +387,7 @@ pub(crate) fn drive_nameplates(
     let mut seen = bevy::ecs::entity::EntityHashSet::default();
     for (entity, net, guid, tf, store, is_self, drawn) in &units {
         // A name needs a drawn body; this precedes the ShouldShowName ladder.
-        if !drawn.is_none_or(|v| v.get()) {
+        if !drawn.is_none_or(|v| renderer_feeder::RendererFeeder::inherited_visibility_get(*v)) {
             continue;
         }
         // No distance cull: the name's update, cull and build (`0x6c6d40`, `0x6c6e00`,
@@ -529,7 +542,9 @@ pub(crate) fn drive_nameplates(
                         // Off layer 0, so the water's mirrored camera cannot draw it — a name is
                         // attached to the viewer's eye and has no reflection
                         // (`benilla_world::liquid::UNMIRRORED_RENDER_LAYER`).
-                        RenderLayers::layer(benilla_world::liquid::UNMIRRORED_RENDER_LAYER),
+                        renderer_feeder::RendererFeeder::render_layers_layer(
+                            benilla_world::liquid::UNMIRRORED_RENDER_LAYER,
+                        ),
                     ))
                     .id();
                 plates.live.insert(entity, (plate, lines, color));

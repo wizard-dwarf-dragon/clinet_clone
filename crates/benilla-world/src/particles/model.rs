@@ -9,7 +9,11 @@
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::M2Model;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::Visibility;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::model_render::{model_material, MaterialCache};

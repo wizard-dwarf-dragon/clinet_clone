@@ -3,7 +3,12 @@
 //! hide runs after [`super::ModelVisSet`] and wins on the self body.
 
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::InheritedVisibility;
+use bevy::camera::visibility::ViewVisibility;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Projection;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use super::{blend_index, kind_index, ModelKind, ModelPart};
@@ -198,7 +203,7 @@ pub(super) fn apply_model_visibility(
             let owner_hidden = !exterior
                 && card
                     .and_then(crate::billboard::BillboardCard::follows)
-                    .is_some_and(|o| matches!(card_owners.get(o), Ok(v) if !v.get()));
+                    .is_some_and(|o| matches!(card_owners.get(o), Ok(v) if !renderer_feeder::RendererFeeder::inherited_visibility_get(*v)));
 
             // `Inherited`, not `Visible`, so a hidden parent root still hides its children.
             let desired = if toggled_on
@@ -404,9 +409,12 @@ pub(super) fn trace_model_visibility(
              bound=[{cx:.1},{cy:.1},{cz:.1}] r={radius:.1} depth={depth:.1} \
              cam=[{px:.1},{py:.1},{pz:.1}]",
             label = object.label,
-            inh = inherited.get(),
+            inh = renderer_feeder::RendererFeeder::inherited_visibility_get(*inherited),
             // "-": a chain-only node, never drawn.
-            view = view.map_or("-".into(), |v| v.get().to_string()),
+            view = view.map_or("-".into(), |v| {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*v)
+                    .to_string()
+            }),
             ox = xf.translation().x,
             oy = xf.translation().y,
             oz = xf.translation().z,

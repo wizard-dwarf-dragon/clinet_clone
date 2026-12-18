@@ -6,6 +6,7 @@
 
 use bevy::camera::Projection;
 use bevy::ecs::system::SystemParam;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use crate::clouds::{occ1_moon, occ1_sun, CloudCoverage};
@@ -616,6 +617,8 @@ mod tests {
     use super::*;
     use crate::dev_state::DebugState;
     use crate::wmo_portal::CameraInteriorClaim;
+    use bevy::camera::PerspectiveProjection;
+    use bevy::prelude::StandardMaterial;
 
     /// The glare is placed from the moving camera's same-frame pose, under `SunPlugin`'s wiring.
     #[test]

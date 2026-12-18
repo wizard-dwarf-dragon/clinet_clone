@@ -53,8 +53,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use bevy::camera::visibility::ViewVisibility;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Capturing, Screenshot, ScreenshotCaptured};
+use bevy::render::view::screenshot::Capturing;
+use bevy::render::view::screenshot::ScreenshotCaptured;
 use bevy::time::TimeUpdateStrategy;
 
 use benilla_assets::coords::wow_to_bevy;
@@ -1435,7 +1437,7 @@ fn drive_capture(
             if !watch.in_flight {
                 watch.in_flight = true;
                 commands
-                    .spawn((Screenshot::primary_window(), StabilityShot))
+                    .spawn((<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(), StabilityShot))
                     .observe(watch_frame);
             }
             // A world still loading holds the settle at its first frame, and so does a
@@ -1581,8 +1583,8 @@ fn drive_capture(
             if aged {
                 let path = ctx.shot_path();
                 commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path.clone()));
+                    .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window())
+                    .observe(<active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path.clone()));
                 if ctx.burst > 0 {
                     info!(
                         "capture: effect aged, burst of {} shots {} steps apart; shot 0 at {:.6} \
@@ -1652,8 +1654,8 @@ fn drive_capture(
                 }
                 let path = ctx.shot_path();
                 commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path.clone()));
+                    .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window())
+                    .observe(<active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path.clone()));
                 if ctx.burst > 0 {
                     if let Some(scenario) = ctx.scenario {
                         if let Err(e) = write_poses(&ctx, &scenario) {
@@ -1688,8 +1690,8 @@ fn drive_capture(
             } else {
                 let path = ctx.shot_path();
                 commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path.clone()));
+                    .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window())
+                    .observe(<active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path.clone()));
                 info!(
                     "capture: burst shot {} at {:.6} s, writing {path}",
                     ctx.shot,
@@ -1762,7 +1764,7 @@ fn drive_capture(
                 });
                 // Submeshes, how many survived the cull, and the entity count.
                 let (submeshes, drawn) = census.parts.iter().fold((0usize, 0usize), |(n, d), v| {
-                    (n + 1, d + usize::from(v.get()))
+                    (n + 1, d + usize::from(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*v)))
                 });
                 let entity_count = census.entities.iter().len();
                 // CPU per frame across every thread, the load-robust metric.

@@ -21,28 +21,47 @@
 //! view's uniform offset is passed on every dispatch.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::camera::Camera;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d, texture_storage_2d, uniform_buffer,
-};
-use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
-    PipelineCache, SamplerBindingType, SamplerId, ShaderStages, ShaderType, StorageTextureAccess,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
-    UniformBuffer,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::ComputePassDescriptor;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerId;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureViewId;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ViewUniform, ViewUniformOffset, ViewUniforms};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::view::ViewUniform;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::view::ViewUniforms;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use bevy::shader::ShaderDefVal;
 
 use benilla_world::liquid::{WaterQuality, MIRROR2_LANES};
@@ -91,7 +110,7 @@ pub(crate) struct FloorOcc {
 /// water reads before the first dispatch.
 fn occl_images(size: UVec2) -> (Image, Image) {
     let make = |format: TextureFormat, texel: &[u8]| {
-        let mut image = Image::new_fill(
+        let mut image = renderer_feeder::RendererFeeder::image_new_fill(
             Extent3d {
                 width: size.x.max(1),
                 height: size.y.max(1),
@@ -127,7 +146,7 @@ fn drive_floor_occ(
     let Ok(camera) = cameras.single() else {
         return;
     };
-    let Some(px) = camera.physical_target_size() else {
+    let Some(px) = renderer_feeder::RendererFeeder::camera_physical_target_size(camera) else {
         return;
     };
     let want = ceil_div(px, occl_scale(occ.tier)).max(UVec2::ONE);
@@ -196,22 +215,26 @@ fn init_compute_pipelines(
     asset_server: Res<AssetServer>,
     cache: Res<PipelineCache>,
 ) {
-    let float = |filterable| texture_2d(TextureSampleType::Float { filterable });
-    let layout = BindGroupLayoutDescriptor::new(
+    let float = |filterable| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(
+            TextureSampleType::Float { filterable },
+        )
+    };
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "water_compute_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::COMPUTE,
             (
-                uniform_buffer::<ViewUniform>(true),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
                 float(false),
                 float(false),
                 float(false),
                 float(true),
-                sampler(SamplerBindingType::Filtering),
-                storage_buffer_read_only_sized(false, None),
-                texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                uniform_buffer::<OcclParams>(false),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<OcclParams>(false),
             ),
         ),
     );
@@ -219,7 +242,7 @@ fn init_compute_pipelines(
         "embedded://benilla_water/shaders/water_compute.wgsl",
     ));
     let occl = std::array::from_fn(|tier| {
-        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&cache, ComputePipelineDescriptor {
             label: Some("water_occl_plane".into()),
             layout: vec![layout.clone()],
             shader: shader.clone(),
@@ -319,12 +342,19 @@ fn prepare_water_compute(
     if origin.cmpge(end).any() {
         return;
     }
-    frame.params.set(OcclParams {
-        tile_origin: origin,
-        tile_end: end,
-        march: Vec4::new(f32::from(u8::from(gates.march)), 0.0, 0.0, 0.0),
-    });
-    frame.params.write_buffer(&device, &queue);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+        &mut frame.params,
+        OcclParams {
+            tile_origin: origin,
+            tile_end: end,
+            march: Vec4::new(f32::from(u8::from(gates.march)), 0.0, 0.0, 0.0),
+        },
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(
+        &mut frame.params,
+        &device,
+        &queue,
+    );
     frame.groups = ceil_div(end - origin, 8);
     frame.tier = occ.tier.min(2);
     frame.occl = true;
@@ -377,7 +407,9 @@ fn prepare_compute_bindings(
     else {
         return;
     };
-    let get = |h: &Handle<Image>| images.get(h);
+    let get = |h: &Handle<Image>| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(&images, h)
+    };
     let (Some(near), Some(far), Some(lin), Some(snapshot), Some(target), Some(col)) = (
         get(&hiz.image),
         get(&hiz.far),
@@ -389,41 +421,66 @@ fn prepare_compute_bindings(
         return;
     };
     let (Some(view_buffer), Some(view_binding)) = (
-        view_uniforms.uniforms.buffer(),
-        view_uniforms.uniforms.binding(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_buffer(
+            &view_uniforms.uniforms,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(
+            &view_uniforms.uniforms,
+        ),
     ) else {
         return;
     };
-    let (Some(params), Some(params_binding)) = (frame.params.buffer(), frame.params.binding())
-    else {
+    let (Some(params), Some(params_binding)) = (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_buffer(
+            &frame.params,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(
+            &frame.params,
+        ),
+    ) else {
         return;
     };
     let key = ComputeKey {
-        view_uniforms: view_buffer.id(),
-        hiz: near.texture_view.id(),
-        hiz_far: far.texture_view.id(),
-        lin: lin.texture_view.id(),
-        snapshot: snapshot.texture_view.id(),
-        sampler: snapshot.sampler.id(),
-        lanes: lanes.0.id(),
-        occl: target.texture_view.id(),
-        col: col.texture_view.id(),
-        params: params.id(),
+        view_uniforms: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(
+            view_buffer,
+        ),
+        hiz: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &near.texture_view,
+        ),
+        hiz_far: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &far.texture_view,
+        ),
+        lin: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &lin.texture_view,
+        ),
+        snapshot: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &snapshot.texture_view,
+        ),
+        sampler: <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler_id(
+            &snapshot.sampler,
+        ),
+        lanes: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&lanes.0),
+        occl: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &target.texture_view,
+        ),
+        col: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &col.texture_view,
+        ),
+        params: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(params),
     };
     if bindings.key == Some(key) {
         return;
     }
-    bindings.group = Some(device.create_bind_group(
-        "water_compute_bind",
-        &cache.get_bind_group_layout(&pipes.layout),
-        &BindGroupEntries::sequential((
+    bindings.group = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "water_compute_bind",
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, &pipes.layout),
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
             view_binding,
             &near.texture_view,
             &far.texture_view,
             &lin.texture_view,
             &snapshot.texture_view,
             &snapshot.sampler,
-            lanes.0.as_entire_binding(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&lanes.0),
             &target.texture_view,
             &col.texture_view,
             params_binding,
@@ -447,7 +504,7 @@ impl Node for WaterComputeNode {
         world: &World,
     ) -> Result<(), NodeRunError> {
         // Only for the world view: Core3d runs for the mirrors and the probe's cube faces too.
-        let view = graph.view_entity();
+        let view = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph);
         if world.get::<WaterWorldView>(view).is_none() {
             return Ok(());
         }
@@ -465,29 +522,36 @@ impl Node for WaterComputeNode {
         let occl = (
             world.get::<ViewUniformOffset>(view),
             bindings.group.as_ref(),
-            cache.get_compute_pipeline(pipes.occl[usize::from(frame.tier)]),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipes.occl[usize::from(frame.tier)]),
         );
         // `render/water_compute` on Vulkan and DX12: the perf journal's `gpu_water`.
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         let mut pass =
-            render_context
-                .command_encoder()
-                .begin_compute_pass(&ComputePassDescriptor {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_compute_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &ComputePassDescriptor {
                     label: Some("water_compute"),
                     timestamp_writes: None,
                 });
-        let timed = diagnostics.pass_span(&mut pass, "water_compute");
+        let timed = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_compute_pass(&diagnostics, &mut pass, "water_compute");
         // The cube first: nothing in this pass reads it, the water after it does.
         if frame.lut {
             super::sky_lut::dispatch_lut(&mut pass, world);
         }
         // Compiling, or the bind groups not built yet: the images keep their last answer.
         if let (true, (Some(offset), Some(group), Some(pipeline))) = (frame.occl, occl) {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[offset.offset]);
-            pass.dispatch_workgroups(frame.groups.x, frame.groups.y, 1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+                &mut pass, pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+                &mut pass,
+                0,
+                group,
+                &[offset.offset],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(&mut pass, frame.groups.x, frame.groups.y, 1);
         }
-        timed.end(&mut pass);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_compute_pass(
+            timed, &mut pass,
+        );
         Ok(())
     }
 }
@@ -521,7 +585,7 @@ pub(super) fn register(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, WaterComputeNode>(&mut *render_app
         .init_resource::<ComputeFrame>()
         .init_resource::<ComputeBindings>()
         .add_systems(bevy::render::RenderStartup, init_compute_pipelines)
@@ -531,12 +595,9 @@ pub(super) fn register(app: &mut App) {
                 prepare_water_compute.in_set(RenderSystems::PrepareResources),
                 prepare_compute_bindings.in_set(RenderSystems::PrepareBindGroups),
             ),
-        )
-        .add_render_graph_node::<WaterComputeNode>(Core3d, WaterComputeLabel)
+        ), Core3d, WaterComputeLabel)
         // After both the pyramids and the snapshot it reads, before the water reads its images.
-        .add_render_graph_edges(Core3d, (WaterHizLabel, WaterComputeLabel))
-        .add_render_graph_edges(Core3d, (WaterSceneColorLabel, WaterComputeLabel))
-        .add_render_graph_edges(Core3d, (WaterComputeLabel, Node3d::MainTransparentPass));
+        , Core3d, (WaterHizLabel, WaterComputeLabel)), Core3d, (WaterSceneColorLabel, WaterComputeLabel)), Core3d, (WaterComputeLabel, Node3d::MainTransparentPass));
 }
 
 #[cfg(test)]

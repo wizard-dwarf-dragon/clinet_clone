@@ -17,10 +17,15 @@
 //! The camera's logical viewport must not move with it ([`render_target_for`]).
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::Camera;
 use bevy::camera::RenderTarget;
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
 use bevy::window::PrimaryWindow;
 
 use crate::ui_pass::PlayerUiCamera;
@@ -112,7 +117,7 @@ impl WorldBackdrop {
 /// A fresh size-carrier at `size` physical px: one byte a pixel, a render attachment only, its CPU
 /// copy dropped once the render world has it.
 fn new_world_target(size: UVec2) -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: size.x.max(1),
             height: size.y.max(1),
@@ -274,7 +279,6 @@ impl Plugin for WorldBackdropPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::image::TextureFormatPixelInfo as _;
 
     /// One byte a pixel, a render attachment, never sampled.
     #[test]
@@ -282,9 +286,17 @@ mod tests {
         let image = new_world_target(UVec2::new(320, 200));
         assert_eq!(image.texture_descriptor.format, TextureFormat::R8Unorm);
         let usage = image.texture_descriptor.usage;
-        assert!(usage.contains(TextureUsages::RENDER_ATTACHMENT));
         assert!(
-            !usage.contains(TextureUsages::TEXTURE_BINDING),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+                &usage,
+                TextureUsages::RENDER_ATTACHMENT
+            )
+        );
+        assert!(
+            !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+                &usage,
+                TextureUsages::TEXTURE_BINDING
+            ),
             "nothing samples the world's target: the UI camera's ground pass reads the view's \
              main texture, not this image"
         );
@@ -379,7 +391,10 @@ mod tests {
         assert_eq!(image.texture_descriptor.size.height, 1);
         assert_eq!(
             image.data.as_ref().map(Vec::len),
-            TextureFormat::R8Unorm.pixel_size().ok()
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_pixel_size(
+                &TextureFormat::R8Unorm
+            )
+            .ok()
         );
     }
 

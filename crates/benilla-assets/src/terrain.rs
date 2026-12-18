@@ -5,12 +5,16 @@
 //! one mip-0 size, so a tile uploads its layers as S3TC blocks only when all of them can.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{Image, ImageSampler};
+use bevy::image::Image;
+use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
-    TextureViewDimension,
-};
+
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDataOrder;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
 use formats::{BlpMipChain, BlpTexels};
 
 /// Every layer's edge in the tile array; Elwynn's ground BLPs are natively 256² with 8 mips.
@@ -356,7 +360,7 @@ pub(crate) fn alpha_array_image(size: u32, layer_count: u32, rgba: Vec<u8>) -> I
 /// main-side, so no main-world copy stays resident.
 fn array_image(size: u32, layer_count: u32, format: TextureFormat) -> Image {
     // `new_uninit`, not `new`, which would allocate a mip-0 dummy per tile; the caller sets `data`.
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: size,
             height: size,

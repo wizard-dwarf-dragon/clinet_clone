@@ -5,8 +5,12 @@ use bevy::animation::animatable::Animatable;
 use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
 use bevy::animation::{animated_field, AnimationClip, AnimationTargetId};
 use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
 use bevy::math::Mat3;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
+use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use formats::{
     BillboardKind, BoneScaleAnim, CharSkinSlot, M2Attachment, ModelAnimation, ModelBlend,
@@ -139,12 +143,28 @@ pub fn submesh_positions(sub: &RenderSubmesh) -> impl Iterator<Item = Vec3> + '_
 
 fn build_submesh_mesh(sub: &RenderSubmesh, usages: RenderAssetUsages) -> Mesh {
     let positions: Vec<[f32; 3]> = submesh_positions(sub).map(|p| p.to_array()).collect();
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usages);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
-    mesh.insert_indices(Indices::U32(sub.indices.clone()));
+    let mut mesh =
+        renderer_feeder::RendererFeeder::mesh_new(PrimitiveTopology::TriangleList, usages);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_UV_0,
+        sub.uvs.clone(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(
+        &mut mesh,
+        Indices::U32(sub.indices.clone()),
+    );
     if sub.vertex_colors.len() == sub.positions.len() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sub.vertex_colors.clone());
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_COLOR,
+            sub.vertex_colors.clone(),
+        );
     }
     if sub.normals.len() == sub.positions.len() {
         // Deviation: a card authored facing away from the viewer is lit on the face it presents,
@@ -159,9 +179,13 @@ fn build_submesh_mesh(sub: &RenderSubmesh, usages: RenderAssetUsages) -> Mesh {
                 if flip { -b } else { b }.to_array()
             })
             .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_NORMAL,
+            normals,
+        );
     } else {
-        mesh.compute_normals();
+        renderer_feeder::RendererFeeder::mesh_compute_normals(&mut mesh);
     }
     mesh
 }
@@ -170,14 +194,14 @@ fn build_submesh_mesh(sub: &RenderSubmesh, usages: RenderAssetUsages) -> Mesh {
 /// `ATTRIBUTE_JOINT_INDEX`, whose presence in a layout forces Bevy's own skinning: this id makes
 /// `WowModelExt::specialize` compile the `WOW_RIG_SKIN` path, which reads our own palette.
 pub const ATTRIBUTE_WOW_JOINT_INDEX: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_JointIndex",
         988_540_917,
         bevy::render::render_resource::VertexFormat::Uint16x4,
     );
 /// The skinned mesh's per-vertex joint weights, normalized, at shader location 11.
 pub const ATTRIBUTE_WOW_JOINT_WEIGHT: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_JointWeight",
         988_540_918,
         bevy::render::render_resource::VertexFormat::Float32x4,
@@ -186,7 +210,7 @@ pub const ATTRIBUTE_WOW_JOINT_WEIGHT: bevy::mesh::MeshVertexAttribute =
 /// A merged blob's per-vertex fade sphere (world centre, fade radius), the same on every vertex
 /// of one placement, from which `wow_model.wgsl` fades each placement. Shader location 12.
 pub const ATTRIBUTE_WOW_FADE_SPHERE: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_FadeSphere",
         988_540_919,
         bevy::render::render_resource::VertexFormat::Float32x4,
@@ -203,11 +227,13 @@ pub fn submesh_to_static_mesh(sub: &RenderSubmesh) -> Mesh {
 pub fn submesh_to_skinned_mesh(sub: &RenderSubmesh) -> Mesh {
     let mut mesh = build_submesh_mesh(sub, RenderAssetUsages::default());
     if sub.joints.len() == sub.positions.len() && !sub.joints.is_empty() {
-        mesh.insert_attribute(
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             ATTRIBUTE_WOW_JOINT_INDEX,
             VertexAttributeValues::Uint16x4(sub.joints.clone()),
         );
-        mesh.insert_attribute(
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             ATTRIBUTE_WOW_JOINT_WEIGHT,
             VertexAttributeValues::Float32x4(sub.weights.clone()),
         );
@@ -707,18 +733,34 @@ pub fn merged_static_mesh_faded(
         ));
         indices.extend(sub.indices.iter().map(|i| base + i));
     }
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
     if any_colors {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_COLOR,
+            colors,
+        );
     }
-    mesh.insert_attribute(ATTRIBUTE_WOW_FADE_SPHERE, fade);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        ATTRIBUTE_WOW_FADE_SPHERE,
+        fade,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     // Recentre on the union-AABB centre; with no vertices (`mn > mx`) the centre is the origin.
     let center = if mn.x > mx.x {
         Vec3::ZERO
@@ -727,7 +769,10 @@ pub fn merged_static_mesh_faded(
     };
     if center != Vec3::ZERO {
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            renderer_feeder::RendererFeeder::mesh_attribute_mut(
+                &mut mesh,
+                Mesh::ATTRIBUTE_POSITION,
+            )
         else {
             unreachable!("positions were just inserted as Float32x3");
         };

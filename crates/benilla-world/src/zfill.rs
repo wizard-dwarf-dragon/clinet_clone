@@ -16,6 +16,8 @@
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::model_fade::FadeMaterials;

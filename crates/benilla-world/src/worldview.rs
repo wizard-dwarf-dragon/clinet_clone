@@ -3,9 +3,10 @@
 //! so a game concept wired back into the engine breaks it. A crate boundary alone cannot hold that
 //! line: two Bevy systems couple through a runtime resource with no symbol crossing between them.
 
-use bevy::camera::{PerspectiveProjection, Projection};
+use bevy::camera::PerspectiveProjection;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 use bevy::render::view::Hdr;
 use bevy::window::{CursorGrabMode, PrimaryWindow};
@@ -252,8 +253,8 @@ fn shoot_and_exit(
             let path = std::env::var("WOW_WORLDVIEW_SHOT").unwrap_or_default();
             info!("worldview: writing {path}");
             commands
-                .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
-                .observe(bevy::render::view::screenshot::save_to_disk(path));
+                .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window())
+                .observe(<active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path));
             *fired_at = Some(time.elapsed_secs());
         }
         Some(t) if time.elapsed_secs() >= t + 2.0 => {
@@ -305,12 +306,14 @@ fn spawn_view_camera(mut commands: Commands, msaa: Res<crate::view::MsaaSetting>
         Camera3d::default(),
         crate::view::WorldCamera,
         msaa.level(),
-        Projection::from(PerspectiveProjection {
-            far,
-            near: NEAR,
-            fov: FOVY,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            PerspectiveProjection {
+                far,
+                near: NEAR,
+                fov: FOVY,
+                ..default()
+            },
+        ),
         Hdr,
         Tonemapping::None,
         crate::ffx_glow::FfxGlow::WORLD,

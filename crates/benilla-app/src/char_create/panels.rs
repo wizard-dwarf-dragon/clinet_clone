@@ -2,6 +2,8 @@
 //! faction-tinted `TextPanel-Border` backdrop with a header icon, scrollable text and a
 //! `GlueScrollFrameTemplate` scrollbar.
 
+use bevy::camera::visibility::Visibility;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::ui_render::ui_material::MaterialNode;

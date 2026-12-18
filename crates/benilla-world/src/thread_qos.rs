@@ -5,7 +5,9 @@
 //! is a no-op off macOS.
 
 use bevy::prelude::*;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 /// The QoS classes used here, as Darwin's `qos_class_t`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

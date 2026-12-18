@@ -76,6 +76,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "active-renderer"
+version = "0.2.0"
+dependencies = [
+ "bevy-adapter",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -489,6 +496,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "benilla-app"
 version = "0.2.0"
 dependencies = [
+ "active-renderer",
  "ahash",
  "anyhow",
  "arboard",
@@ -526,6 +534,7 @@ dependencies = [
  "regex",
  "render-records",
  "renderer",
+ "renderer-feeder",
  "rfd",
  "rtrb",
  "serde",
@@ -544,6 +553,7 @@ dependencies = [
 name = "benilla-assets"
 version = "0.2.0"
 dependencies = [
+ "active-renderer",
  "anyhow",
  "bevy",
  "formats",
@@ -552,7 +562,10 @@ dependencies = [
  "naga",
  "naga_oil",
  "render-records",
+ "renderer",
+ "renderer-feeder",
  "serde",
+ "wgpu",
 ]
 
 [[package]]
@@ -583,6 +596,7 @@ dependencies = [
 name = "benilla-water"
 version = "0.2.0"
 dependencies = [
+ "active-renderer",
  "adt",
  "anyhow",
  "benilla-assets",
@@ -593,6 +607,8 @@ dependencies = [
  "formats",
  "naga",
  "naga_oil",
+ "renderer",
+ "renderer-feeder",
  "rustfft",
 ]
 
@@ -600,6 +616,7 @@ dependencies = [
 name = "benilla-world"
 version = "0.2.0"
 dependencies = [
+ "active-renderer",
  "avian3d",
  "benilla-assets",
  "bevy",
@@ -612,6 +629,8 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "render-records",
  "renderer",
+ "renderer-feeder",
+ "wgpu",
  "wmo",
 ]
 
@@ -630,8 +649,15 @@ name = "bevy-adapter"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "bevy_egui",
+ "bytemuck",
+ "image",
+ "indexmap",
+ "naga",
+ "naga_oil",
  "render-records",
  "renderer",
+ "wgpu",
 ]
 
 [[package]]
@@ -5738,7 +5764,25 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "renderer"
 version = "0.2.0"
 dependencies = [
+ "bevy",
+ "bevy_egui",
+ "bytemuck",
+ "image",
+ "indexmap",
+ "naga",
+ "naga_oil",
  "render-records",
+ "wgpu",
+]
+
+[[package]]
+name = "renderer-feeder"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "bevy_egui",
+ "image",
+ "wgpu",
 ]
 
 [[package]]

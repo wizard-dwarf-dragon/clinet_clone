@@ -1,8 +1,8 @@
 //! The live probe shot: a screenshot or adjacent-frame burst of a connected run, gated on a live
 //! avatar (a ghost renders through the death filter) and on the subject being in frame.
 
+use bevy::camera::Camera;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use benilla_protocol::guid;
 
@@ -135,7 +135,8 @@ fn fire_live_shot(
             return;
         };
         let cam_tf = GlobalTransform::from(*cam_pose);
-        let viewport = cam.logical_viewport_size().unwrap_or(Vec2::ZERO);
+        let viewport = renderer_feeder::RendererFeeder::camera_logical_viewport_size(cam)
+            .unwrap_or(Vec2::ZERO);
         let want_lc = want.to_lowercase();
         // `resolve` sends the name query on a miss, so scanning fills the cache within frames.
         let mut found: Option<(String, f32, Vec2)> = None;
@@ -159,7 +160,11 @@ fn fire_live_shot(
             if !name.to_lowercase().contains(&want_lc) || dist > shot.require_dist {
                 continue;
             }
-            let Ok(screen) = cam.world_to_viewport(&cam_tf, tf.translation) else {
+            let Ok(screen) = renderer_feeder::RendererFeeder::camera_world_to_viewport(
+                cam,
+                &cam_tf,
+                tf.translation,
+            ) else {
                 continue; // behind the camera
             };
             if screen.x < 0.0 || screen.y < 0.0 || screen.x > viewport.x || screen.y > viewport.y {
@@ -205,8 +210,12 @@ fn fire_live_shot(
     }
     let path = burst_path(&shot.out, shot.taken, shot.count);
     commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path.clone()));
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(),
+        )
+        .observe(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path.clone()),
+        );
     shot.taken += 1;
     shot.next_at = time.elapsed_secs() + shot.every;
     if shot.count > 1 {

@@ -22,6 +22,7 @@
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{M2Model, WmoModel};
 use benilla_protocol::EntityKind;
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use crate::net::NetEntity;

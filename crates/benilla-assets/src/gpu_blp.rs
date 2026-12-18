@@ -6,7 +6,8 @@
 
 use std::sync::OnceLock;
 
-use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+use bevy::image::CompressedImageFormatSupport;
+use bevy::image::CompressedImageFormats;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use formats::{BlpMipChain, BlpTexels};
@@ -40,7 +41,7 @@ impl Plugin for BlpGpuSupportPlugin {
         let device_can = app
             .world()
             .get_resource::<CompressedImageFormatSupport>()
-            .is_some_and(|s| s.0.contains(CompressedImageFormats::BC));
+            .is_some_and(|s| <active_renderer::ActiveRenderer as ::renderer::Renderer>::compressed_image_formats_contains(&s.0, CompressedImageFormats::BC));
         let supported = device_can && !forced_off;
         publish_bc_support(supported);
         // At `info`, so a player's log says which texture lane the run is on.

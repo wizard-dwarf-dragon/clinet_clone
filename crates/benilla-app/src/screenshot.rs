@@ -18,7 +18,7 @@
 //! capture keys are not built.
 
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::view::screenshot::ScreenshotCaptured;
 use bevy::tasks::IoTaskPool;
 
 use benilla_ui::script::UiScript;
@@ -99,7 +99,7 @@ fn ask_for_captures(
 ) {
     for _ in 0..std::mem::take(&mut state.pending) {
         commands
-            .spawn(Screenshot::primary_window())
+            .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window())
             .observe(write_capture);
     }
     if let Some(mut script) = script {
@@ -119,15 +119,16 @@ fn write_capture(captured: On<ScreenshotCaptured>, mut state: ResMut<ScreenshotS
     let path = dir.join(state.next_name(benilla_ui::civil::unix_seconds()));
 
     // Drop alpha: on an HDR target it carries brightness, not opacity.
-    let dynamic = match captured.image.clone().try_into_dynamic() {
-        Ok(img) => img.to_rgb8(),
-        Err(e) => {
-            let _ = state
-                .tx
-                .send(Outcome::Failed(format!("unreadable frame: {e}")));
-            return;
-        }
-    };
+    let dynamic =
+        match renderer_feeder::RendererFeeder::image_try_into_dynamic(captured.image.clone()) {
+            Ok(img) => img.to_rgb8(),
+            Err(e) => {
+                let _ = state
+                    .tx
+                    .send(Outcome::Failed(format!("unreadable frame: {e}")));
+                return;
+            }
+        };
 
     let tx = state.tx.clone();
     IoTaskPool::get()
@@ -227,7 +228,7 @@ mod tests {
         );
         assert_eq!(
             app.world_mut()
-                .query::<&Screenshot>()
+                .query::<&bevy::render::view::screenshot::Screenshot>()
                 .iter(app.world())
                 .count(),
             1,
@@ -237,7 +238,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world_mut()
-                .query::<&Screenshot>()
+                .query::<&bevy::render::view::screenshot::Screenshot>()
                 .iter(app.world())
                 .count(),
             1

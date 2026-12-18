@@ -5,30 +5,82 @@
 //! the player-UI camera claims ([`FfxBackdrop`]) runs only the filter passes, and the UI camera
 //! draws its combine.
 
-use bevy::core_pipeline::core_2d::graph::{Core2d, Node2d};
+use bevy::core_pipeline::core_2d::graph::Core2d;
+use bevy::core_pipeline::core_2d::graph::Node2d;
 use bevy::core_pipeline::core_2d::Transparent2d;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::ecs::query::QueryItem;
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-};
-use bevy::render::render_phase::{TrackedRenderPass, ViewSortedRenderPhases};
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d, uniform_buffer_sized,
-};
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_phase::ViewSortedRenderPhases;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CommandEncoderDescriptor;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DepthBiasState;
+use bevy::render::render_resource::DepthStencilState;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipeline;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::StencilState;
+use bevy::render::render_resource::StoreOp;
+use bevy::render::render_resource::TextureDataOrder;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::sync_world::MainEntity;
-use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
-use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::texture::CachedTexture;
+use bevy::render::texture::GpuImage;
+use bevy::render::texture::TextureCache;
+use bevy::render::view::ExtractedView;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use wgpu::TextureDescriptor;
 
 use crate::final_pass::FinalPassTarget;
 use crate::view::WorldCamera;
@@ -433,7 +485,7 @@ impl SpecializedRenderPipeline for FfxCombinePipeline {
             } else {
                 self.layout.clone()
             }],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs,
@@ -473,85 +525,91 @@ fn init_pipelines(
         "embedded://benilla_world/shaders/ffx_glow.wgsl",
     ));
     // Filter passes bind (tex, sampler); the combine adds the blur, the uniform and the wave LUT.
-    let layout_filter = BindGroupLayoutDescriptor::new(
+    let layout_filter = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ffx_glow_filter_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
-    let layout_combine = BindGroupLayoutDescriptor::new(
+    let layout_combine = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ffx_glow_combine_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer_sized(false, Some(std::num::NonZero::new(32).unwrap())),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, Some(std::num::NonZero::new(32).unwrap())),
                 // In every combine's layout, dry included, so both entries share one bind group.
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
-    let layout_combine_uw = BindGroupLayoutDescriptor::new(
+    let layout_combine_uw = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ffx_glow_combine_uw_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
             (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_2d(TextureSampleType::Float { filterable: true })),
+                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
+                (1, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
+                (2, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
                 (
                     3,
-                    uniform_buffer_sized(false, Some(std::num::NonZero::new(32).unwrap())),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, Some(std::num::NonZero::new(32).unwrap())),
                 ),
-                (4, texture_2d(TextureSampleType::Float { filterable: true })),
-                (5, sampler(SamplerBindingType::Filtering)),
+                (4, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
+                (5, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
                 (
                     6,
-                    uniform_buffer_sized(false, Some(std::num::NonZero::new(512).unwrap())),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, Some(std::num::NonZero::new(512).unwrap())),
                 ),
                 (
                     7,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
             ),
         ),
     );
-    let layout_filter_water = BindGroupLayoutDescriptor::new(
+    let layout_filter_water = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ffx_glow_filter_water_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
             (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (8, storage_buffer_read_only_sized(false, None)),
+                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
+                (1, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
+                (8, <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        ..Default::default()
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                ..Default::default()
+            },
+        );
     // Linear, so the reference's 128-texel sine samples as a smooth wave; repeat, past 1.0.
-    let wave_sampler = render_device.create_sampler(&SamplerDescriptor {
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        address_mode_u: AddressMode::Repeat,
-        address_mode_v: AddressMode::Repeat,
-        ..Default::default()
-    });
-    let wave_view = render_device
-        .create_texture_with_data(
-            &render_queue,
+    let wave_sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                address_mode_u: AddressMode::Repeat,
+                address_mode_v: AddressMode::Repeat,
+                ..Default::default()
+            },
+        );
+    let wave_view = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_texture_with_data(&render_device, &render_queue,
             &TextureDescriptor {
                 label: Some("ffx_glow_wave_lut"),
                 size: Extent3d {
@@ -569,8 +627,7 @@ fn init_pipelines(
             },
             TextureDataOrder::LayerMajor,
             &wave_lut_texels(),
-        )
-        .create_view(&TextureViewDescriptor::default());
+        ), &TextureViewDescriptor::default());
     let pipeline = |label: &'static str,
                     layout: &BindGroupLayoutDescriptor,
                     entry: &'static str|
@@ -578,7 +635,7 @@ fn init_pipelines(
         RenderPipelineDescriptor {
             label: Some(label.into()),
             layout: vec![layout.clone()],
-            vertex: fullscreen_shader.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen_shader),
             fragment: Some(FragmentState {
                 shader: shader.clone(),
                 shader_defs: if entry == "fs_downsample_water" {
@@ -596,14 +653,14 @@ fn init_pipelines(
             ..default()
         }
     };
-    let downsample = pipeline_cache.queue_render_pipeline(pipeline(
+    let downsample = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline(
         "ffx_glow_downsample",
         &layout_filter,
         "fs_downsample",
     ));
     // Queued only while the preview's glow runs.
     let downsample_water = if benilla_assets::preview::on(benilla_assets::preview::GLOW) {
-        pipeline_cache.queue_render_pipeline(pipeline(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline(
             "ffx_glow_downsample_water",
             &layout_filter_water,
             "fs_downsample_water",
@@ -612,9 +669,9 @@ fn init_pipelines(
         downsample
     };
     let gauss_h =
-        pipeline_cache.queue_render_pipeline(pipeline("ffx_glow_h", &layout_filter, "fs_gauss_h"));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("ffx_glow_h", &layout_filter, "fs_gauss_h"));
     let gauss_v =
-        pipeline_cache.queue_render_pipeline(pipeline("ffx_glow_v", &layout_filter, "fs_gauss_v"));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("ffx_glow_v", &layout_filter, "fs_gauss_v"));
     let combine = FfxCombinePipeline {
         layout: layout_combine.clone(),
         layout_uw: layout_combine_uw.clone(),
@@ -719,8 +776,7 @@ impl CombineSpecializer<'_> {
         inside_2d: Option<u32>,
     ) -> FfxCombinePair {
         let mut key = |wave, improved, water| {
-            self.cache.specialize(
-                &self.pipeline_cache,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut self.cache, &self.pipeline_cache,
                 &self.pipelines.combine,
                 FfxCombineKey {
                     format,
@@ -778,7 +834,8 @@ fn prepare_textures(
         let combine = (!claims.0.contains(&entity)).then_some(own);
         // ¼ of the viewport, each side at least 8, as the reference sizes its targets (`0x6cdb40`).
         let mut tex = |label: &'static str, w: u32, h: u32| {
-            texture_cache.get(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cache_get(
+                &mut texture_cache,
                 &render_device,
                 TextureDescriptor {
                     label: Some(label),
@@ -800,38 +857,49 @@ fn prepare_textures(
         let quarter_b = tex("ffx_glow_quarter_b", vp.x / 4, vp.y / 4);
         // The cache returns the same textures while the viewport holds: rebuild only on a change.
         if existing.is_some_and(|t| {
-            t.quarter_a.texture.id() == quarter_a.texture.id()
-                && t.quarter_b.texture.id() == quarter_b.texture.id()
-                && t.combine.as_ref().map(|c| c.format) == combine.as_ref().map(|c| c.format)
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                &t.quarter_a.texture,
+            ) == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                &quarter_a.texture,
+            ) && <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                &t.quarter_b.texture,
+            ) == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                &quarter_b.texture,
+            ) && t.combine.as_ref().map(|c| c.format) == combine.as_ref().map(|c| c.format)
         }) {
             continue;
         }
         let pipelines = &specializer.pipelines;
-        let layout_filter = specializer
-            .pipeline_cache
-            .get_bind_group_layout(&pipelines.layout_filter);
-        let gauss_h_bind = render_device.create_bind_group(
-            "ffx_glow_gauss_h",
+        let layout_filter = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&specializer
+            .pipeline_cache, &pipelines.layout_filter);
+        let gauss_h_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_gauss_h",
             &layout_filter,
-            &BindGroupEntries::sequential((&quarter_a.default_view, &pipelines.sampler)),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((&quarter_a.default_view, &pipelines.sampler)),
         );
-        let gauss_v_bind = render_device.create_bind_group(
-            "ffx_glow_gauss_v",
+        let gauss_v_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_gauss_v",
             &layout_filter,
-            &BindGroupEntries::sequential((&quarter_b.default_view, &pipelines.sampler)),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((&quarter_b.default_view, &pipelines.sampler)),
         );
-        let gain_buf = render_device.create_buffer(&BufferDescriptor {
-            label: Some("ffx_glow_gain"),
-            size: 32,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let uw_buf = render_device.create_buffer(&BufferDescriptor {
-            label: Some("ffx_glow_underwater"),
-            size: 512,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let gain_buf =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+                &render_device,
+                &BufferDescriptor {
+                    label: Some("ffx_glow_gain"),
+                    size: 32,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+        let uw_buf =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+                &render_device,
+                &BufferDescriptor {
+                    label: Some("ffx_glow_underwater"),
+                    size: 512,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
         commands.entity(entity).insert(FfxGlowTextures {
             quarter_a,
             quarter_b,
@@ -938,13 +1006,13 @@ impl ViewNode for FfxGlowNode {
         let improved = uw_depth.is_some();
         let water = water_glow.is_some();
         let (Some(downsample), Some(gauss_h), Some(gauss_v)) = (
-            pipeline_cache.get_render_pipeline(if water {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, if water {
                 pipelines.downsample_water
             } else {
                 pipelines.downsample
             }),
-            pipeline_cache.get_render_pipeline(pipelines.gauss_h),
-            pipeline_cache.get_render_pipeline(pipelines.gauss_v),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, pipelines.gauss_h),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, pipelines.gauss_v),
         ) else {
             return Ok(()); // pipelines still compiling: the frame draws un-glowed
         };
@@ -955,7 +1023,7 @@ impl ViewNode for FfxGlowNode {
             Some(pair) => {
                 // The pass-list swap (`0x6cc630`): the two lists differ only in the combine.
                 let Some(combine) =
-                    pipeline_cache.get_render_pipeline(pair.armed(wave, improved, water))
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, pair.armed(wave, improved, water))
                 else {
                     return Ok(());
                 };
@@ -964,30 +1032,28 @@ impl ViewNode for FfxGlowNode {
         };
         let source = out
             .as_ref()
-            .map_or(view_target.main_texture_view(), |(_, out)| out.source);
-        let render_device = render_context.render_device().clone();
-        let diagnostics = render_context.diagnostic_recorder();
+            .map_or(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(view_target), |(_, out)| out.source);
+        let render_device = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context).clone();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
 
         // The combines read the blur only through `w` (`x`) and the haze (`z`); with both zero the
         // filter passes are skipped, and the stale, finite ¼-res target is multiplied by zero.
         let blur_read = uniform[0] != 0.0 || uniform[2] != 0.0;
         if blur_read {
-            let layout_filter = pipeline_cache.get_bind_group_layout(&pipelines.layout_filter);
+            let layout_filter = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_filter);
             // Per frame: a `Write` view flips its main texture per call ([`FfxGlowTextures`]).
             let down_bind = match &water_glow {
-                Some((buf, ..)) => render_device.create_bind_group(
-                    "ffx_glow_down_quarter_water",
-                    &pipeline_cache.get_bind_group_layout(&pipelines.layout_filter_water),
-                    &BindGroupEntries::with_indices((
+                Some((buf, ..)) => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_down_quarter_water",
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_filter_water),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                         (0, source),
                         (1, &pipelines.sampler),
-                        (8, buf.as_entire_binding()),
+                        (8, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(buf)),
                     )),
                 ),
-                None => render_device.create_bind_group(
-                    "ffx_glow_down_quarter",
+                None => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_down_quarter",
                     &layout_filter,
-                    &BindGroupEntries::sequential((source, &pipelines.sampler)),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((source, &pipelines.sampler)),
                 ),
             };
 
@@ -1015,9 +1081,7 @@ impl ViewNode for FfxGlowNode {
             ];
             for (label, pipeline, bind, dst) in filter_passes {
                 let mut pass =
-                    render_context
-                        .command_encoder()
-                        .begin_render_pass(&RenderPassDescriptor {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                             label: Some(label),
                             color_attachments: &[Some(RenderPassColorAttachment {
                                 view: dst,
@@ -1029,11 +1093,17 @@ impl ViewNode for FfxGlowNode {
                             timestamp_writes: None,
                             occlusion_query_set: None,
                         });
-                let span = diagnostics.pass_span(&mut pass, label);
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, bind, &[]);
-                pass.draw(0..3, 0..1);
-                span.end(&mut pass);
+                let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, label);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+                    &mut pass, pipeline,
+                );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(&mut pass, 0, bind, &[]);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+                    &mut pass,
+                    0..3,
+                    0..1,
+                );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(span, &mut pass);
             }
         }
 
@@ -1041,7 +1111,8 @@ impl ViewNode for FfxGlowNode {
             return Ok(()); // claimed: the combine is the UI camera's pass
         };
         // Written by whichever node runs the combine: this one, or the backdrop node when claimed.
-        world.resource::<RenderQueue>().write_buffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            world.resource::<RenderQueue>(),
             &textures.gain_buf,
             0,
             bytemuck::cast_slice(&uniform),
@@ -1049,38 +1120,37 @@ impl ViewNode for FfxGlowNode {
         // The combine into the view's output, bound per frame as the downsample is.
         let bind = match (uw, uw_depth.as_ref()) {
             (Some(uw), Some(depth)) => {
-                world.resource::<RenderQueue>().write_buffer(
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                    world.resource::<RenderQueue>(),
                     &textures.uw_buf,
                     0,
                     bytemuck::cast_slice(&uw.lanes),
                 );
-                let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine_uw);
-                render_device.create_bind_group(
-                    "ffx_glow_combine_uw",
+                let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_combine_uw);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_combine_uw",
                     &layout,
-                    &BindGroupEntries::with_indices((
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                         (0, out.source),
                         (1, &pipelines.sampler),
                         (2, &textures.quarter_a.default_view),
-                        (3, textures.gain_buf.as_entire_binding()),
+                        (3, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.gain_buf)),
                         (4, &pipelines.wave_view),
                         (5, &pipelines.wave_sampler),
-                        (6, textures.uw_buf.as_entire_binding()),
+                        (6, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.uw_buf)),
                         (7, depth),
                     )),
                 )
             }
             _ => {
                 let layout_combine =
-                    pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
-                render_device.create_bind_group(
-                    "ffx_glow_combine",
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_combine);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "ffx_glow_combine",
                     &layout_combine,
-                    &BindGroupEntries::sequential((
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                         out.source,
                         &pipelines.sampler,
                         &textures.quarter_a.default_view,
-                        textures.gain_buf.as_entire_binding(),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.gain_buf),
                         &pipelines.wave_view,
                         &pipelines.wave_sampler,
                     )),
@@ -1088,9 +1158,7 @@ impl ViewNode for FfxGlowNode {
             }
         };
         let scissor = out.scissor_rect();
-        let mut pass = render_context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                 label: Some("ffx_glow_combine"),
                 color_attachments: &[Some(out.destination)],
                 depth_stencil_attachment: None,
@@ -1098,13 +1166,28 @@ impl ViewNode for FfxGlowNode {
                 occlusion_query_set: None,
             });
         if let Some((x, y, w, h)) = scissor {
-            pass.set_scissor_rect(x, y, w, h);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_scissor_rect(
+                &mut pass, x, y, w, h,
+            );
         }
-        let span = diagnostics.pass_span(&mut pass, "ffx_glow_combine");
-        pass.set_pipeline(combine);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "ffx_glow_combine");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, combine,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }
@@ -1132,7 +1215,12 @@ fn preview_combine<'w>(
         .filter(|u| player && ((wave && u.armed()) || (!wave && u.veil_armed())));
     let uw_depth = uw
         .and_then(|u| u.depth.as_ref())
-        .and_then(|h| world.resource::<RenderAssets<GpuImage>>().get(h))
+        .and_then(|h| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                world.resource::<RenderAssets<GpuImage>>(),
+                h,
+            )
+        })
         .map(|g| g.texture_view.clone());
     let water_glow = world
         .get_resource::<FfxWaterGlow>()
@@ -1206,11 +1294,14 @@ fn prepare_backdrops(
         let source = backdrop.source.and_then(|main| {
             rendered
                 .iter()
-                .find(|(_, m)| m.id() == main)
+                .find(|(_, m)| {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_id(m)
+                        == main
+                })
                 .map(|(view, _)| view)
         });
         claims.0.extend(source);
-        let (format, samples) = (target.main_texture_format(), msaa.samples());
+        let (format, samples) = (<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target), <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa));
         let fresh =
             |view: &FfxBackdropView| view.pair.format == format && view.pair.samples == samples;
         let pair = match existing {
@@ -1253,7 +1344,7 @@ impl ViewNode for FfxTransparent2dNode {
         else {
             return Ok(());
         };
-        let view_entity = graph.view_entity();
+        let view_entity = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph);
         let Some(transparent_phase) = transparent_phases.get(&view.retained_view_entity) else {
             return Ok(());
         };
@@ -1277,36 +1368,34 @@ impl ViewNode for FfxTransparent2dNode {
                 let water = preview.water_glow.is_some();
                 // Still compiling: this frame has no world in it.
                 let combine =
-                    pipeline_cache.get_render_pipeline(view.pair.armed(wave, improved, water))?;
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, view.pair.armed(wave, improved, water))?;
                 let queue = world.resource::<RenderQueue>();
-                queue.write_buffer(&textures.gain_buf, 0, bytemuck::cast_slice(&uniform));
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(queue, &textures.gain_buf, 0, bytemuck::cast_slice(&uniform));
                 // The world view's finished main texture and this frame's ¼-res blur, per frame.
                 let bind = match (preview.uw, preview.uw_depth.as_ref()) {
                     (Some(uw), Some(depth)) => {
-                        queue.write_buffer(&textures.uw_buf, 0, bytemuck::cast_slice(&uw.lanes));
-                        render_context.render_device().create_bind_group(
-                            "ffx_glow_combine_uw",
-                            &pipeline_cache.get_bind_group_layout(&pipelines.layout_combine_uw),
-                            &BindGroupEntries::with_indices((
-                                (0, world_target.main_texture_view()),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(queue, &textures.uw_buf, 0, bytemuck::cast_slice(&uw.lanes));
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "ffx_glow_combine_uw",
+                            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_combine_uw),
+                            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
+                                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(world_target)),
                                 (1, &pipelines.sampler),
                                 (2, &textures.quarter_a.default_view),
-                                (3, textures.gain_buf.as_entire_binding()),
+                                (3, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.gain_buf)),
                                 (4, &pipelines.wave_view),
                                 (5, &pipelines.wave_sampler),
-                                (6, textures.uw_buf.as_entire_binding()),
+                                (6, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.uw_buf)),
                                 (7, depth),
                             )),
                         )
                     }
-                    _ => render_context.render_device().create_bind_group(
-                        "ffx_glow_combine",
-                        &pipeline_cache.get_bind_group_layout(&pipelines.layout_combine),
-                        &BindGroupEntries::sequential((
-                            world_target.main_texture_view(),
+                    _ => <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "ffx_glow_combine",
+                        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout_combine),
+                        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                            <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(world_target),
                             &pipelines.sampler,
                             &textures.quarter_a.default_view,
-                            textures.gain_buf.as_entire_binding(),
+                            <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.gain_buf),
                             &pipelines.wave_view,
                             &pipelines.wave_sampler,
                         )),
@@ -1315,46 +1404,46 @@ impl ViewNode for FfxTransparent2dNode {
                 Some((combine, bind))
             });
 
-        let diagnostics = render_context.diagnostic_recorder();
-        let color_attachments = [Some(target.get_color_attachment())];
-        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Store));
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
+        let color_attachments = [Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_get_color_attachment(target))];
+        let depth_stencil_attachment = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_get_attachment(depth, StoreOp::Store));
 
-        render_context.add_command_buffer_generation_task(move |render_device| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_add_command_buffer_generation_task(&mut *render_context, move |render_device| {
             let mut command_encoder =
-                render_device.create_command_encoder(&CommandEncoderDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_command_encoder(&render_device, &CommandEncoderDescriptor {
                     label: Some("main_transparent_pass_2d_command_encoder"),
                 });
             {
-                let render_pass = command_encoder.begin_render_pass(&RenderPassDescriptor {
+                let render_pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(&mut command_encoder, &RenderPassDescriptor {
                     label: Some("main_transparent_pass_2d"),
                     color_attachments: &color_attachments,
                     depth_stencil_attachment,
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                let mut render_pass = TrackedRenderPass::new(&render_device, render_pass);
-                let pass_span = diagnostics.pass_span(&mut render_pass, "main_transparent_pass_2d");
+                let mut render_pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_new(&render_device, render_pass);
+                let pass_span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut render_pass, "main_transparent_pass_2d");
                 if let Some(viewport) = camera.viewport.as_ref() {
-                    render_pass.set_camera_viewport(viewport);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_camera_viewport(&mut render_pass, viewport);
                 }
                 if let Some((combine, bind)) = ground.as_ref() {
                     // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
                     // allows one active at a time, and Vulkan validation fails a nested one.
-                    render_pass.set_render_pipeline(combine);
-                    render_pass.set_bind_group(0, bind, &[]);
-                    render_pass.draw(0..3, 0..1);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut render_pass, combine);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut render_pass, 0, bind, &[]);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(&mut render_pass, 0..3, 0..1);
                 }
                 if !transparent_phase.items.is_empty() {
-                    if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity)
+                    if let Err(err) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::sorted_render_phase_render(transparent_phase, &mut render_pass, world, view_entity)
                     {
                         error!(
                             "Error encountered while rendering the transparent 2D phase {err:?}"
                         );
                     }
                 }
-                pass_span.end(&mut render_pass);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(pass_span, &mut render_pass);
             }
-            command_encoder.finish()
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_finish(command_encoder)
         });
         Ok(())
     }
@@ -1424,7 +1513,7 @@ impl Plugin for FfxGlowPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<FfxTransparent2dNode>>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<FfxGlowNode>>(&mut *render_app
             .init_resource::<SpecializedRenderPipelines<FfxCombinePipeline>>()
             .init_resource::<FfxBackdropClaims>()
             .add_systems(RenderStartup, init_pipelines)
@@ -1434,10 +1523,7 @@ impl Plugin for FfxGlowPlugin {
                 (prepare_backdrops, prepare_textures)
                     .chain()
                     .in_set(RenderSystems::PrepareResources),
-            )
-            .add_render_graph_node::<ViewNodeRunner<FfxGlowNode>>(Core3d, FfxGlowLabel)
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d, FfxGlowLabel), Core3d,
                 (
                     Node3d::StartMainPassPostProcessing,
                     FfxGlowLabel,
@@ -1446,8 +1532,7 @@ impl Plugin for FfxGlowPlugin {
             )
             // Bevy's transparent 2D node, replaced under its own label so the edges survive; the
             // opaque node (`benilla_app::opaque2d`) skips when empty, leaving this pass the clear.
-            .add_render_graph_node::<ViewNodeRunner<FfxTransparent2dNode>>(
-                Core2d,
+            , Core2d,
                 Node2d::MainTransparentPass,
             );
     }

@@ -5,6 +5,7 @@
 //! alpha, size and texture cell follow the [`formats::OverLife`] ramp by normalized age.
 
 use benilla_assets::ModelEmitter;
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::ParticleEmitterDef;
 

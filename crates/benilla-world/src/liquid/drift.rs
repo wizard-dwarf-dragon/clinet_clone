@@ -12,6 +12,8 @@
 //! slot 0 a hardcoded cell 8. The other deviations are [`GUST_REF_HZ`], [`ATLAS`] and
 //! [`cull_limits`].
 
+use bevy::camera::Projection;
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use formats::Submersion;

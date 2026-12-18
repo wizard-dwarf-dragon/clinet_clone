@@ -37,8 +37,15 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
 use bevy::math::Affine3A;
-use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::MeshTag;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::model_render::M2BatchMaterials;
@@ -506,24 +513,30 @@ fn build_skybox(
             .max()
             .unwrap_or(0);
         for (i, sub) in subs.iter().enumerate() {
-            let mut mesh = Mesh::new(
+            let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             );
             let positions: Vec<Vec3> = sub.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-            mesh.insert_attribute(
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut mesh,
                 Mesh::ATTRIBUTE_POSITION,
                 positions.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
             );
             // Unread by the unlit sky, but the shared shader's vertex layout needs it.
-            mesh.insert_attribute(
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut mesh,
                 Mesh::ATTRIBUTE_NORMAL,
                 sub.normals
                     .iter()
                     .map(|n| wow_to_bevy(*n).to_array())
                     .collect::<Vec<_>>(),
             );
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut mesh,
+                Mesh::ATTRIBUTE_UV_0,
+                sub.uvs.clone(),
+            );
             // MONKEY (skybox): the constant M2Color, when the batch has one that is not white.
             if sub.vertex_colors.len() == sub.positions.len()
                 && sub
@@ -531,7 +544,11 @@ fn build_skybox(
                     .iter()
                     .any(|c| c.iter().any(|v| (v - 1.0).abs() > 1e-3))
             {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sub.vertex_colors.clone());
+                renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                    &mut mesh,
+                    Mesh::ATTRIBUTE_COLOR,
+                    sub.vertex_colors.clone(),
+                );
             }
             // MONKEY (skybox): stage 1 reads UV set B.
             if let Some(st) = sub
@@ -539,9 +556,16 @@ fn build_skybox(
                 .as_ref()
                 .filter(|s| s.uvs.len() == sub.positions.len())
             {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, st.uvs.clone());
+                renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                    &mut mesh,
+                    Mesh::ATTRIBUTE_UV_1,
+                    st.uvs.clone(),
+                );
             }
-            mesh.insert_indices(Indices::U32(sub.indices.clone()));
+            renderer_feeder::RendererFeeder::mesh_insert_indices(
+                &mut mesh,
+                Indices::U32(sub.indices.clone()),
+            );
             // The batch's authored address mode: Caverns of Time's belts wrap their UVs.
             let texture = sub
                 .texture
@@ -697,15 +721,31 @@ fn build_fog_cone(
         }
     }
     let n = positions.len();
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; n]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        vec![[0.0, 1.0, 0.0]; n],
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.0, 0.0]; n],
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_COLOR,
+        colors,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     let Some(material) = mats.sky_fog_cone(FOG_CONE_ORDER) else {
         return;
     };
@@ -894,7 +934,11 @@ fn animate_skyboxes(
                     })
                     .collect();
                 if let Some(m) = meshes.get_mut(mesh) {
-                    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, skinned);
+                    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                        &mut *m,
+                        Mesh::ATTRIBUTE_POSITION,
+                        skinned,
+                    );
                 }
                 uploaded = true;
             }

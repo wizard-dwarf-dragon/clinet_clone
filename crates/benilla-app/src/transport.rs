@@ -19,6 +19,7 @@ use std::time::Instant;
 // avian's own AABB and collider-tree refresh, run a second time each frame in the chain below.
 use avian3d::collider_tree::update_moved_collider_aabbs as republish_moved_collider_aabbs;
 use avian3d::prelude::{Collider, Position, RigidBody, Rotation};
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 use formats::{
     elevator_period_ms, elevator_sample, load_elevator_paths, load_taxi_path_nodes,

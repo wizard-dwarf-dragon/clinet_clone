@@ -1,9 +1,13 @@
 //! The celestial layer's startup spawn.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::RenderLayers;
 use bevy::image::Image;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
@@ -90,7 +94,7 @@ pub(super) fn setup_sun(
             part: SunPart::Glare,
         },
         // The lens flare is the eye's, not the sky's: no mirror or probe draws it.
-        RenderLayers::layer(UNMIRRORED_RENDER_LAYER),
+        renderer_feeder::RendererFeeder::render_layers_layer(UNMIRRORED_RENDER_LAYER),
     ));
     // The white moon, `moon.blp`, opaque but for its feathered texture alpha.
     let moon_tex = world_assets
@@ -140,7 +144,7 @@ pub(super) fn setup_sun(
             part: MoonPart::Glare,
         },
         // The sun glare's layer, for the same reason.
-        RenderLayers::layer(UNMIRRORED_RENDER_LAYER),
+        renderer_feeder::RendererFeeder::render_layers_layer(UNMIRRORED_RENDER_LAYER),
     ));
 
     // The stars: `Stars.m2`'s patches on a unit dome, or the procedural field without assets.
@@ -170,13 +174,24 @@ pub(super) fn setup_sun(
                 .iter()
                 .map(|p| (wow_to_bevy(*p) / radius).to_array())
                 .collect();
-            let mut mesh = Mesh::new(
+            let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             );
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
-            mesh.insert_indices(Indices::U32(sub.indices.clone()));
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut mesh,
+                Mesh::ATTRIBUTE_POSITION,
+                positions,
+            );
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut mesh,
+                Mesh::ATTRIBUTE_UV_0,
+                sub.uvs.clone(),
+            );
+            renderer_feeder::RendererFeeder::mesh_insert_indices(
+                &mut mesh,
+                Indices::U32(sub.indices.clone()),
+            );
             let is_blue = sub
                 .texture
                 .as_deref()
@@ -250,17 +265,24 @@ mod tests {
         app.add_systems(Update, setup_sun);
         app.update();
         let world = app.world_mut();
-        let unmirrored = RenderLayers::layer(UNMIRRORED_RENDER_LAYER);
+        let unmirrored =
+            renderer_feeder::RendererFeeder::render_layers_layer(UNMIRRORED_RENDER_LAYER);
         // The world camera draws that layer; the mirrors and probe faces, on layer 0 alone, do not.
-        assert!(unmirrored.intersects(&crate::liquid::world_camera_layers()));
-        assert!(!unmirrored.intersects(&RenderLayers::default()));
+        assert!(renderer_feeder::RendererFeeder::render_layers_intersects(
+            &unmirrored,
+            &crate::liquid::world_camera_layers()
+        ));
+        assert!(!renderer_feeder::RendererFeeder::render_layers_intersects(
+            &unmirrored,
+            &bevy::camera::visibility::RenderLayers::default()
+        ));
         let mut glares = 0;
         let mut bodies = 0;
         let mut q = world.query::<(
             Option<&SunSprite>,
             Option<&MoonSprite>,
             Has<StarDome>,
-            Option<&RenderLayers>,
+            Option<&bevy::camera::visibility::RenderLayers>,
         )>();
         for (sun, moon, star, layers) in q.iter(world) {
             let glare = matches!(sun.map(|s| s.part), Some(SunPart::Glare))

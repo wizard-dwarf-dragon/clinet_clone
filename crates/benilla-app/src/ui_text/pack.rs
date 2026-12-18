@@ -16,7 +16,10 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::math::Rect;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 
 /// The sheet's side in physical texels: 2048² RGBA8 is 16 MB of VRAM, allocated on the first glyph
 /// and never reallocated. `WOW_GLYPH_CACHE=1` reports how full it runs.
@@ -194,7 +197,7 @@ impl Sheet {
 /// by sub-rect `write_texture`, straight alpha in sRGB. `MAIN_WORLD | RENDER_WORLD`, because a
 /// `RENDER_WORLD`-only image cannot be re-extracted, which a device-lost recreate needs.
 pub(super) fn sheet_image() -> Image {
-    Image::new_uninit(
+    renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: SHEET_SIZE,
             height: SHEET_SIZE,

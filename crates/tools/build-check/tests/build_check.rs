@@ -20,9 +20,15 @@
 //! One rule here goes beyond section 1b, which does not mention the tools: the tools may not use
 //! the records either.
 //!
-//! Plus the ratchet of docs/architecture/restructure-plan.md, phase 0, item 2: no new file may
-//! appear in a mixed crate; the rendering reach-ins, and Bevy's rendering types named outside the
-//! adapters, may not go up; and neither may the files of the mixed crates that use an adapter.
+//! For now (option A, decided 2026-12-18) three things differ from section 1b, each a row of the
+//! ledger: the interface and the renderer feeder are written with Bevy's and wgpu's types, so both
+//! depend on them; and `active-renderer`, one line naming the adapter the game runs on, is known to
+//! the mixed crates.
+//!
+//! Plus the routing rule (decided 2026-12-18), which replaced the counted limits: every rendering
+//! call the game makes goes through the rendering interface or the renderer feeder. clippy enforces
+//! it, call by call (`clippy.toml`, run with warnings as errors by the scripts and by CI); this
+//! check makes sure clippy's list misses no call of the two, and that nobody switches the rule off.
 //!
 //! Every crate's package is read from its folder (client-packages.md, section 3) and its role in
 //! a View package from its name (section 3b). A crate that fits no package or role fails the check,
@@ -32,7 +38,6 @@
 //! counts whether it is for tests, for build scripts or for one operating system only.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -78,6 +83,8 @@ enum Role {
     Interface,
     Adapter,
     Engine,
+    /// `active-renderer`: names the adapter the game runs on, and nothing else.
+    ActiveRenderer,
     App,
     Tool,
     /// A `crates/benilla-*` crate still mixing packages, waiting to be split.
@@ -238,9 +245,12 @@ impl Workspace {
                 Ok(Role::Adapter)
             } else if ADAPTERS.iter().any(|(_, e)| *e == Some(name)) {
                 Ok(Role::Engine)
+            } else if name == ACTIVE_RENDERER && v.folder == "crates/view/visual" {
+                Ok(Role::ActiveRenderer)
             } else {
                 Err(format!(
-                    "{name} in {} is no records, interface, listed adapter or listed engine",
+                    "{name} in {} is no records, interface, listed adapter, listed engine or \
+                     `active-renderer`",
                     v.folder
                 ))
             };
@@ -360,7 +370,8 @@ fn the_interface_depends_on_its_records_only() {
     for v in VIEW_PACKAGES {
         if let Some(m) = ws.members.values().find(|m| m.name == v.interface) {
             for (dep, kind) in &m.declared {
-                if dep != v.records {
+                let option_a = v.interface == "renderer" && OPTION_A_CRATES.contains(&dep.as_str());
+                if dep != v.records && !option_a {
                     broken.push(format!("{} -> {dep} ({kind})", m.name));
                 }
             }
@@ -368,8 +379,8 @@ fn the_interface_depends_on_its_records_only() {
     }
     fail_if_any(
         &broken,
-        "the interface is its own small crate that depends on the records only, so it never \
-         depends on an adapter (section 1b):",
+        "the interface is its own small crate that depends on the records only (and, under option A, \
+         on the crates whose types its calls carry), so it never depends on an adapter (section 1b):",
     );
 }
 
@@ -423,8 +434,13 @@ fn the_game_side_never_reaches_rendering() {
         }
         for name in ws.reach(id) {
             let theirs = roles.get(name).copied();
-            let forbidden = (is_engine_part(name) && !allowed.contains(name))
-                || matches!(theirs, Some(Role::Adapter | Role::Engine))
+            // Option A: the feeder's calls carry Bevy's types; no other crate of the game side may.
+            let option_a = m.name == FEEDER;
+            let forbidden = (is_engine_part(name) && !allowed.contains(name) && !option_a)
+                || matches!(
+                    theirs,
+                    Some(Role::Adapter | Role::Engine | Role::ActiveRenderer)
+                )
                 || (role == Some(Role::Model)
                     && matches!(theirs, Some(Role::Records | Role::Interface)));
             if forbidden {
@@ -449,8 +465,12 @@ fn only_the_apps_start_up_code_plugs_in_an_adapter() {
         let role = roles.get(m.name.as_str()).copied();
         for (dep, kind) in &m.declared {
             let ok = match roles.get(dep.as_str()) {
-                // The mixed crates too, until they are split: counted, only going down.
-                Some(Role::Adapter) => matches!(role, Some(Role::App | Role::Mixed)),
+                // The mixed crates too, until they are split.
+                Some(Role::Adapter) => {
+                    matches!(role, Some(Role::App | Role::Mixed | Role::ActiveRenderer))
+                }
+                // The game's calls name the renderer it runs on, not the adapter.
+                Some(Role::ActiveRenderer) => matches!(role, Some(Role::App | Role::Mixed)),
                 // An engine of ours is used by its own adapter only.
                 Some(Role::Engine) => ADAPTERS
                     .iter()
@@ -504,7 +524,7 @@ fn no_crate_knows_an_adapter_under_another_name() {
     }
     fail_if_any(
         &broken,
-        "an adapter is always known by its own name, so the count of the files that use it sees \
+        "an adapter is always known by its own name, so a search for it finds \
          every use (renderer-interface.md, section 1b):",
     );
 }
@@ -571,7 +591,7 @@ fn nothing_outside_the_adapters_hands_rendering_on() {
     fail_if_any(
         &broken,
         "nothing outside the adapters re-exports Bevy's rendering or an adapter: a re-export would \
-         let other files use them under a name no count sees (renderer-interface.md, section 1b):",
+         let other files use them under a name no search finds (renderer-interface.md, section 1b):",
     );
 }
 
@@ -590,35 +610,67 @@ fn the_re_export_reader_reads_code_as_meant() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The ratchet (restructure-plan.md, phase 0, item 2). Its pinned numbers live in `pinned/`.
+// Every rendering call goes through the rendering interface or the renderer feeder. clippy knows
+// what a call really calls, so clippy enforces it, from the list in `clippy.toml`. The tests below
+// keep that list complete and the rule switched on.
 // ---------------------------------------------------------------------------------------------
 
-/// The kinds of rendering reach-in, each counted per occurrence in code (comments are not code).
-const REACH_INS: &[&str] = &[
-    "bevy-mesh-components",
-    "mesh-tag",
-    "render-layers",
-    "bevy-rendering-paths",
-    "material-asset-stores",
+/// The crate that names the adapter the game runs on.
+const ACTIVE_RENDERER: &str = "active-renderer";
+
+/// The renderer feeder's crate.
+const FEEDER: &str = "renderer-feeder";
+
+/// The outside crates whose types the interface's calls carry for now (option A, 2026-12-18).
+const OPTION_A_CRATES: &[&str] = &[
+    "bevy",
+    "bevy_egui",
+    "bytemuck",
+    "image",
+    "indexmap",
+    "naga",
+    "naga_oil",
+    "wgpu",
 ];
 
-/// Bevy's rendering modules, as `bevy::<module>` paths.
-const RENDER_MODULES: &[&str] = &[
-    "render",
-    "pbr",
-    "camera",
-    "mesh",
-    "light",
-    "image",
-    "core_pipeline",
-    "post_process",
-    "anti_alias",
-    "gizmos",
-    "shader",
-    "sprite",
-    "sprite_render",
-    "ui_render",
-    "solari",
+/// The interface's own calls, made for the records: Bevy has no such call to forbid.
+const OUR_OWN_CALLS: &[&str] = &["submit_sky", "submit_light"];
+
+/// Calls clippy cannot be given by name, because Bevy makes them through a general Rust conversion
+/// (`From`, `FromStr`): forbidding the conversion itself would forbid every use of it.
+const CLIPPY_CANNOT_NAME: &[&str] = &[
+    "main_entity_from_entity",
+    "mesh_from_cuboid",
+    "mesh_pipeline_view_layout_key_from_msaa",
+    "projection_from_perspective_projection",
+    "shader_def_val_from_str",
+    "skinned_mesh_inverse_bindposes_from_vec",
+    "texture_usages_from_camera3d_depth_texture_usage",
+    "uniform_buffer_from",
+];
+
+/// The material definitions whose `AsBindGroup` derive writes Bevy calls of its own: (file, the
+/// module holding that one definition). Only these may skip the rule outside the adapters and the
+/// feeder. A new entry is a decision, not a convenience.
+const DERIVED_MATERIALS: &[(&str, &str)] = &[
+    (
+        "crates/benilla-app/src/glue/add_material.rs",
+        "add_ui_material",
+    ),
+    ("crates/benilla-app/src/ui_pass.rs", "ui_quad_material"),
+    (
+        "crates/benilla-app/src/world_shadow.rs",
+        "cutout_shadow_caster_material",
+    ),
+    ("crates/benilla-assets/src/materials.rs", "liquid_ext"),
+    (
+        "crates/benilla-assets/src/materials.rs",
+        "terrain_extension",
+    ),
+    ("crates/benilla-assets/src/materials.rs", "wow_model_ext"),
+    ("crates/benilla-world/src/clouds/layer.rs", "cloud_ext"),
+    ("crates/benilla-world/src/sky.rs", "sky_ext"),
+    ("crates/benilla-world/src/sun/materials.rs", "celestial_ext"),
 ];
 
 /// The code of a Rust file with its comments removed (string contents are kept).
@@ -795,89 +847,6 @@ fn tokens(code: &str) -> Vec<Tok> {
     out
 }
 
-/// The reach-ins in one file's code, in `REACH_INS` order.
-fn count_reach_ins(code: &str) -> [usize; 5] {
-    let t = tokens(code);
-    let mut n = [0usize; 5];
-    for k in 0..t.len() {
-        let Tok::Ident(id) = &t[k] else { continue };
-        match id.as_str() {
-            "Mesh3d" | "MeshMaterial3d" | "Mesh2d" | "MeshMaterial2d" => n[0] += 1,
-            "MeshTag" => n[1] += 1,
-            "RenderLayers" => n[2] += 1,
-            _ => {}
-        }
-        // `bevy_render::…`, `wgpu::…`: a rendering crate named directly.
-        if t.get(k + 1) == Some(&Tok::Path)
-            && id != "bevy"
-            && is_engine_part(id)
-            && !GAME_SIDE_BEVY.contains(&id.as_str())
-        {
-            n[3] += 1;
-        }
-        // `bevy::render…`, and every top-level item of a `bevy::{…}` group.
-        if id == "bevy" && t.get(k + 1) == Some(&Tok::Path) {
-            match t.get(k + 2) {
-                Some(Tok::Ident(m)) if RENDER_MODULES.contains(&m.as_str()) => n[3] += 1,
-                Some(Tok::Open) => {
-                    let mut depth = 0;
-                    let mut item_start = false;
-                    for tok in &t[k + 2..] {
-                        match tok {
-                            Tok::Open => {
-                                depth += 1;
-                                item_start = depth == 1;
-                                continue;
-                            }
-                            Tok::Close => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            Tok::Comma if depth == 1 => {
-                                item_start = true;
-                                continue;
-                            }
-                            Tok::Ident(m)
-                                if depth == 1
-                                    && item_start
-                                    && RENDER_MODULES.contains(&m.as_str()) =>
-                            {
-                                n[3] += 1;
-                            }
-                            _ => {}
-                        }
-                        item_start = false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        // `Assets<…Material…>`: a material asset store, read or written.
-        if id == "Assets" && t.get(k + 1) == Some(&Tok::Lt) {
-            let mut depth = 0;
-            for tok in &t[k + 1..] {
-                match tok {
-                    Tok::Lt => depth += 1,
-                    Tok::Gt => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    Tok::Ident(s) if s.contains("Material") => {
-                        n[4] += 1;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    n
-}
-
 /// Every file under `dir` (no build output), as paths relative to the workspace root.
 fn files_under(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -896,468 +865,18 @@ fn files_under(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn pinned_path(file: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("pinned")
-        .join(file)
-}
-
-fn read_pinned(file: &str) -> String {
-    std::fs::read_to_string(pinned_path(file)).unwrap_or_default()
-}
-
-/// `BUILD_CHECK_LOWER=1 cargo test -p build-check` lowers the pinned numbers to what is measured,
-/// and only when nothing grew. Nothing raises them.
-fn lowering() -> bool {
-    std::env::var_os("BUILD_CHECK_LOWER").is_some()
-}
-
-/// `BUILD_CHECK_RECOUNT=1 cargo test -p build-check` re-measures a counted list whose counter has
-/// changed (its version is above the list's), up or down, and stamps the list with the new
-/// version. Each recount is recorded in docs/architecture/ledger.md, section 5.
-fn recounting() -> bool {
-    std::env::var_os("BUILD_CHECK_RECOUNT").is_some()
-}
-
-#[test]
-fn no_new_file_appears_in_a_mixed_crate() {
-    let ws = Workspace::get();
-    let roles = ws.roles();
-    let mut now = Vec::new();
-    for m in ws.members.values() {
-        if roles.get(m.name.as_str()) == Some(&Role::Mixed) {
-            files_under(&ws.root, &ws.root.join(&m.folder), &mut now);
-        }
-    }
-    now.sort();
-    let pinned_text = read_pinned("mixed-crate-files.txt");
-    let pinned: BTreeSet<&str> = pinned_text.lines().filter(|l| !l.is_empty()).collect();
-    let current: BTreeSet<&str> = now.iter().map(String::as_str).collect();
-    let new: Vec<&str> = current.difference(&pinned).copied().collect();
-    let gone: Vec<&str> = pinned.difference(&current).copied().collect();
-    assert!(
-        new.is_empty(),
-        "no new file may appear in a mixed crate (restructure-plan.md, phase 0): new work goes \
-         in its package folder. New:\n  {}",
-        new.join("\n  ")
-    );
-    if gone.is_empty() {
-        return;
-    }
-    assert!(
-        lowering(),
-        "files left the mixed crates: remove them from pinned/mixed-crate-files.txt in the same \
-         commit (BUILD_CHECK_LOWER=1 does it):\n  {}",
-        gone.join("\n  ")
-    );
-    std::fs::write(pinned_path("mixed-crate-files.txt"), now.join("\n") + "\n")
-        .expect("write the pinned file list");
-}
-
-/// One ratchet: per crate folder and kind, the count measured now may not exceed `pinned/<file>`
-/// (lines of "folder kind count"). Measured in every crate `measured_in` accepts, on each Rust
-/// file's code with its comments removed. `rule` says why the count may not go up.
-///
-/// `version` is the version of the counter: it goes up whenever how this list is counted
-/// changes. The list's first line, `# counter N`, says which version measured it (none: 1). A list
-/// measured by an older counter is not compared; it is re-measured ([`recounting`]), and
-/// scripts/pins-only-go-down.py reports that commit as a recount.
-fn ratchet(
-    file: &str,
-    version: u32,
-    kinds: &[&'static str],
-    measured_in: impl Fn(Option<Role>) -> bool,
-    count: impl Fn(&str) -> Vec<usize>,
-    rule: &str,
-) {
-    let ws = Workspace::get();
-    let roles = ws.roles();
-    let mut measured: BTreeMap<(String, &str), usize> = BTreeMap::new();
-    for m in ws.members.values() {
-        if !measured_in(roles.get(m.name.as_str()).copied()) || m.folder == SELF_FOLDER {
-            continue;
-        }
-        let mut files = Vec::new();
-        files_under(&ws.root, &ws.root.join(&m.folder), &mut files);
-        let mut sum = vec![0usize; kinds.len()];
-        for f in files.iter().filter(|f| f.ends_with(".rs")) {
-            let src = std::fs::read_to_string(ws.root.join(f)).unwrap_or_default();
-            for (s, c) in sum.iter_mut().zip(count(&strip_comments(&src))) {
-                *s += c;
-            }
-        }
-        for (kind, n) in kinds.iter().zip(sum) {
-            if n > 0 {
-                measured.insert((m.folder.clone(), *kind), n);
-            }
-        }
-    }
-    let pinned_text = read_pinned(file);
-    let pinned_version = pinned_text
-        .lines()
-        .next()
-        .and_then(|l| l.strip_prefix("# counter "))
-        .map_or(1, |v| v.trim().parse().expect("pinned counter version"));
-    let write = |measured: &BTreeMap<(String, &str), usize>| {
-        let mut text = format!("# counter {version}\n");
-        for ((folder, kind), n) in measured {
-            writeln!(text, "{folder} {kind} {n}").expect("write to a string");
-        }
-        std::fs::write(pinned_path(file), text).expect("write the pinned counts");
-    };
-    assert!(
-        pinned_version <= version,
-        "pinned/{file} was measured by counter {pinned_version}, newer than this one ({version})"
-    );
-    if pinned_version < version {
-        assert!(
-            recounting(),
-            "how pinned/{file} is counted changed (counter {pinned_version} -> {version}): \
-             re-measure it with BUILD_CHECK_RECOUNT=1 and record the recount in \
-             docs/architecture/ledger.md, section 5"
-        );
-        write(&measured);
-        return;
-    }
-    let mut pinned: BTreeMap<(String, &str), usize> = BTreeMap::new();
-    for line in pinned_text
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-    {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        let [folder, kind, n] = parts[..] else {
-            panic!("pinned/{file}: bad line {line:?}");
-        };
-        let kind = *kinds
-            .iter()
-            .find(|k| **k == kind)
-            .unwrap_or_else(|| panic!("pinned/{file}: unknown kind {kind:?}"));
-        pinned.insert((folder.to_string(), kind), n.parse().expect("count"));
-    }
-    let mut grew = Vec::new();
-    let mut fell = Vec::new();
-    let keys: BTreeSet<_> = measured.keys().chain(pinned.keys()).cloned().collect();
-    for key in keys {
-        let now = measured.get(&key).copied().unwrap_or(0);
-        let pin = pinned.get(&key).copied().unwrap_or(0);
-        let line = format!("{} {}: {now}, pinned {pin}", key.0, key.1);
-        if now > pin {
-            grew.push(line);
-        } else if now < pin {
-            fell.push(line);
-        }
-    }
-    assert!(grew.is_empty(), "{rule}. Grew:\n  {}", grew.join("\n  "));
-    if fell.is_empty() {
-        return;
-    }
-    assert!(
-        lowering(),
-        "counts went down: lower pinned/{file} in the same commit (BUILD_CHECK_LOWER=1 does \
-         it):\n  {}",
-        fell.join("\n  ")
-    );
-    write(&measured);
-}
-
 /// Everywhere but the adapters and engines, whose job rendering is.
 fn outside_the_adapters(role: Option<Role>) -> bool {
-    !matches!(role, Some(Role::Adapter | Role::Engine))
-}
-
-#[test]
-fn the_rendering_reach_ins_only_go_down() {
-    ratchet(
-        "reach-ins.txt",
-        1,
-        REACH_INS,
-        outside_the_adapters,
-        |code| count_reach_ins(code).to_vec(),
-        "the rendering reach-ins outside the adapters may not go up (restructure-plan.md, phase \
-         0): new rendering goes through the rendering interface",
-    );
-}
-
-#[test]
-fn the_reach_in_counter_reads_code_as_meant() {
-    let code = strip_comments(
-        "use bevy::{prelude::*, render::{view::RenderLayers, mesh::Mesh}, pbr::X};\n\
-         use bevy::camera::Camera; use bevy_render::Y; use wgpu::Z; use bevy_ecs::W;\n\
-         // Mesh3d RenderLayers in a comment\n\
-         /* MeshTag */ fn f(a: Res<Assets<StandardMaterial>>, b: ResMut<Assets<\n  Mesh>>) {\n\
-         let s = \"// not a comment\"; spawn((Mesh3d(h), MeshMaterial3d(m), MeshTag(1))); }\n\
-         fn g(m: ResMut<Assets<\n    WowModelMaterial,\n>>) {}",
-    );
-    // Paths: render and pbr (grouped), camera, bevy_render, wgpu. Comments do not count.
-    assert_eq!(count_reach_ins(&code), [2, 1, 1, 5, 2]);
+    !matches!(
+        role,
+        Some(Role::Adapter | Role::Engine | Role::ActiveRenderer)
+    )
 }
 
 /// The code with the contents of its string literals blanked out, so a word in a message is not
 /// counted as code. Comments must be removed first ([`strip_comments`]).
 fn blank_strings(code: &str) -> String {
     scrub(code, true)
-}
-
-/// Bevy's rendering types that the reach-ins above do not see, by kind: code mostly names them
-/// bare, as `bevy::prelude::*` brings them in. Our own types with the same name (`wmo::Material`,
-/// a texture kind `Sprite`) are reached through our own paths, which are not counted.
-const RENDERING_TYPES: &[(&str, &[&str])] = &[
-    (
-        "bevy-lights-and-shadows",
-        &[
-            "DirectionalLight",
-            "SpotLight",
-            "AmbientLight",
-            "EnvironmentMapLight",
-            "CascadeShadowConfig",
-            "CascadeShadowConfigBuilder",
-            "NotShadowCaster",
-            "NotShadowReceiver",
-            "DirectionalLightShadowMap",
-            "PointLightShadowMap",
-        ],
-    ),
-    (
-        "cameras-and-view-settings",
-        &[
-            "Camera3d",
-            "Camera2d",
-            "Camera",
-            "Projection",
-            "PerspectiveProjection",
-            "OrthographicProjection",
-            "Msaa",
-            "Tonemapping",
-            "Bloom",
-            "ClearColor",
-            "ClearColorConfig",
-            "RenderTarget",
-            "Exposure",
-            "DistanceFog",
-        ],
-    ),
-    ("mesh-and-image-assets", &["Mesh", "Image"]),
-    (
-        "material-definitions",
-        &[
-            "StandardMaterial",
-            "ExtendedMaterial",
-            "MaterialExtension",
-            "Material",
-            "AsBindGroup",
-            "MaterialPlugin",
-            "UiMaterial",
-            "Material2d",
-        ],
-    ),
-    (
-        "visibility-and-culling",
-        &[
-            "Visibility",
-            "InheritedVisibility",
-            "ViewVisibility",
-            "NoFrustumCulling",
-            "Aabb",
-        ],
-    ),
-    (
-        "ui-and-2d-drawing",
-        &["Sprite", "ImageNode", "Text2d", "MaterialNode", "UiImage"],
-    ),
-    ("debug-drawing", &["Gizmos", "GizmoConfigStore"]),
-    ("shader-assets", &["Shader"]),
-];
-
-/// Names that are also plain words in our code: counted only in the forms of Bevy's asset types,
-/// `Assets<Mesh>`, `Handle<Image>`, `Mesh::from(…)`, `Image::new(…)`.
-const ASSET_ONLY: &[&str] = &["Mesh", "Image"];
-
-/// The kinds of [`RENDERING_TYPES`], in order: the pinned list's kind names.
-fn rendering_type_kinds() -> Vec<&'static str> {
-    RENDERING_TYPES.iter().map(|(kind, _)| *kind).collect()
-}
-
-/// Where the file declares an enum variant: the token of each variant's name, the first name of
-/// an item in an enum's body (`Sprite` in `enum Kind { #[default] Sprite, Mesh(u32) }`).
-fn enum_variants(t: &[Tok]) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
-    for k in 0..t.len() {
-        if t[k] != Tok::Ident("enum".into()) {
-            continue;
-        }
-        let Some(open) = (k + 1..t.len()).find(|&i| t[i] == Tok::Open) else {
-            continue;
-        };
-        let (mut braces, mut groups, mut item_start) = (1usize, 0usize, true);
-        for (i, tok) in t.iter().enumerate().skip(open + 1) {
-            match tok {
-                Tok::Open => braces += 1,
-                Tok::Close => {
-                    braces -= 1;
-                    if braces == 0 {
-                        break;
-                    }
-                }
-                Tok::Group => groups += 1,
-                Tok::Ungroup => groups = groups.saturating_sub(1),
-                Tok::Comma if braces == 1 && groups == 0 => {
-                    item_start = true;
-                    continue;
-                }
-                Tok::Ident(_) if braces == 1 && groups == 0 && item_start => {
-                    out.insert(i);
-                    item_start = false;
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// Where the path that ends at token `k` starts: the index of its first name. Crosses the groups
-/// of a `use` (`bevy::{prelude::*, camera::Camera}` starts at `bevy`).
-fn path_root(t: &[Tok], k: usize) -> usize {
-    let mut root = k;
-    loop {
-        while root >= 2 && t[root - 1] == Tok::Path && matches!(t[root - 2], Tok::Ident(_)) {
-            root -= 2;
-        }
-        // Inside a `…::{ … }` group: walk back to the group's `{`, then on along its path.
-        let mut i = root;
-        let mut depth = 0usize;
-        while i > 0 {
-            match t[i - 1] {
-                Tok::Close => depth += 1,
-                Tok::Open if depth > 0 => depth -= 1,
-                Tok::Open => break,
-                Tok::Ident(_) | Tok::Path | Tok::Comma | Tok::Other => {}
-                _ => return root,
-            }
-            i -= 1;
-        }
-        if i >= 3 && t[i - 1] == Tok::Open && t[i - 2] == Tok::Path {
-            if let Tok::Ident(_) = t[i - 3] {
-                root = i - 3;
-                continue;
-            }
-        }
-        return root;
-    }
-}
-
-/// The Bevy rendering types named in one file's code, in [`RENDERING_TYPES`] order.
-///
-/// A name counts wherever its path starts at Bevy (`bevy::…`, `bevy_render::…`, also inside a
-/// `use bevy::{…}` group). A bare name counts unless the file declares an item of that name
-/// itself (a `struct`, `enum`, `trait` or `union`: `struct Material` in the WMO loader); an enum
-/// variant's own name, where it is declared, is not counted either. A path that starts anywhere
-/// else (`crate::`, `wmo::`, `Kind::Sprite`) names one of our own items. A name brought in under
-/// another (`Visibility as Vis`) counts under both. `Mesh` and `Image` are also plain words in our
-/// code, so they count only where a `<` comes just before their path or a `::` just after them:
-/// `Assets<Mesh>`, `Handle<bevy::image::Image>`, `Vec<Image>`, `Mesh::from(…)`, `Image::new(…)`;
-/// not in `use bevy::mesh::Mesh;` (the uses that follow it count).
-fn count_rendering_types(code: &str) -> Vec<usize> {
-    let t = tokens(&blank_strings(code));
-    let declared: BTreeSet<&str> = t
-        .windows(2)
-        .filter_map(|w| match (&w[0], &w[1]) {
-            (Tok::Ident(kw), Tok::Ident(name))
-                if matches!(kw.as_str(), "struct" | "enum" | "trait" | "union") =>
-            {
-                Some(name.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    let variants = enum_variants(&t);
-    let kind_of = |id: &str| {
-        RENDERING_TYPES
-            .iter()
-            .position(|(_, names)| names.contains(&id))
-    };
-    // The kind of a Bevy rendering type named at `k`, if this occurrence counts.
-    let counted = |k: usize| -> Option<usize> {
-        let Tok::Ident(id) = &t[k] else { return None };
-        let kind = kind_of(id)?;
-        if variants.contains(&k) {
-            return None;
-        }
-        let root = path_root(&t, k);
-        if ASSET_ONLY.contains(&id.as_str())
-            && !(root > 0 && t[root - 1] == Tok::Lt)
-            && t.get(k + 1) != Some(&Tok::Path)
-        {
-            return None;
-        }
-        if root < k {
-            let Tok::Ident(first) = &t[root] else {
-                unreachable!()
-            };
-            return (first == "bevy" || is_engine_part(first)).then_some(kind);
-        }
-        (!declared.contains(id.as_str())).then_some(kind)
-    };
-    let mut aliases: BTreeMap<&str, usize> = BTreeMap::new();
-    for k in 0..t.len().saturating_sub(2) {
-        if let (Tok::Ident(r#as), Tok::Ident(alias)) = (&t[k + 1], &t[k + 2]) {
-            if r#as == "as" {
-                if let Some(kind) = counted(k) {
-                    aliases.insert(alias.as_str(), kind);
-                }
-            }
-        }
-    }
-    let mut n = vec![0usize; RENDERING_TYPES.len()];
-    for k in 0..t.len() {
-        if let Some(kind) = counted(k) {
-            n[kind] += 1;
-        } else if let Tok::Ident(id) = &t[k] {
-            if let Some(&kind) = aliases.get(id.as_str()) {
-                let after_as = k > 0 && t[k - 1] == Tok::Ident("as".into());
-                if !after_as && path_root(&t, k) == k {
-                    n[kind] += 1;
-                }
-            }
-        }
-    }
-    n
-}
-
-#[test]
-fn the_rendering_types_named_outside_the_adapters_only_go_down() {
-    ratchet(
-        "rendering-types.txt",
-        // 2 (2026-12-18): enum variants where declared, `type` aliases and `use … as` names,
-        // paths inside `use` groups, `Mesh`/`Image` behind a full path, raw strings.
-        2,
-        &rendering_type_kinds(),
-        outside_the_adapters,
-        count_rendering_types,
-        "Bevy's rendering types named outside the adapters may not go up (restructure-plan.md, \
-         phase 0): new rendering goes through the rendering interface",
-    );
-}
-
-#[test]
-fn the_rendering_type_counter_reads_code_as_meant() {
-    let code = strip_comments(
-        "use bevy::prelude::*; use wmo::Material as WmoMaterial; // Camera in a comment\n\
-         fn f(c: Query<&Camera>, m: ResMut<Assets<Mesh>>, i: Handle<Image>, v: Visibility) {\n\
-         let s = \"a Camera in a message\"; let k = BlpKind::Sprite; let mesh = Mesh::new();\n\
-         let w: crate::Image = todo!(); let d = bevy::light::DirectionalLight::default(); }\n\
-         enum Picture { Image, Mesh }\n\
-         pub struct Material { id: u32 } fn g(m: &Material) -> Material { todo!() }",
-    );
-    // Camera; Mesh twice and Image once (asset forms only); Visibility; DirectionalLight.
-    // Not: the comment, the string, `wmo::Material`, `BlpKind::Sprite`, `crate::Image`, the
-    // enum's own variants, the file's own `Material`.
-    let mut want = vec![0; RENDERING_TYPES.len()];
-    want[0] = 1;
-    want[1] = 1;
-    want[2] = 3;
-    want[4] = 1;
-    assert_eq!(count_rendering_types(&code), want);
 }
 
 #[test]
@@ -1367,89 +886,192 @@ fn the_source_reader_tells_code_from_comments_and_literals() {
          let b = b\"Camera\"; let c = br\"Camera\"; // Camera\n\
          /* Camera /* nested */ Camera */ let d = \"x\\\"Camera\"; let z: Visibility;",
     ));
-    let n = count_rendering_types(&code);
-    let kind = |name: &str| {
-        RENDERING_TYPES
-            .iter()
-            .position(|(_, names)| names.contains(&name))
-            .unwrap()
-    };
     // Only `&'a Camera` and `Visibility` are code.
-    assert_eq!(n[kind("Camera")], 1, "{code}");
-    assert_eq!(n[kind("Visibility")], 1, "{code}");
+    assert_eq!(code.matches("Camera").count(), 1, "{code}");
+    assert_eq!(code.matches("Visibility").count(), 1, "{code}");
+}
+
+/// The names of the functions declared in `code`, in order.
+fn function_names(code: &str) -> Vec<String> {
+    let t = tokens(&blank_strings(&strip_comments(code)));
+    t.windows(2)
+        .filter_map(|w| match w {
+            [Tok::Ident(kw), Tok::Ident(name)] if kw == "fn" => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The code from `open` to the closing brace at the start of a line.
+fn block<'a>(src: &'a str, open: &str) -> &'a str {
+    let start = src.find(open).unwrap_or_else(|| panic!("no `{open}`"));
+    let end = src[start..].find("\n}").expect("the block ends");
+    &src[start..start + end]
+}
+
+/// The calls `clippy.toml` sends elsewhere: the definition named last in each entry's reason.
+fn calls_clippy_knows(toml: &str) -> BTreeSet<String> {
+    toml.lines()
+        .filter(|l| l.trim_start().starts_with("{ path = "))
+        .filter_map(|l| l.rsplit_once(": "))
+        .filter_map(|(_, rest)| rest.split('"').next())
+        .map(str::to_string)
+        .collect()
 }
 
 #[test]
-fn the_rendering_type_counter_sees_through_every_disguise() {
-    let kind = |name: &str| {
-        RENDERING_TYPES
-            .iter()
-            .position(|(_, names)| names.contains(&name))
-            .unwrap()
-    };
-    let one = |code: &str| count_rendering_types(&strip_comments(code));
-    // An enum's own variant is one of our names where it is declared, and reached through its
-    // enum's path; a Bevy type in the variant's fields still counts. (A variant brought in bare by
-    // `use K::*` would count: the counter errs toward counting.)
-    let n = one("enum K { #[default] Sprite, Other(Camera) } fn f(k: K) { let s = K::Sprite; }");
-    assert_eq!(n[kind("Sprite")], 0);
-    assert_eq!(n[kind("Camera")], 1);
-    // A `type` declares nothing: the alias, its Bevy target and every use count.
-    let n = one("type Camera = bevy::prelude::Camera; fn f(c: Query<&Camera>, d: Camera) {}");
-    assert_eq!(n[kind("Camera")], 4);
-    // A Bevy-rooted path counts even where the file declares the same name.
-    let n = one("struct Camera; fn f(c: bevy::prelude::Camera) {}");
-    assert_eq!(n[kind("Camera")], 1);
-    // Inside a `use bevy::{…}` group, with or without a module in front; `use … as` counts both.
-    let n = one(
-        "use bevy::{prelude::*, camera::Camera, render::view::Visibility as Vis};\n\
-         fn f(a: Vis, b: Vis) {}",
+fn clippy_knows_every_call_of_the_interface_and_the_feeder() {
+    let ws = Workspace::get();
+    let read = |p: &str| std::fs::read_to_string(ws.root.join(p)).expect(p);
+    let interface = read("crates/view/visual/renderer/src/lib.rs");
+    let feeder = read("crates/controller/renderer-feeder/src/lib.rs");
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    defined.extend(function_names(block(&interface, "pub trait Renderer {")));
+    defined.extend(function_names(block(&feeder, "impl RendererFeeder {")));
+    // `name_*` stands for every definition that starts so: one Bevy call, one definition per pass type.
+    let mut known = BTreeSet::new();
+    for name in calls_clippy_knows(&read("clippy.toml")) {
+        match name.strip_suffix('*') {
+            Some(start) if defined.iter().any(|d| d.starts_with(start)) => {
+                known.extend(defined.iter().filter(|d| d.starts_with(start)).cloned());
+            }
+            _ => {
+                known.insert(name);
+            }
+        }
+    }
+    assert!(
+        defined.len() > 300 && known.len() > 300,
+        "the reader read nothing"
     );
-    assert_eq!(n[kind("Camera")], 1);
-    assert_eq!(n[kind("Visibility")], 3);
-    // `Mesh` and `Image` only in their asset forms, Bevy-rooted or bare.
-    let n = one("use bevy::mesh::Mesh; fn f(a: Vec<Image>, b: Option<bevy::mesh::Mesh>) {}");
-    assert_eq!(n[kind("Mesh")], 2);
-    // Another library's type of the same name, inside a group, is not Bevy's.
-    let n = one("use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};");
-    assert_eq!(n[kind("Aabb")], 0);
-    // Our own paths and their aliases do not.
-    let n = one("use wmo::Material as WmoMaterial; fn f(m: WmoMaterial) {}");
-    assert_eq!(n[kind("Material")], 0);
-}
-
-/// Whether one file's code uses an adapter: names an adapter's crate (`bevy_adapter::…`).
-/// Counted per file, so how the names are written (one `use` or full paths) does not matter.
-fn uses_an_adapter(code: &str) -> bool {
-    let names: Vec<String> = ADAPTERS.iter().map(|(a, _)| a.replace('-', "_")).collect();
-    tokens(&blank_strings(code))
+    let excused: BTreeSet<String> = OUR_OWN_CALLS
         .iter()
-        .any(|t| matches!(t, Tok::Ident(id) if names.contains(id)))
+        .chain(CLIPPY_CANNOT_NAME)
+        .map(|s| s.to_string())
+        .collect();
+    let mut broken = Vec::new();
+    for name in defined.difference(&known) {
+        if !excused.contains(name) {
+            broken.push(format!(
+                "{name} is defined, but clippy.toml does not forbid Bevy's own"
+            ));
+        }
+    }
+    for name in known.difference(&defined) {
+        broken.push(format!("clippy.toml names {name}, which nothing defines"));
+    }
+    for name in &excused {
+        if known.contains(name) || !defined.contains(name) {
+            broken.push(format!("{name} needs no excuse here any more"));
+        }
+    }
+    fail_if_any(
+        &broken,
+        "for every call of the rendering interface and the renderer feeder, clippy.toml forbids \
+         Bevy's own call everywhere else:",
+    );
+}
+
+/// Where a file switches clippy's rule off: the module each `allow` stands on, or `?`.
+fn switched_off(src: &str) -> Vec<String> {
+    let code = strip_comments(src);
+    let mut out = Vec::new();
+    for (at, _) in code.match_indices("disallowed_methods") {
+        let Some(after) = code[at..]
+            .find(']')
+            .map(|i| code[at + i + 1..].trim_start())
+        else {
+            out.push("?".into());
+            continue;
+        };
+        let name = after
+            .strip_prefix("mod ")
+            .and_then(|m| m.split_once(" {"))
+            .map(|(n, _)| n);
+        out.push(name.unwrap_or("?").to_string());
+    }
+    // Wider switches that would carry this rule with them.
+    for wide in ["allow(clippy::all", "allow(clippy::style", "allow(warnings"] {
+        if code.contains(wide) {
+            out.push(format!("{wide})"));
+        }
+    }
+    out
 }
 
 #[test]
-fn the_files_that_use_an_adapter_in_the_mixed_crates_only_go_down() {
-    ratchet(
-        "adapter-files.txt",
-        1,
-        &["files-using-an-adapter"],
-        |role| role == Some(Role::Mixed),
-        |code| vec![usize::from(uses_an_adapter(code))],
-        "the files of the mixed crates that use an adapter may not go up (renderer-interface.md, \
-         section 1b): new code calls the rendering interface, and rendering code moves into its \
-         adapter",
+fn nobody_switches_the_routing_rule_off() {
+    let ws = Workspace::get();
+    let roles = ws.roles();
+    let mut found: BTreeSet<(String, String)> = BTreeSet::new();
+    for m in ws.members.values() {
+        let role = roles.get(m.name.as_str()).copied();
+        if !outside_the_adapters(role) || m.name == FEEDER || m.folder == SELF_FOLDER {
+            continue;
+        }
+        let mut files = Vec::new();
+        files_under(&ws.root, &ws.root.join(&m.folder), &mut files);
+        for f in files.iter().filter(|f| {
+            f.ends_with(".rs") || f.ends_with("Cargo.toml") || f.ends_with("clippy.toml")
+        }) {
+            let src = std::fs::read_to_string(ws.root.join(f)).unwrap_or_default();
+            if f.ends_with("clippy.toml") {
+                // A crate's own clippy.toml would replace the workspace's list.
+                found.insert((f.clone(), "its own clippy.toml".into()));
+                continue;
+            }
+            for place in switched_off(&src) {
+                found.insert((f.clone(), place));
+            }
+            // A material's module holds its one definition: no function of ours hides in it.
+            for (_, module) in DERIVED_MATERIALS.iter().filter(|(file, _)| file == f) {
+                let body = block(&src, &format!("mod {module} {{"));
+                if !function_names(body).is_empty() {
+                    found.insert((f.clone(), format!("a function inside {module}")));
+                }
+            }
+        }
+    }
+    let expected: BTreeSet<(String, String)> = DERIVED_MATERIALS
+        .iter()
+        .map(|(f, m)| (f.to_string(), m.to_string()))
+        .collect();
+    let mut broken: Vec<String> = found
+        .difference(&expected)
+        .map(|(f, m)| format!("{f}: {m}"))
+        .collect();
+    broken.extend(
+        expected
+            .difference(&found)
+            .map(|(f, m)| format!("{f}: {m} no longer needs its entry")),
+    );
+    let root = std::fs::read_to_string(ws.root.join("Cargo.toml")).expect("Cargo.toml");
+    if root.contains("disallowed_methods") {
+        broken.push("Cargo.toml sets the rule's level".into());
+    }
+    fail_if_any(
+        &broken,
+        "only the adapters, the feeder and the listed material definitions may call Bevy's \
+         rendering themselves:",
     );
 }
 
 #[test]
-fn the_adapter_use_reader_ignores_comments_and_strings() {
-    assert!(uses_an_adapter(&strip_comments(
-        "fn f(s: Res<bevy_adapter::SceneLight>) {}"
-    )));
-    assert!(uses_an_adapter(&strip_comments(
-        "use bevy_adapter::{A, B};"
-    )));
-    assert!(!uses_an_adapter(&strip_comments(
-        "// bevy_adapter::SceneLight\nlet s = \"bevy_adapter::deliver_sky\";"
-    )));
+fn the_routing_readers_read_code_as_meant() {
+    assert_eq!(
+        function_names("pub fn a() {} // fn b()\nconst fn c<'x>(f: fn(u8)) {} let s = \"fn d\";"),
+        ["a", "c"]
+    );
+    assert_eq!(
+        switched_off(
+            "#[allow(clippy::disallowed_methods)]\nmod one {\n}\n// allow(disallowed_methods)\n\
+             #![allow(clippy::disallowed_methods)]\nfn f() {}"
+        ),
+        ["one", "?"]
+    );
+    let toml = "{ path = \"bevy::X::y\", reason = \"goes through the renderer feeder: x_y\" },";
+    assert_eq!(
+        calls_clippy_knows(toml),
+        BTreeSet::from(["x_y".to_string()])
+    );
 }

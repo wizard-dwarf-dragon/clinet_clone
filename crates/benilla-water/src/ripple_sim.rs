@@ -64,16 +64,25 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashMap;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{
-    Extent3d, TexelCopyBufferLayout, TextureDimension, TextureFormat, TextureUsages,
-};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TexelCopyBufferLayout;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use bevy::tasks::{block_on, AsyncComputeTaskPool, Task};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -728,11 +737,16 @@ fn upload_wake(
         return;
     };
     // Absent for the first frame or two, while the image is still being prepared.
-    let Some(gpu) = images.get(frame.id) else {
+    let Some(gpu) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+        &images, frame.id,
+    ) else {
         return;
     };
-    queue.write_texture(
-        gpu.texture.as_image_copy(),
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_texture(
+        &queue,
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_as_image_copy(
+            &gpu.texture,
+        ),
         pixels,
         TexelCopyBufferLayout {
             offset: 0,
@@ -751,7 +765,7 @@ fn upload_wake(
 /// **clamped**, so a sample taken outside the window returns the rim — which the absorbing band has
 /// already brought to zero.
 fn sim_image() -> Image {
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: SIM_CELLS as u32,
             height: SIM_CELLS as u32,

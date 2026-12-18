@@ -11,6 +11,7 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use super::ProbeClock;

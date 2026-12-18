@@ -1,6 +1,7 @@
 //! The `fxview` fixture's driver: stands the effect-viewer's subject up in the world; the
 //! request, its knobs and the camera are [`super`]'s.
 
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use benilla_assets::m2_url;

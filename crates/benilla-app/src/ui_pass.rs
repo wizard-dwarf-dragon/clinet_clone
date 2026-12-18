@@ -16,17 +16,31 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::Camera;
 use bevy::camera::CameraOutputMode;
+use bevy::camera::ClearColorConfig;
 use bevy::image::Image;
 use bevy::math::Rect;
-use bevy::mesh::{Indices, Mesh, MeshTag, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::MeshTag;
+use bevy::mesh::PrimitiveTopology;
+use bevy::prelude::Camera2d;
+use bevy::prelude::Mesh2d;
+use bevy::prelude::MeshMaterial2d;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, Extent3d,
-    TextureDimension, TextureFormat,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::BlendComponent;
+use bevy::render::render_resource::BlendFactor;
+use bevy::render::render_resource::BlendOperation;
+use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 use bevy::shader::ShaderRef;
-use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
+use bevy::sprite_render::Material2d;
+use bevy::sprite_render::Material2dKey;
+use bevy::sprite_render::Material2dPlugin;
 use bevy::window::PrimaryWindow;
 
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
@@ -186,7 +200,7 @@ fn clear_ui_overlays(mut quads: ResMut<UiQuads>) {
 const UI_RENDER_LAYER: usize = 1;
 
 pub(crate) fn ui_render_layers() -> RenderLayers {
-    RenderLayers::layer(UI_RENDER_LAYER)
+    renderer_feeder::RendererFeeder::render_layers_layer(UI_RENDER_LAYER)
 }
 
 /// Above the world camera (0), below the egui dev overlay (2, `debug_panel::spawn_egui_camera`).
@@ -206,43 +220,50 @@ pub(crate) struct UiQuadBatch;
 #[derive(Resource)]
 struct UiWhiteTexture(Handle<Image>);
 
-/// The quad material: a texture and the [`UiQuad`] flags as uniforms, drawn through one
-/// premultiplied-alpha pipeline (`ui_quad.wgsl`). It holds no colour, so it is its identity key
-/// alone and a steady frame re-prepares none.
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-#[bind_group_data(UiQuadKey)]
-pub(crate) struct UiQuadMaterial {
-    #[uniform(0)]
-    additive: u32,
-    /// The `MOD` blend. A **specialization key** as well as a uniform: it picks the pipeline's
-    /// blend state in [`Self::specialize`], because a per-channel destination factor is not
-    /// something the shader can reach from inside the one premultiplied state.
-    #[uniform(12)]
-    modulate: u32,
-    #[texture(1)]
-    #[sampler(2)]
-    texture: Option<Handle<Image>>,
-    #[uniform(3)]
-    circular: u32,
-    #[uniform(7)]
-    desaturate: u32,
-    #[uniform(8)]
-    premultiplied: u32,
-    /// `<= 0` disables the alpha test.
-    #[uniform(9)]
-    alpha_ref: f32,
-    #[uniform(10)]
-    gamma_texel: u32,
-    /// The mask span in physical px (the shader compares `@builtin(position)`); `z <= x` disables.
-    #[uniform(4)]
-    mask_rect: Vec4,
-    #[texture(5)]
-    #[sampler(6)]
-    mask: Option<Handle<Image>>,
-    /// `(u_min, v_min, u_max, v_max)`; `min > max` on an axis disables that axis.
-    #[uniform(11)]
-    uv_clamp: Vec4,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod ui_quad_material {
+    use super::*;
+
+    /// The quad material: a texture and the [`UiQuad`] flags as uniforms, drawn through one
+    /// premultiplied-alpha pipeline (`ui_quad.wgsl`). It holds no colour, so it is its identity key
+    /// alone and a steady frame re-prepares none.
+    #[derive(Asset, TypePath, AsBindGroup, Clone)]
+    #[bind_group_data(UiQuadKey)]
+    pub(crate) struct UiQuadMaterial {
+        #[uniform(0)]
+        pub(super) additive: u32,
+        /// The `MOD` blend. A **specialization key** as well as a uniform: it picks the pipeline's
+        /// blend state in [`Self::specialize`], because a per-channel destination factor is not
+        /// something the shader can reach from inside the one premultiplied state.
+        #[uniform(12)]
+        pub(super) modulate: u32,
+        #[texture(1)]
+        #[sampler(2)]
+        pub(super) texture: Option<Handle<Image>>,
+        #[uniform(3)]
+        pub(super) circular: u32,
+        #[uniform(7)]
+        pub(super) desaturate: u32,
+        #[uniform(8)]
+        pub(super) premultiplied: u32,
+        /// `<= 0` disables the alpha test.
+        #[uniform(9)]
+        pub(super) alpha_ref: f32,
+        #[uniform(10)]
+        pub(super) gamma_texel: u32,
+        /// The mask span in physical px (the shader compares `@builtin(position)`); `z <= x` disables.
+        #[uniform(4)]
+        pub(super) mask_rect: Vec4,
+        #[texture(5)]
+        #[sampler(6)]
+        pub(super) mask: Option<Handle<Image>>,
+        /// `(u_min, v_min, u_max, v_max)`; `min > max` on an axis disables that axis.
+        #[uniform(11)]
+        pub(super) uv_clamp: Vec4,
+    }
 }
+pub(crate) use ui_quad_material::UiQuadMaterial;
 
 /// The one axis the UI pipeline specializes on: `MOD` needs its own blend state, and a blend state
 /// is a pipeline. Everything else about a quad is a uniform the one pipeline reads.
@@ -386,7 +407,7 @@ pub(crate) fn project_overlay(
     viewport: Vec2,
 ) -> Option<Vec2> {
     // Bevy's `Err` is the near-plane half (`0x483f7a`); `accepts` is the viewport half.
-    let p = cam.world_to_viewport(cam_tf, world).ok()?;
+    let p = renderer_feeder::RendererFeeder::camera_world_to_viewport(cam, cam_tf, world).ok()?;
     accepts(p, viewport).then_some(p)
 }
 
@@ -459,7 +480,7 @@ fn spawn_ui_camera(mut commands: Commands) {
 
 /// Build the shared 1×1 white texture that texture-less quads sample.
 fn init_white_texture(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let image = Image::new_fill(
+    let image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: 1,
             height: 1,
@@ -1165,14 +1186,29 @@ fn rebuild_ui_mesh(
             }
         }
         // Main world too, not render world only: the pool rewrites this asset in place.
-        let mut mesh = Mesh::new(
+        let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, stored.positions.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, stored.uvs.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, stored.colors.clone());
-        mesh.insert_indices(Indices::U32(stored.indices.clone()));
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_POSITION,
+            stored.positions.clone(),
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_UV_0,
+            stored.uvs.clone(),
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_COLOR,
+            stored.colors.clone(),
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_indices(
+            &mut mesh,
+            Indices::U32(stored.indices.clone()),
+        );
         if pools.stored.len() > used {
             pools.stored[used] = stored;
         } else {
@@ -1335,10 +1371,8 @@ mod tests {
     #[test]
     fn a_removed_image_does_not_keep_its_material_alive() {
         let mut app = rebuild_app();
-        let art = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::new_fill(
+        let art = app.world_mut().resource_mut::<Assets<Image>>().add(
+            renderer_feeder::RendererFeeder::image_new_fill(
                 Extent3d {
                     width: 1,
                     height: 1,
@@ -1348,7 +1382,8 @@ mod tests {
                 &[255; 4],
                 TextureFormat::Rgba8Unorm,
                 RenderAssetUsages::default(),
-            ));
+            ),
+        );
         let art_id = art.id();
         {
             let mut q = app.world_mut().resource_mut::<UiQuads>();
@@ -1394,10 +1429,8 @@ mod tests {
     #[test]
     fn a_resized_image_re_prepares_the_material_that_samples_it() {
         let mut app = rebuild_app();
-        let art = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::new_fill(
+        let art = app.world_mut().resource_mut::<Assets<Image>>().add(
+            renderer_feeder::RendererFeeder::image_new_fill(
                 Extent3d {
                     width: 256,
                     height: 256,
@@ -1407,7 +1440,8 @@ mod tests {
                 &[255; 4],
                 TextureFormat::Rgba8Unorm,
                 RenderAssetUsages::default(),
-            ));
+            ),
+        );
         let art_id = art.id();
         {
             let mut q = app.world_mut().resource_mut::<UiQuads>();
@@ -1434,15 +1468,17 @@ mod tests {
         touched(&app);
 
         // The booth's resize, as `resize_pane_targets` makes it.
-        app.world_mut()
-            .resource_mut::<Assets<Image>>()
-            .get_mut(art_id)
-            .expect("the image is still there")
-            .resize(Extent3d {
+        renderer_feeder::RendererFeeder::image_resize(
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .get_mut(art_id)
+                .expect("the image is still there"),
+            Extent3d {
                 width: 512,
                 height: 512,
                 depth_or_array_layers: 1,
-            });
+            },
+        );
         // `Modified` is written in `PostUpdate` and read in `Update`, so the touch is next frame's.
         app.update();
         app.update();
@@ -1633,7 +1669,7 @@ mod tests {
             .get(&mesh_handle.0)
             .expect("the pooled mesh");
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_COLOR)
         else {
             panic!("the run's vertex colours are Float32x4");
         };

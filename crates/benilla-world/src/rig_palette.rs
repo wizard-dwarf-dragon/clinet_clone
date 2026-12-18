@@ -6,15 +6,19 @@
 
 use std::sync::Arc;
 
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
 use bevy::math::Affine3A;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::renderer::RenderQueue;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use crate::lighting::{OffWorldLightBuffers, OffWorldRegion};
 use crate::mesh_tag::MAX_RIG_SLOTS;
@@ -815,7 +819,8 @@ fn upload_rig_palettes(
     );
     for (buffer, mirror_only) in targets {
         if table_new && !data.table.is_empty() {
-            queue.write_buffer(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                &queue,
                 buffer,
                 rig_table_region_offset(),
                 bytemuck::cast_slice(&data.table),
@@ -826,7 +831,8 @@ fn upload_rig_palettes(
         } else {
             origin_new
         } {
-            queue.write_buffer(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                &queue,
                 buffer,
                 rig_origin_region_offset(),
                 bytemuck::cast_slice(&data.origins),
@@ -838,7 +844,8 @@ fn upload_rig_palettes(
             let ranges = if mirror_only { &mirrored_only } else { &all };
             for &(base, len) in ranges {
                 let rows = &data.rows[3 * base as usize..3 * (base + len) as usize];
-                queue.write_buffer(
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                    &queue,
                     buffer,
                     palette_region_offset() + base as u64 * BONE_BYTES,
                     bytemuck::cast_slice(rows),

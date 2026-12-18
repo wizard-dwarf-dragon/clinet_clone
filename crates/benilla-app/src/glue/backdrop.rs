@@ -2,6 +2,8 @@
 //! strip split into eight upright pieces, the border rig fitted to its frame's laid-out size, and
 //! the tiled background.
 
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 
 use benilla_assets::{sprite_image, sprite_image_tiled, WorldAssets};

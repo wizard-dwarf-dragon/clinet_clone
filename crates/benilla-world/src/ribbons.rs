@@ -8,8 +8,10 @@ use std::collections::VecDeque;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::ModelRibbon;
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
+use bevy::camera::primitives::Frustum;
+use bevy::camera::primitives::Sphere as CullSphere;
 use bevy::camera::Projection;
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::ParticleBlend;
 
@@ -291,8 +293,7 @@ pub(crate) fn simulate_ribbons(
                 cam_fwd,
                 farclip,
                 // Lateral planes only: the depth bound is `in_draw_set`'s far-clip term.
-                frustum.intersects_sphere(
-                    &CullSphere {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &CullSphere {
                         center: f.center.into(),
                         radius: f.radius,
                     },

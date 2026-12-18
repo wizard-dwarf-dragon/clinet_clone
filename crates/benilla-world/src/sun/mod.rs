@@ -8,6 +8,7 @@
 //! edge. Every body takes the sky's far-depth pin. The bodies are placed in plain world space, so
 //! they project through our camera's 45° fovy, where the reference's is 44.1° at 16:9.
 
+use bevy::camera::visibility::Visibility;
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 

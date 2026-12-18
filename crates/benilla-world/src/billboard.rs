@@ -11,6 +11,7 @@
 //! the entity sits at the pivot with the rebuilt basis as its rotation.
 
 use benilla_assets::BillboardInfo;
+use bevy::camera::visibility::Visibility;
 use bevy::math::{Affine3A, Mat3A, Vec3A};
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
@@ -522,6 +523,7 @@ impl Plugin for BillboardPlugin {
 mod tests {
     use super::*;
     use benilla_assets::BillboardInfo;
+    use bevy::camera::visibility::InheritedVisibility;
 
     /// The R14 pauldron's spikes run along WoW −Z (`seamswing`), Bevy −Y: a spherical billboard
     /// points them screen-down from every camera and discards the pre-billboard rotation

@@ -120,11 +120,10 @@ fn the_water_passes_compile_under_every_def_set() {
 
 /// The members of struct `name` in `module`, as (member, byte offset), and its span in bytes.
 fn layout(module: &naga::Module, name: &str) -> (Vec<(String, u32)>, u32) {
-    let (_, ty) = module
-        .types
-        .iter()
-        .find(|(_, t)| t.name.as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("liquid.wgsl has no struct `{name}`"));
+    let (_, ty) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::unique_arena_iter(&module.types)
+            .find(|(_, t)| t.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("liquid.wgsl has no struct `{name}`"));
     let naga::TypeInner::Struct { members, span } = &ty.inner else {
         panic!("`{name}` is not a struct");
     };

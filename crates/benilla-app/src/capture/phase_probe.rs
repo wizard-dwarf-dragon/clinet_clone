@@ -3,15 +3,24 @@
 //! submitted. `WOW_PHASE_AT=<secs>` (default 20) and `WOW_PHASE_COUNT=<n>` (default 1) shape the
 //! sampling like the screenshot burst and the ray pick. Only the main 3D view's phases are read.
 
-use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
+use bevy::core_pipeline::core_3d::AlphaMask3d;
+use bevy::core_pipeline::core_3d::Opaque3d;
+use bevy::core_pipeline::core_3d::Transparent3d;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases};
+use bevy::render::render_phase::ViewBinnedRenderPhases;
+use bevy::render::render_phase::ViewSortedRenderPhases;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use super::probes::ProbeClock;
 use benilla_assets::materials::WowModelMaterial;
@@ -279,18 +288,21 @@ fn report_phases(
             let mesh = match mesh_id {
                 // The shared effect lane: no per-emitter mesh asset exists to check.
                 None => "shared-lane".to_string(),
-                Some(id) => match render_meshes.get(id) {
+                Some(id) => match <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(&render_meshes, id) {
                     None => "gpu_mesh MISSING".to_string(),
                     Some(m) => format!("gpu_verts {}", m.vertex_count),
                 },
             };
-            let tex = match gpu_images.get(tex_id) {
+            let tex = match <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(&gpu_images, tex_id) {
                 None => "gpu_tex MISSING".to_string(),
                 Some(img) => format!("gpu_tex {:?}", img.texture_format),
             };
             format!("{mesh} {tex}")
         });
-        let main = MainEntity::from(entity);
+        let main =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_from_entity(
+                entity,
+            );
         let mut found = Vec::new();
         // The main view is the phase map holding the most entities; shadow and prepass bin subsets.
         if let Some(pos) = binned_position::<Opaque3d>(&opaque, main) {
@@ -330,27 +342,36 @@ where
     let phase = phases.values().max_by_key(|p| {
         p.multidrawable_meshes
             .values()
-            .map(|bins| bins.values().map(|b| b.entities().len()).sum::<usize>())
+            .map(|bins| bins.values().map(|b| <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(b).len()).sum::<usize>())
             .sum::<usize>()
             + p.batchable_meshes
                 .values()
-                .map(|b| b.entities().len())
+                .map(|b| <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(b).len())
                 .sum::<usize>()
     })?;
     let mut n = 0usize;
     for bins in phase.multidrawable_meshes.values() {
         for bin in bins.values() {
-            if let Some(i) = bin.entities().get_index_of(&main) {
+            if let Some(i) =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(bin)
+                    .get_index_of(&main)
+            {
                 return Some(n + i);
             }
-            n += bin.entities().len();
+            n +=
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(bin)
+                    .len();
         }
     }
     for bin in phase.batchable_meshes.values() {
-        if let Some(i) = bin.entities().get_index_of(&main) {
+        if let Some(i) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(bin)
+                .get_index_of(&main)
+        {
             return Some(n + i);
         }
-        n += bin.entities().len();
+        n += <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(bin)
+            .len();
     }
     None
 }
@@ -363,11 +384,11 @@ where
     let count = |p: &bevy::render::render_phase::BinnedRenderPhase<BPI>| {
         p.multidrawable_meshes
             .values()
-            .map(|bins| bins.values().map(|b| b.entities().len()).sum::<usize>())
+            .map(|bins| bins.values().map(|b| <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(b).len()).sum::<usize>())
             .sum::<usize>()
             + p.batchable_meshes
                 .values()
-                .map(|b| b.entities().len())
+                .map(|b| <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_bin_entities(b).len())
                 .sum::<usize>()
     };
     phases.values().map(count).max().unwrap_or(0)

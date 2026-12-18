@@ -1,6 +1,7 @@
 //! Two one-shot dumps of the live `World`: the bevy_ui node inventory ([`NodeProbePlugin`]) and
 //! the archetype census ([`EntityCensusPlugin`]), each printed without the plumbing components.
 
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::prelude::*;
 
 /// `WOW_NODE_PROBE=<secs>`: once, one line per `ComputedNode` entity with its rect (logical px,
@@ -49,7 +50,14 @@ fn fire_node_probe(world: &mut World) {
     )>();
     let rows: Vec<(Entity, Vec2, Vec2, bool)> = q
         .iter(world)
-        .map(|(e, node, gt, vis)| (e, node.size(), gt.translation, vis.is_none_or(|v| v.get())))
+        .map(|(e, node, gt, vis)| {
+            (
+                e,
+                node.size(),
+                gt.translation,
+                vis.is_none_or(|v| renderer_feeder::RendererFeeder::inherited_visibility_get(*v)),
+            )
+        })
         .collect();
     // Zero nodes is an anomaly: a bare screen or a query that no longer matches.
     if rows.is_empty() {

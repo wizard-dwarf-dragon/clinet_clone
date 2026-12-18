@@ -8,11 +8,16 @@
 //! into [`WaterPassImages`] in [`WaterPassSet`], before the materials are built.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    BufferDescriptor, BufferUsages, Extent3d, TextureDimension, TextureFormat,
-    TextureViewDescriptor, TextureViewDimension,
-};
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
 use bevy::render::renderer::RenderDevice;
 
 /// The render layer liquid surfaces ride, and the one the reflection camera does not render.
@@ -45,7 +50,7 @@ pub const UNMIRRORED_RENDER_LAYER: usize = 30;
 /// The world camera's layers: the world, the labels over it, and the water. A mesh on none of them
 /// belongs to a booth's own camera and scene.
 pub(crate) fn world_camera_layers() -> bevy::camera::visibility::RenderLayers {
-    bevy::camera::visibility::RenderLayers::from_layers(&[
+    renderer_feeder::RendererFeeder::render_layers_from_layers(&[
         0,
         UNMIRRORED_RENDER_LAYER,
         WATER_RENDER_LAYER,
@@ -361,7 +366,13 @@ pub struct WaterPassSet;
 
 /// A one-texel image of `format`, `layers` deep, viewed as `view`, zero.
 fn placeholder(format: TextureFormat, layers: u32, view: Option<TextureViewDimension>) -> Image {
-    let texel = vec![0u8; format.block_copy_size(None).unwrap_or(4) as usize];
+    let texel = vec![
+        0u8;
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_copy_size(
+            &format, None
+        )
+        .unwrap_or(4) as usize
+    ];
     placeholder_filled(format, &texel, layers, view)
 }
 
@@ -372,7 +383,7 @@ fn placeholder_filled(
     layers: u32,
     view: Option<TextureViewDimension>,
 ) -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: 1,
             height: 1,
@@ -419,18 +430,26 @@ pub(super) fn placeholder_pass_images(
         1,
         None,
     ));
-    let reflect_buf = device.create_buffer(&BufferDescriptor {
-        label: Some("water_reflect_params"),
-        size: (REFLECT_FLOATS * 4) as u64,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let glow_acc = device.create_buffer(&BufferDescriptor {
-        label: Some("water_glow_acc_placeholder"),
-        size: 16,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let reflect_buf =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("water_reflect_params"),
+                size: (REFLECT_FLOATS * 4) as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+    let glow_acc =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("water_glow_acc_placeholder"),
+                size: 16,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
     commands.insert_resource(WaterPassImages {
         reflection: flat.clone(),
         reflection2: flat.clone(),

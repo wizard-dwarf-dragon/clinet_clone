@@ -6,6 +6,9 @@ use std::collections::HashMap;
 
 use benilla_assets::{M2Model, WmoModel};
 use benilla_protocol::EntityKind;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 use formats::{
     load_creature_catalog, load_gameobject_catalog, load_item_display_catalog, CharCreateCatalog,
@@ -555,7 +558,7 @@ fn publish_world_units(
             // resolves, so a streaming mob is never drawn through a sealed ceiling.
             bound: (!anchored).then(|| {
                 bound.map_or_else(
-                    || bevy::camera::primitives::Aabb::from_min_max(Vec3::ZERO, Vec3::ZERO),
+                    || renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::ZERO, Vec3::ZERO),
                     |b| b.0,
                 )
             }),

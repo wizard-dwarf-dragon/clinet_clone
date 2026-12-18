@@ -168,7 +168,6 @@ const _: () = {
 /// show through distant hills), every sky material draws through it, and no fragment rewrites it.
 #[test]
 fn the_sky_depth_is_pinned_at_the_vertex_and_nowhere_else() {
-    use bevy::pbr::Material;
     use bevy::shader::ShaderRef;
 
     let vertex = include_str!("shaders/sky_vertex.wgsl");
@@ -204,18 +203,26 @@ fn the_sky_depth_is_pinned_at_the_vertex_and_nowhere_else() {
     }
     shared(
         "SkyMaterial",
-        <crate::sky::SkyMaterial as Material>::vertex_shader(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::extended_material_vertex_shader::<
+            crate::sky::SkyMaterial,
+        >(),
     );
     shared(
         "CloudMaterial",
-        <crate::clouds::CloudMaterial as Material>::vertex_shader(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::extended_material_vertex_shader::<
+            crate::clouds::CloudMaterial,
+        >(),
     );
     shared(
         "StarMaterial",
-        <crate::sun::StarMaterial as Material>::vertex_shader(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::extended_material_vertex_shader::<
+            crate::sun::StarMaterial,
+        >(),
     );
     shared(
         "CelestialMaterial",
-        <crate::sun::CelestialMaterial as Material>::vertex_shader(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::extended_material_vertex_shader::<
+            crate::sun::CelestialMaterial,
+        >(),
     );
 }

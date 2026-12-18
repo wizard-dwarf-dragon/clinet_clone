@@ -237,9 +237,11 @@ impl Plugin for LiquidPlugin {
 /// (it carries no depth prepass). Headless, it does nothing.
 fn check_liquid_limits(app: &App) {
     use benilla_assets::materials::StageCount;
-    use bevy::pbr::{MeshPipeline, MeshPipelineViewLayoutKey as ViewKey};
-    use bevy::render::render_resource::{AsBindGroup, ShaderStages};
-    use bevy::render::renderer::{RenderAdapter, RenderDevice};
+    use bevy::pbr::MeshPipeline;
+    use bevy::pbr::MeshPipelineViewLayoutKey as ViewKey;
+    use bevy::render::render_resource::ShaderStages;
+    use bevy::render::renderer::RenderAdapter;
+    use bevy::render::renderer::RenderDevice;
 
     let Some(render_app) = app.get_sub_app(bevy::render::RenderApp) else {
         return;
@@ -253,11 +255,12 @@ fn check_liquid_limits(app: &App) {
         warn!("liquid: no mesh pipeline at startup, so the binding-limit check did not run");
         return;
     };
-    let material = LiquidMaterial::bind_group_layout_entries(device, false);
-    let limits = device.limits();
-    let downlevel = adapter.get_downlevel_capabilities().flags;
+    let material = <active_renderer::ActiveRenderer as ::renderer::Renderer>::extended_material_bind_group_layout_entries::<LiquidMaterial>(device, false);
+    let limits =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_limits(device);
+    let downlevel = <active_renderer::ActiveRenderer as ::renderer::Renderer>::adapter_get_downlevel_capabilities(adapter).flags;
     let count = |stage, key: ViewKey| {
-        let view = &mesh.view_layouts.0[key.bits() as usize];
+        let view = &mesh.view_layouts.0[<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_view_layout_key_bits(&key) as usize];
         StageCount::of(
             stage,
             view.main_layout
@@ -269,7 +272,7 @@ fn check_liquid_limits(app: &App) {
         )
     };
     for stage in [ShaderStages::VERTEX, ShaderStages::FRAGMENT] {
-        for key in [ViewKey::empty(), ViewKey::MULTISAMPLED] {
+        for key in [<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_view_layout_key_empty(), ViewKey::MULTISAMPLED] {
             let over = count(stage, key).overruns(stage, &limits, downlevel);
             if !over.is_empty() {
                 error!(
@@ -280,7 +283,7 @@ fn check_liquid_limits(app: &App) {
             }
         }
     }
-    let frag = count(ShaderStages::FRAGMENT, ViewKey::empty());
+    let frag = count(ShaderStages::FRAGMENT, <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_view_layout_key_empty());
     info!(
         "liquid: the fragment stage binds {} sampled textures of {}, {} samplers of {}, {} \
          storage buffers of {}",

@@ -4,6 +4,9 @@
 //! first rain shows at ~5 s or 8.5–14 s, after the fog and mist, and outlasts a same-type
 //! clear-down.
 
+use bevy::camera::Camera;
+use bevy::camera::Projection;
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
@@ -468,8 +471,7 @@ fn push_precip(
     let cam_right = cam_tf.right().as_vec3();
     let cam_up = cam_tf.up().as_vec3();
     // The live viewport only gates whether this camera draws: flakes are sized in era pixels.
-    let flake_view = camera
-        .physical_viewport_size()
+    let flake_view = renderer_feeder::RendererFeeder::camera_physical_viewport_size(camera)
         .filter(|vp| vp.y > 0)
         .map(|_| FlakeView {
             eye: cam_pos,

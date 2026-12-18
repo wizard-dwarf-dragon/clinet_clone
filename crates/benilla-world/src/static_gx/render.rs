@@ -4,40 +4,86 @@
 //! a region draws once every member's `GpuImage` is resident.
 
 use bevy::camera::primitives::Aabb;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::core_pipeline::oit::OrderIndependentTransparencySettingsOffset;
 use bevy::ecs::query::QueryItem;
 use bevy::image::Image;
+use bevy::mesh::Mesh;
 use bevy::mesh::VertexBufferLayout;
-use bevy::pbr::{
-    MeshPipeline, MeshPipelineViewLayoutKey, MeshViewBindGroup, ViewEnvironmentMapUniformOffset,
-    ViewFogUniformOffset, ViewLightProbesUniformOffset, ViewLightsUniformOffset,
-    ViewScreenSpaceReflectionsUniformOffset,
-};
+use bevy::pbr::MeshMaterial3d;
+use bevy::pbr::MeshPipeline;
+use bevy::pbr::MeshViewBindGroup;
+use bevy::pbr::ViewEnvironmentMapUniformOffset;
+use bevy::pbr::ViewFogUniformOffset;
+use bevy::pbr::ViewLightProbesUniformOffset;
+use bevy::pbr::ViewLightsUniformOffset;
+use bevy::pbr::ViewScreenSpaceReflectionsUniformOffset;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-};
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
 use bevy::render::render_phase::TrackedRenderPass;
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d_array, uniform_buffer_sized,
-};
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::BufferInitDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DepthBiasState;
+use bevy::render::render_resource::DepthStencilState;
+use bevy::render::render_resource::Face;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::PrimitiveState;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipeline;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::StencilState;
+use bevy::render::render_resource::StoreOp;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureId;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::VertexAttribute;
+use bevy::render::render_resource::VertexFormat;
+use bevy::render::render_resource::VertexState;
+use bevy::render::render_resource::VertexStepMode;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{Msaa, ViewDepthTexture, ViewTarget, ViewUniformOffset};
-use bevy::render::{Render, RenderSystems};
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::ExtractSchedule;
+use bevy::render::Render;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
 use bevy::shader::ShaderDefVal;
 use std::ops::Range;
-
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
-use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 
 /// One baked item's draw facts, in bake order: the vertex word's low bits index its record.
 #[derive(Clone)]
@@ -215,13 +261,20 @@ fn adopt_pool_textures(
         *graded = true;
         // By name: the crate does not link wgpu's own enum.
         pool.set_adopts(matches!(
-            adapter.backend.to_str(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::backend_to_str(
+                adapter.backend
+            ),
             "vulkan" | "metal" | "dx12"
         ));
     }
     if waiting.reset {
         waiting.reset = false;
-        pool.reset(|id| images.get(id).is_some());
+        pool.reset(|id| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                &images, id,
+            )
+            .is_some()
+        });
         cache.cells.clear();
         cache.wmos.clear();
         cache.props.clear();
@@ -230,7 +283,12 @@ fn adopt_pool_textures(
     if frame.is_multiple_of(POOL_SWEEP_FRAMES) {
         // Before this frame's textures take a layer, so one handed back is theirs to take.
         pool.sweep(
-            |id| images.get(id).is_some(),
+            |id| {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    &images, id,
+                )
+                .is_some()
+            },
             || {
                 let regions = cache.cells.values();
                 let regions = regions.chain(cache.wmos.values());
@@ -248,7 +306,12 @@ fn adopt_pool_textures(
     }
     let images = images.bypass_change_detection();
     waiting.ids.retain(|id, age| {
-        let Some(g) = images.get_mut(*id) else {
+        let Some(g) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get_mut(
+                &mut *images,
+                *id,
+            )
+        else {
             *age += 1;
             return *age < POOL_WAIT_FRAMES;
         };
@@ -329,7 +392,10 @@ type GxPipeKey = (u32, TextureFormat);
 /// The key of the view a pass draws into: the sample count its colour and depth attachments carry
 /// and the format of its colour target (`ViewTarget::main_texture_format`).
 fn pipe_key(msaa: &Msaa, format: TextureFormat) -> GxPipeKey {
-    (msaa.samples(), format)
+    (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa),
+        format,
+    )
 }
 
 /// The pipeline set a view draws with: its own key's, and none until that key is served.
@@ -384,30 +450,30 @@ fn init_pipelines(
     // this carries the directional shadow textures and comparison samplers produced for the
     // world camera. The old two-binding layout could render the city, but it had no legal way for
     // `static_gx.wgsl` to receive the shadow map.
-    let view_layout = mesh_pipeline
-        .get_view_layout(MeshPipelineViewLayoutKey::empty())
+    let view_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_get_view_layout(&mesh_pipeline, <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_view_layout_key_empty())
         .main_layout
         .clone();
     // Group 2: the scene inputs, laid out once for every pipeline that reads them.
-    let scene_layout = BindGroupLayoutDescriptor::new(
-        "static_gx_scene_layout",
-        &benilla_assets::scene_inputs::scene_layout_entries(),
-    );
-    let cell_layout = BindGroupLayoutDescriptor::new(
+    let scene_layout =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
+            "static_gx_scene_layout",
+            &benilla_assets::scene_inputs::scene_layout_entries(),
+        );
+    let cell_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "static_gx_cell_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::VERTEX_FRAGMENT,
             (
                 // origin (xyz) + pad
-                uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
                 // the per-item record table
-                storage_buffer_read_only_sized(false, None),
-                texture_2d_array(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
                 // GFX (normal maps): the normal-map class's array (the white class when none),
                 // sampled with the repeat sampler above: no new sampler.
-                texture_2d_array(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -486,16 +552,19 @@ const GX_SAMPLER_CLAMP: &str = "static_gx_clamp";
 /// wearing [`benilla_assets::POLICY_SAMPLER_LABEL`], and refreshes them itself below.
 fn gx_sampler(render_device: &RenderDevice, label: &'static str, mode: AddressMode) -> Sampler {
     let filter = benilla_assets::tex_filter();
-    render_device.create_sampler(&SamplerDescriptor {
-        label: Some(label),
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        mipmap_filter: filter.gpu_mipmap_filter(),
-        address_mode_u: mode,
-        address_mode_v: mode,
-        anisotropy_clamp: filter.anisotropy_clamp(),
-        ..Default::default()
-    })
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+        render_device,
+        &SamplerDescriptor {
+            label: Some(label),
+            min_filter: FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            mipmap_filter: filter.gpu_mipmap_filter(),
+            address_mode_u: mode,
+            address_mode_v: mode,
+            anisotropy_clamp: filter.anisotropy_clamp(),
+            ..Default::default()
+        },
+    )
 }
 
 /// Re-sample static_gx when `trilinear` or `anisotropic` moves: a fresh pair of samplers, and
@@ -515,7 +584,7 @@ fn refresh_gx_samplers(
 ) {
     pipes.sampler = gx_sampler(render_device, GX_SAMPLER_REPEAT, AddressMode::Repeat);
     pipes.sampler_clamp = gx_sampler(render_device, GX_SAMPLER_CLAMP, AddressMode::ClampToEdge);
-    let cell_layout = pipeline_cache.get_bind_group_layout(&pipes.cell_layout);
+    let cell_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipes.cell_layout);
     let mut rebuilt = 0usize;
     for gpu in cache
         .cells
@@ -530,12 +599,11 @@ fn refresh_gx_samplers(
             ..
         } = gpu;
         for ((class, normal_class), bind_group) in bind_groups.iter_mut() {
-            *bind_group = render_device.create_bind_group(
-                "static_gx_cell",
+            *bind_group = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(render_device, "static_gx_cell",
                 &cell_layout,
-                &BindGroupEntries::sequential((
-                    cell_uniform.as_entire_binding(),
-                    record_table.as_entire_binding(),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(cell_uniform),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(record_table),
                     pool.view(*class),
                     &pipes.sampler,
                     &pipes.sampler_clamp,
@@ -593,7 +661,7 @@ fn prepare_static_gx(
     // Every view the pass draws into, not just the world camera's.
     let unserved: Vec<(GxPipeKey, Msaa)> = views
         .iter()
-        .map(|(msaa, target, _)| (pipe_key(msaa, target.main_texture_format()), *msaa))
+        .map(|(msaa, target, _)| (pipe_key(msaa, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target)), *msaa))
         .filter(|(key, _)| !pipes.sets.contains_key(key))
         .collect();
     if !unserved.is_empty() {
@@ -601,8 +669,7 @@ fn prepare_static_gx(
             asset_server.load("embedded://benilla_world/shaders/static_gx.wgsl");
         for (key, msaa) in unserved {
             let (samples, format) = key;
-            pipes.view_layout = mesh_pipeline
-                .get_view_layout(MeshPipelineViewLayoutKey::from(msaa))
+            pipes.view_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_get_view_layout(&mesh_pipeline, <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_view_layout_key_from_msaa(msaa))
                 .main_layout
                 .clone();
             let mut set = GxPipelineSet {
@@ -617,7 +684,7 @@ fn prepare_static_gx(
                     // otherwise `shadows::fetch_directional_shadow` falls back to a constant 1.0.
                     // MONKEY (sun shadow perf): that method is the live `shadowFilter` cvar, so the
                     // def follows it — the ground and the buildings on it must filter alike.
-                    defs.push(ShaderDefVal::from(if shadow_gaussian {
+                    defs.push(<active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_def_val_from_str(if shadow_gaussian {
                         "SHADOW_FILTER_METHOD_GAUSSIAN"
                     } else {
                         "SHADOW_FILTER_METHOD_HARDWARE_2X2"
@@ -628,14 +695,14 @@ fn prepare_static_gx(
                         2,
                     ));
                     if cutout {
-                        defs.push(ShaderDefVal::from("GX_CUTOUT"));
+                        defs.push(<active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_def_val_from_str("GX_CUTOUT"));
                     }
                     // The depth-only twin is the same vertex stage with no colour target and a
                     // fragment that only discards, which is what the prepass the water's Hi-Z
                     // march reads needs; it cannot be a flag on the colour pipeline, because a
                     // pipeline branches on neither of those.
                     for depth_only in [false, true] {
-                        let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+                        let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
                             label: Some(
                                 format!(
                                     "static_gx c{} t{}{} {}x {:?}",
@@ -826,7 +893,12 @@ fn prepare_static_gx(
             // high bits — rewrite only bit 0.
             rec[3] = (rec[3] & !1) | kill_bit(&draw.killed, i);
         }
-        render_queue.write_buffer(&gpu.record_table, 0, bytemuck::cast_slice(&gpu.records));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &render_queue,
+            &gpu.record_table,
+            0,
+            bytemuck::cast_slice(&gpu.records),
+        );
         gpu.runs = build_runs(&draw.draws, &gpu.item_slot, &draw.killed);
         gpu.killed_applied = draw.killed_rev;
     }
@@ -843,7 +915,12 @@ fn prepare_static_gx(
                 .is_some_and(|g| sel.fog.get(usize::from(g)).copied().unwrap_or(false));
             rec[3] = (rec[3] & !RECORD_FOG_BIT) | (u32::from(on) * RECORD_FOG_BIT);
         }
-        render_queue.write_buffer(&gpu.record_table, 0, bytemuck::cast_slice(&gpu.records));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &render_queue,
+            &gpu.record_table,
+            0,
+            bytemuck::cast_slice(&gpu.records),
+        );
         gpu.fog_applied.clone_from(&sel.fog);
     };
     for (entity, sel) in &gx.visible_wmos {
@@ -887,7 +964,14 @@ fn assemble_region(
     let mut item_class_layer: Vec<(u16, u16)> = Vec::with_capacity(draw.draws.len());
     for item in &draw.draws {
         item_class_layer.push(match item.texture {
-            Some(tex) => pool.assign(tex, images.get_mut(tex)?, render_device),
+            Some(tex) => pool.assign(
+                tex,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get_mut(
+                    &mut *images,
+                    tex,
+                )?,
+                render_device,
+            ),
             None => {
                 let w = *white.get_or_insert_with(|| pool.white(render_device, render_queue));
                 (w, 0)
@@ -901,7 +985,7 @@ fn assemble_region(
     let mut item_normal: Vec<Option<(u16, u16)>> = Vec::with_capacity(draw.draws.len());
     for item in &draw.draws {
         item_normal.push(match item.normal.filter(|_| item.texture.is_some()) {
-            Some(n) => match images.get_mut(n) {
+            Some(n) => match <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get_mut(&mut *images, n) {
                 Some(g) => Some(pool.assign(n, g, render_device)),
                 None => {
                     normals_missing = true;
@@ -931,7 +1015,7 @@ fn assemble_region(
             ]
         })
         .collect();
-    let record_table = render_device.create_buffer_with_data(&BufferInitDescriptor {
+    let record_table = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer_with_data(render_device, &BufferInitDescriptor {
         label: Some("static_gx_records"),
         contents: bytemuck::cast_slice(&records),
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
@@ -949,7 +1033,7 @@ fn assemble_region(
     // that bound (and for a terrain cell, index 0) the region is packed UNGATED on BOTH lanes —
     // identity AND per-item key — because half a key would fail CLOSED and black the building out.
     let room_instance = if gated { room_instance } else { 0 };
-    let cell_uniform = render_device.create_buffer_with_data(&BufferInitDescriptor {
+    let cell_uniform = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer_with_data(render_device, &BufferInitDescriptor {
         label: Some("static_gx_cell"),
         contents: bytemuck::cast_slice(&[
             draw.origin.x,
@@ -960,7 +1044,7 @@ fn assemble_region(
         usage: BufferUsages::UNIFORM,
     });
     // One bind group per distinct pool class the region touches.
-    let cell_layout = pipeline_cache.get_bind_group_layout(&pipes.cell_layout);
+    let cell_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipes.cell_layout);
     let mut bind_groups: Vec<((u16, u16), BindGroup)> = Vec::new();
     let mut item_slot: Vec<u16> = Vec::with_capacity(draw.draws.len());
     for (i, &(class, _)) in item_class_layer.iter().enumerate() {
@@ -968,12 +1052,11 @@ fn assemble_region(
         let slot = match bind_groups.iter().position(|(k, _)| *k == key) {
             Some(s) => s,
             None => {
-                let bg = render_device.create_bind_group(
-                    "static_gx_cell",
+                let bg = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(render_device, "static_gx_cell",
                     &cell_layout,
-                    &BindGroupEntries::sequential((
-                        cell_uniform.as_entire_binding(),
-                        record_table.as_entire_binding(),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&cell_uniform),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&record_table),
                         pool.view(key.0),
                         &pipes.sampler,
                         &pipes.sampler_clamp,
@@ -1103,21 +1186,26 @@ fn prepare_scene_bind(
     let (Some(light), Some(table), Some(targets)) = (light, table, targets) else {
         return;
     };
-    let Some(gpu_image) = image.as_ref().and_then(|h| images.get(&h.0)) else {
+    let Some(gpu_image) = image.as_ref().and_then(|h| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(&images, &h.0)
+    }) else {
         return;
     };
-    let key = (light.0.id(), table.0.id(), gpu_image.texture.id());
+    let key = (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&light.0),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&table.0),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&gpu_image.texture),
+    );
     if cached.is_some_and(|c| c.key == key) {
         return;
     }
-    let layout = pipeline_cache.get_bind_group_layout(&pipes.scene_layout);
-    let group = render_device.create_bind_group(
-        "static_gx_scene",
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&pipeline_cache, &pipes.scene_layout);
+    let group = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, "static_gx_scene",
         &layout,
-        &BindGroupEntries::with_indices((
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
             (
                 benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
-                light.0.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&light.0),
             ),
             // The image's default D2Array view spans every atlas page, static and live.
             (
@@ -1130,7 +1218,7 @@ fn prepare_scene_bind(
             ),
             (
                 benilla_assets::scene_inputs::SCENE_SHADOW_TABLE_BINDING,
-                table.0.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&table.0),
             ),
         )),
     );
@@ -1185,12 +1273,17 @@ fn record_static_gx<'w>(
     ready: &HashMap<(bool, bool), &'w RenderPipeline>,
 ) {
     for (gpu, draw, sel) in resolved {
-        let Some(mesh) = meshes.get(draw.mesh.id()) else {
+        let Some(mesh) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                meshes,
+                draw.mesh.id(),
+            )
+        else {
             continue;
         };
         let (Some(vslice), Some(islice)) = (
-            allocator.mesh_vertex_slice(&draw.mesh.id()),
-            allocator.mesh_index_slice(&draw.mesh.id()),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_vertex_slice(allocator, &draw.mesh.id()),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_index_slice(allocator, &draw.mesh.id()),
         ) else {
             continue;
         };
@@ -1198,8 +1291,8 @@ fn record_static_gx<'w>(
             bevy::render::mesh::RenderMeshBufferInfo::Indexed { index_format, .. } => *index_format,
             bevy::render::mesh::RenderMeshBufferInfo::NonIndexed => continue,
         };
-        pass.set_vertex_buffer(0, vslice.buffer.slice(..));
-        pass.set_index_buffer(islice.buffer.slice(..), index_format);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_vertex_buffer(&mut *pass, 0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(vslice.buffer, ..));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_index_buffer(&mut *pass, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(islice.buffer, ..), index_format);
         for run in &gpu.runs {
             // The PVS range selection (1429's collapse): a WMO run draws iff its group's
             // admission bit is set this frame; a cell run always draws.
@@ -1208,11 +1301,10 @@ fn record_static_gx<'w>(
                     continue;
                 }
             }
-            pass.set_render_pipeline(ready[&(run.cutout, run.two_sided)]);
-            pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
-            pass.set_bind_group(2, &scene_bind.group, &[]);
-            pass.draw_indexed(
-                (islice.range.start + run.index_range.start)
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut *pass, ready[&(run.cutout, run.two_sided)]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut *pass, 1, &gpu.bind_groups[run.slot].1, &[]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut *pass, 2, &scene_bind.group, &[]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw_indexed(&mut *pass, (islice.range.start + run.index_range.start)
                     ..(islice.range.start + run.index_range.end),
                 i32::try_from(vslice.range.start).unwrap_or(0),
                 0..1,
@@ -1322,14 +1414,14 @@ impl ViewNode for StaticGxPrepassNode {
         if resolved.is_empty() {
             return Ok(());
         }
-        let Some(set) = view_set(&pipes.sets, msaa, target.main_texture_format()) else {
+        let Some(set) = view_set(&pipes.sets, msaa, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target)) else {
             return Ok(());
         };
         // All-or-none, exactly as the colour pass requires it: a half-compiled set would write a
         // partial silhouette into the depth every other consumer trusts.
         let mut ready: HashMap<(bool, bool), &RenderPipeline> = HashMap::default();
         for (k, id) in &set.depth {
-            match pipeline_cache.get_render_pipeline(*id) {
+            match <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, *id) {
                 Some(p) => {
                     ready.insert(*k, p);
                 }
@@ -1338,17 +1430,17 @@ impl ViewNode for StaticGxPrepassNode {
         }
         // `render/static_gx_prepass/elapsed_gpu`: the perf journal's `gpu_other`, beside Bevy's
         // `early_prepass`.
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         // The first user of the view depth this frame, so this clears it (`get_attachment` clears
         // on first use, loads after); the colour pass and Bevy's passes then load what it wrote.
-        let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
             label: Some("static_gx_prepass"),
             color_attachments: &[],
-            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+            depth_stencil_attachment: Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_get_attachment(depth, StoreOp::Store)),
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        let span = diagnostics.pass_span(&mut pass, "static_gx_prepass");
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut pass, "static_gx_prepass");
         let mut view_offsets = vec![
             view_offset.offset,
             view_lights.offset,
@@ -1360,9 +1452,9 @@ impl ViewNode for StaticGxPrepassNode {
         if let Some(oit) = maybe_oit {
             view_offsets.push(oit.offset);
         }
-        pass.set_bind_group(0, &view_bind.main, &view_offsets);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, &view_bind.main, &view_offsets);
         record_static_gx(&mut pass, &resolved, meshes, allocator, scene_bind, &ready);
-        span.end(&mut pass);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(span, &mut pass);
         Ok(())
     }
 }
@@ -1429,32 +1521,32 @@ impl ViewNode for StaticGxNode {
             return Ok(());
         }
         // The set of this view's own key: the world camera may multisample, its mirrors never do.
-        let Some(set) = view_set(&pipes.sets, msaa, target.main_texture_format()) else {
+        let Some(set) = view_set(&pipes.sets, msaa, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target)) else {
             return Ok(());
         };
         // All four pipelines or none: a region drawing only its opaque half would flash its
         // cutout content off for a frame.
         let mut ready: HashMap<(bool, bool), &RenderPipeline> = HashMap::default();
         for (k, id) in &set.colour {
-            match pipeline_cache.get_render_pipeline(*id) {
+            match <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, *id) {
                 Some(p) => {
                     ready.insert(*k, p);
                 }
                 None => return Ok(()),
             }
         }
-        let depth_attachment = depth.get_attachment(StoreOp::Store);
-        let color_attachment = target.get_color_attachment();
+        let depth_attachment = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_get_attachment(depth, StoreOp::Store);
+        let color_attachment = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_get_color_attachment(target);
         // `render/static_gx/elapsed_gpu` on Vulkan and DX12: the perf journal's `gpu_static`.
-        let diagnostics = render_context.diagnostic_recorder();
-        let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
             label: Some("static_gx"),
             color_attachments: &[Some(color_attachment)],
             depth_stencil_attachment: Some(depth_attachment),
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        let span = diagnostics.pass_span(&mut pass, "static_gx");
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut pass, "static_gx");
         let mut view_offsets = vec![
             view_offset.offset,
             view_lights.offset,
@@ -1466,14 +1558,19 @@ impl ViewNode for StaticGxNode {
         if let Some(oit) = maybe_oit {
             view_offsets.push(oit.offset);
         }
-        pass.set_bind_group(0, &view_bind.main, &view_offsets);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, &view_bind.main, &view_offsets);
         for (gpu, draw, sel) in &resolved {
-            let Some(mesh) = meshes.get(draw.mesh.id()) else {
+            let Some(mesh) =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    meshes,
+                    draw.mesh.id(),
+                )
+            else {
                 continue;
             };
             let (Some(vslice), Some(islice)) = (
-                allocator.mesh_vertex_slice(&draw.mesh.id()),
-                allocator.mesh_index_slice(&draw.mesh.id()),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_vertex_slice(allocator, &draw.mesh.id()),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_index_slice(allocator, &draw.mesh.id()),
             ) else {
                 continue;
             };
@@ -1483,8 +1580,8 @@ impl ViewNode for StaticGxNode {
                 }
                 bevy::render::mesh::RenderMeshBufferInfo::NonIndexed => continue,
             };
-            pass.set_vertex_buffer(0, vslice.buffer.slice(..));
-            pass.set_index_buffer(islice.buffer.slice(..), index_format);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_vertex_buffer(&mut pass, 0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(vslice.buffer, ..));
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_index_buffer(&mut pass, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(islice.buffer, ..), index_format);
             for run in &gpu.runs {
                 // A region's run draws only if its selection key is admitted; a cell run always.
                 if let (Some(sel), Some(group)) = (sel, run.group) {
@@ -1492,18 +1589,17 @@ impl ViewNode for StaticGxNode {
                         continue;
                     }
                 }
-                pass.set_render_pipeline(ready[&(run.cutout, run.two_sided)]);
-                pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
-                pass.set_bind_group(2, &scene_bind.group, &[]);
-                pass.draw_indexed(
-                    (islice.range.start + run.index_range.start)
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, ready[&(run.cutout, run.two_sided)]);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 1, &gpu.bind_groups[run.slot].1, &[]);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 2, &scene_bind.group, &[]);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw_indexed(&mut pass, (islice.range.start + run.index_range.start)
                         ..(islice.range.start + run.index_range.end),
                     i32::try_from(vslice.range.start).unwrap_or(0),
                     0..1,
                 );
             }
         }
-        span.end(&mut pass);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(span, &mut pass);
         Ok(())
     }
 }
@@ -1524,7 +1620,7 @@ pub(super) fn build(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) else {
         return;
     };
-    render_app
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<StaticGxNode>>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<StaticGxPrepassNode>>(&mut *render_app
         .init_resource::<GxGpuCache>()
         .init_resource::<GxTexturePool>()
         .init_resource::<GxPoolWaiting>()
@@ -1548,18 +1644,13 @@ pub(super) fn build(app: &mut App) {
                 prepare_static_gx.in_set(RenderSystems::PrepareResources),
                 prepare_scene_bind.in_set(RenderSystems::PrepareBindGroups),
             ),
-        )
-        .add_render_graph_node::<ViewNodeRunner<StaticGxPrepassNode>>(Core3d, StaticGxPrepassLabel)
-        .add_render_graph_node::<ViewNodeRunner<StaticGxNode>>(Core3d, StaticGxLabel)
+        ), Core3d, StaticGxPrepassLabel), Core3d, StaticGxLabel)
         // Before bevy's opaque pass, as early-z occluders for terrain. This pass takes the depth
         // and colour clear (attachments clear on first use); with nothing visible it returns
         // untouched and the opaque pass clears.
-        .add_render_graph_edges(
-            Core3d,
+        , Core3d,
             (Node3d::StartMainPass, StaticGxLabel, Node3d::MainOpaquePass),
-        )
-        .add_render_graph_edges(
-            Core3d,
+        ), Core3d,
             // **Before** Bevy's prepass, not after, and the reason is a copy. That node writes
             // depth into the view's depth texture and then, as its last act, copies it into the
             // separate texture `prepass_depth` samples. Anything drawn after it lands in the view

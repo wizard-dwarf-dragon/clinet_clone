@@ -5,13 +5,11 @@
 //! `benilla::scene` / `benilla::model_regions`; pipelines name the group with [`set_scene_group`].
 //! Design: `crates/view/visual/render-records/DESIGN.md` ("Step M2").
 
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d_array,
-};
-use bevy::render::render_resource::{
-    BindGroupLayoutEntries, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
-    TextureSampleType,
-};
+use bevy::render::render_resource::BindGroupLayoutEntries;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::TextureSampleType;
 
 /// The shader def naming the group the scene inputs are bound in (`scene_layout.wgsl`).
 pub const SCENE_GROUP_DEF: &str = "SCENE_GROUP";
@@ -43,25 +41,24 @@ pub fn set_material_scene_group(descriptor: &mut RenderPipelineDescriptor) {
 /// numbers. The blob is read by both stages (the vertex stage's wind, waterlines and skins); the
 /// shadow atlas, sampler and table by the fragment stage only.
 pub fn scene_layout_entries() -> BindGroupLayoutEntries<4> {
-    BindGroupLayoutEntries::with_indices(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
         ShaderStages::FRAGMENT,
         (
             (
                 SCENE_LIGHT_BINDING,
-                storage_buffer_read_only_sized(false, None)
-                    .visibility(ShaderStages::VERTEX_FRAGMENT),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entry_builder_visibility(<active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None), ShaderStages::VERTEX_FRAGMENT),
             ),
             (
                 SCENE_SHADOW_ATLAS_BINDING,
-                texture_2d_array(TextureSampleType::Depth),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
             ),
             (
                 SCENE_SHADOW_SAMPLER_BINDING,
-                sampler(SamplerBindingType::Comparison),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
             ),
             (
                 SCENE_SHADOW_TABLE_BINDING,
-                storage_buffer_read_only_sized(false, None),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
             ),
         ),
     )

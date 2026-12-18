@@ -8,7 +8,9 @@ pub(crate) mod backdrop;
 pub(crate) mod dialog;
 pub(crate) mod widgets;
 
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::entity::EntityHashSet;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
@@ -349,6 +351,8 @@ mod tests {
         glue_button_visuals, glue_canvas, glue_clicks, glue_hilights, screen_scale, FocusPolicy,
         GlueArt, GlueClicks, GOLD,
     };
+    use bevy::camera::visibility::Visibility;
+    use bevy::prelude::ImageNode;
     use bevy::prelude::*;
     use bevy::window::WindowResolution;
 

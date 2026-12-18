@@ -6,6 +6,8 @@ use benilla_assets::{M2Model, ModelSubmesh};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 use formats::ModelBlend;
@@ -643,9 +645,15 @@ pub fn spawn_model_entities(
 /// the reference's circumsphere test swallows.
 fn cull_bound(stat: Option<&Aabb>, anim: Option<Aabb>) -> Option<Aabb> {
     match (stat, anim) {
-        (Some(s), Some(a)) => Some(Aabb::from_min_max(
-            Vec3::from(s.min().min(a.min())),
-            Vec3::from(s.max().max(a.max())),
+        (Some(s), Some(a)) => Some(renderer_feeder::RendererFeeder::aabb_from_min_max(
+            Vec3::from(
+                renderer_feeder::RendererFeeder::aabb_min(s)
+                    .min(renderer_feeder::RendererFeeder::aabb_min(&a)),
+            ),
+            Vec3::from(
+                renderer_feeder::RendererFeeder::aabb_max(s)
+                    .max(renderer_feeder::RendererFeeder::aabb_max(&a)),
+            ),
         )),
         (Some(s), None) => Some(*s),
         (None, a) => a,
@@ -670,38 +678,55 @@ mod tests {
     #[test]
     fn an_animated_placements_bound_covers_the_whole_flight_path() {
         // Bevy-space conversions of Bird01's two boxes (WoW (x,y,z) -> Bevy (-y, z, -x)).
-        let bind = Aabb::from_min_max(
+        let bind = renderer_feeder::RendererFeeder::aabb_from_min_max(
             Vec3::new(-0.863, 9.359, -3.536),
             Vec3::new(0.915, 9.586, -2.366),
         );
-        let authored = Aabb::from_min_max(
+        let authored = renderer_feeder::RendererFeeder::aabb_from_min_max(
             Vec3::new(-4.219, 8.816, -30.547),
             Vec3::new(13.571, 16.019, 36.605),
         );
         let widened = cull_bound(Some(&bind), Some(authored)).expect("a bound");
         // `Aabb` stores centre and half-extents, so the rebuilt corners need a float tolerance.
         const EPS: f32 = 1e-4;
-        assert!((widened.min() - EPS).cmple(authored.min()).all());
-        assert!((widened.max() + EPS).cmpge(authored.max()).all());
+        assert!((renderer_feeder::RendererFeeder::aabb_min(&widened) - EPS)
+            .cmple(renderer_feeder::RendererFeeder::aabb_min(&authored))
+            .all());
+        assert!((renderer_feeder::RendererFeeder::aabb_max(&widened) + EPS)
+            .cmpge(renderer_feeder::RendererFeeder::aabb_max(&authored))
+            .all());
         // The bind-pose bound alone is ~37 yd short along the flight axis.
-        assert!(authored.max().z - bind.max().z > 36.0);
+        assert!(
+            renderer_feeder::RendererFeeder::aabb_max(&authored).z
+                - renderer_feeder::RendererFeeder::aabb_max(&bind).z
+                > 36.0
+        );
     }
 
     #[test]
     fn a_short_authored_box_never_shrinks_the_bound() {
-        let bind = Aabb::from_min_max(Vec3::splat(-5.0), Vec3::splat(5.0));
-        let authored = Aabb::from_min_max(Vec3::new(-40.0, -1.0, -1.0), Vec3::new(40.0, 1.0, 1.0));
+        let bind =
+            renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::splat(-5.0), Vec3::splat(5.0));
+        let authored = renderer_feeder::RendererFeeder::aabb_from_min_max(
+            Vec3::new(-40.0, -1.0, -1.0),
+            Vec3::new(40.0, 1.0, 1.0),
+        );
         let b = cull_bound(Some(&bind), Some(authored)).expect("a bound");
-        assert!(Vec3::from(b.min()).abs_diff_eq(Vec3::new(-40.0, -5.0, -5.0), 1e-4));
-        assert!(Vec3::from(b.max()).abs_diff_eq(Vec3::new(40.0, 5.0, 5.0), 1e-4));
+        assert!(Vec3::from(renderer_feeder::RendererFeeder::aabb_min(&b))
+            .abs_diff_eq(Vec3::new(-40.0, -5.0, -5.0), 1e-4));
+        assert!(Vec3::from(renderer_feeder::RendererFeeder::aabb_max(&b))
+            .abs_diff_eq(Vec3::new(40.0, 5.0, 5.0), 1e-4));
     }
 
     #[test]
     fn a_static_placement_keeps_its_per_batch_bound() {
-        let bind = Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0));
+        let bind =
+            renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0));
         let b = cull_bound(Some(&bind), None).expect("a bound");
-        assert!(Vec3::from(b.min()).abs_diff_eq(Vec3::splat(-1.0), 1e-4));
-        assert!(Vec3::from(b.max()).abs_diff_eq(Vec3::splat(1.0), 1e-4));
+        assert!(Vec3::from(renderer_feeder::RendererFeeder::aabb_min(&b))
+            .abs_diff_eq(Vec3::splat(-1.0), 1e-4));
+        assert!(Vec3::from(renderer_feeder::RendererFeeder::aabb_max(&b))
+            .abs_diff_eq(Vec3::splat(1.0), 1e-4));
     }
 
     /// The ballista's shape: section 10 drawn twice (base and shine), section 4 once.

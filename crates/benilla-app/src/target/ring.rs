@@ -5,6 +5,7 @@
 //! captures: the reference's edge-fade ramp (`0x6147f0`) is untraced.
 
 use benilla_protocol::EntityKind;
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::{load_faction_catalog, reputation_rank, FactionCatalog, Reaction};
 
@@ -1100,6 +1101,7 @@ mod tests {
         use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
         use bevy::ecs::system::RunSystemOnce;
         use bevy::prelude::*;
+
         use crossbeam_channel::Receiver;
 
         use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};

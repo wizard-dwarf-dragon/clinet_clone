@@ -1,6 +1,8 @@
 //! Animated materials: the per-batch colour-alpha and weight loops ([`MatAnim`]) and the
 //! texture-transform and tint registries ([`UvAnimMaterials`], [`TintAnimMaterials`]).
 
+use bevy::camera::visibility::Visibility;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use benilla_assets::ModelAnimations;
@@ -865,7 +867,7 @@ pub(super) fn matanim_probe(
             slots.x,
             slots.y,
             slots.z,
-            u8::from(vv.is_some_and(|v| v.get())),
+            u8::from(vv.is_some_and(|v| <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*v))),
         ));
     }
     // Entries no marked part accounts for: the effect lane, which carries no marker, and any leak.

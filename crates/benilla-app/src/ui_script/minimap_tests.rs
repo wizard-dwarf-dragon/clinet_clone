@@ -419,6 +419,7 @@ fn the_meeting_stone_icon_follows_the_queue_across_meetingstone_changed() {
 /// the cell draws every frame in the overlay lane, even when nothing in the interface moves.
 #[test]
 fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
+    use bevy::image::Image;
     use bevy::prelude::*;
     use bevy::window::PrimaryWindow;
 

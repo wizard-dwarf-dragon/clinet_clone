@@ -9,16 +9,25 @@
 //! elevation, at the far plane ([`crate::sky_order`]), so world geometry always paints over it.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::Visibility;
 use bevy::camera::Projection;
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-    MaterialPlugin,
-};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MaterialExtension;
+use bevy::pbr::MaterialExtensionKey;
+use bevy::pbr::MaterialExtensionPipeline;
+use bevy::pbr::MaterialPlugin;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Buffer, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
 use bevy::shader::ShaderRef;
 
 use crate::dev_state::DebugState;
@@ -29,54 +38,61 @@ use benilla_assets::AssetSet;
 /// The unlit gradient sky; the `StandardMaterial` shell only supplies `unlit` and no culling.
 pub type SkyMaterial = ExtendedMaterial<StandardMaterial, SkyExt>;
 
-/// The five sky stops, zenith to horizon, and the fog colour on one binding (100); `sky.wgsl`'s
-/// struct must match this field order.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct SkyExt {
-    /// `SkyColor0`: zenith (90°).
-    #[uniform(100)]
-    pub(crate) sky0: Vec4,
-    /// `SkyColor1`: 16.8°.
-    #[uniform(100)]
-    pub(crate) sky1: Vec4,
-    /// `SkyColor2`: 9.8°.
-    #[uniform(100)]
-    pub(crate) sky2: Vec4,
-    /// `SkyColor3`: 3.7°.
-    #[uniform(100)]
-    pub(crate) sky3: Vec4,
-    /// `SkyColor4`: 1.8°, the last sky ring.
-    #[uniform(100)]
-    pub(crate) sky4: Vec4,
-    /// Fog colour (LightIntBand row 7): the horizon (0°) and below.
-    #[uniform(100)]
-    pub(crate) fog: Vec4,
-    /// Dawn/dusk azimuthal warp (`0x6d0f50`): `x` the strength `S` (`WowLighting.sky_warp`, 0 for
-    /// none), `y` the sun azimuth `atan2(sun.z, sun.x)` in radians, `zw` reserved.
-    #[uniform(100)]
-    pub(crate) warp: Vec4,
-    /// MONKEY (sky): `x`, `y` reserved (0; the clock is [`Self::clock`]), `z` the night-sky alpha,
-    /// `w` the sun-glow strength.
-    #[uniform(100)]
-    pub(crate) fx: Vec4,
-    /// MONKEY (sky): camera to the visible sun (`xyz`).
-    #[uniform(100)]
-    pub(crate) sun: Vec4,
-    /// MONKEY (sky): the glow colour, gamma (`rgb`).
-    #[uniform(100)]
-    pub(crate) glow: Vec4,
-    /// MONKEY (fog): MonkeyFrame fog rows B-D so the dome horizon uses the world's far colour.
-    #[uniform(100)]
-    pub(crate) mf_fog_b: Vec4,
-    #[uniform(100)]
-    pub(crate) mf_fog_c: Vec4,
-    #[uniform(100)]
-    pub(crate) mf_fog_d: Vec4,
-    /// MONKEY (polish): the shared sky clock ([`crate::sky_fx::SkyClockBuffer`]), outside the
-    /// uniform so the clock never rewrites the material.
-    #[storage(101, read_only, buffer)]
-    pub(crate) clock: Buffer,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod sky_ext {
+    use super::*;
+
+    /// The five sky stops, zenith to horizon, and the fog colour on one binding (100); `sky.wgsl`'s
+    /// struct must match this field order.
+    #[derive(Asset, AsBindGroup, Clone, TypePath)]
+    pub struct SkyExt {
+        /// `SkyColor0`: zenith (90°).
+        #[uniform(100)]
+        pub(crate) sky0: Vec4,
+        /// `SkyColor1`: 16.8°.
+        #[uniform(100)]
+        pub(crate) sky1: Vec4,
+        /// `SkyColor2`: 9.8°.
+        #[uniform(100)]
+        pub(crate) sky2: Vec4,
+        /// `SkyColor3`: 3.7°.
+        #[uniform(100)]
+        pub(crate) sky3: Vec4,
+        /// `SkyColor4`: 1.8°, the last sky ring.
+        #[uniform(100)]
+        pub(crate) sky4: Vec4,
+        /// Fog colour (LightIntBand row 7): the horizon (0°) and below.
+        #[uniform(100)]
+        pub(crate) fog: Vec4,
+        /// Dawn/dusk azimuthal warp (`0x6d0f50`): `x` the strength `S` (`WowLighting.sky_warp`, 0 for
+        /// none), `y` the sun azimuth `atan2(sun.z, sun.x)` in radians, `zw` reserved.
+        #[uniform(100)]
+        pub(crate) warp: Vec4,
+        /// MONKEY (sky): `x`, `y` reserved (0; the clock is [`Self::clock`]), `z` the night-sky alpha,
+        /// `w` the sun-glow strength.
+        #[uniform(100)]
+        pub(crate) fx: Vec4,
+        /// MONKEY (sky): camera to the visible sun (`xyz`).
+        #[uniform(100)]
+        pub(crate) sun: Vec4,
+        /// MONKEY (sky): the glow colour, gamma (`rgb`).
+        #[uniform(100)]
+        pub(crate) glow: Vec4,
+        /// MONKEY (fog): MonkeyFrame fog rows B-D so the dome horizon uses the world's far colour.
+        #[uniform(100)]
+        pub(crate) mf_fog_b: Vec4,
+        #[uniform(100)]
+        pub(crate) mf_fog_c: Vec4,
+        #[uniform(100)]
+        pub(crate) mf_fog_d: Vec4,
+        /// MONKEY (polish): the shared sky clock ([`crate::sky_fx::SkyClockBuffer`]), outside the
+        /// uniform so the clock never rewrites the material.
+        #[storage(101, read_only, buffer)]
+        pub(crate) clock: Buffer,
+    }
 }
+pub use sky_ext::SkyExt;
 
 impl MaterialExtension for SkyExt {
     /// The shared sky vertex stage, which pins depth to the far plane ([`crate::sky_order`]).
@@ -175,14 +191,22 @@ fn dome_mesh() -> Mesh {
             indices.extend_from_slice(&[a, b, c, b, d, c]);
         }
     }
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     mesh
 }
 

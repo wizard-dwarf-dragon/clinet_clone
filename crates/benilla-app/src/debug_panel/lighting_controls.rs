@@ -196,36 +196,63 @@ fn row(ui: &mut egui::Ui, video: &VideoConfig, script: &mut UiScript, knob: &Kno
     // MONKEY (lighting debug panel): stack the label over numeric controls so even the longest
     // CVar fits the existing 280 px panel. Sliders retain their editable current-value readout;
     // integer knobs cannot queue fractional counts/rates, and flags explicitly show their 0/1.
-    let changed = ui
-        .push_id(knob.name, |ui| match &knob.widget {
+    let changed =
+        renderer_feeder::RendererFeeder::ui_push_id(&mut *ui, knob.name, |ui| match &knob.widget {
             Widget::Toggle => {
                 let mut enabled = value != 0.0;
-                let response = ui
-                    .checkbox(&mut enabled, format!("{}  {}", knob.name, value as u32))
-                    .on_hover_text(knob.help);
+                let response = renderer_feeder::RendererFeeder::response_on_hover_text(
+                    renderer_feeder::RendererFeeder::ui_checkbox(
+                        &mut *ui,
+                        &mut enabled,
+                        format!("{}  {}", knob.name, value as u32),
+                    ),
+                    knob.help,
+                );
                 value = enabled as u32 as f32;
-                response.changed()
+                renderer_feeder::RendererFeeder::response_changed(&response)
             }
             Slider(range) | Integer(range) => {
-                ui.label(knob.name).on_hover_text(knob.help);
-                let mut slider = egui::Slider::new(&mut value, range.clone());
+                renderer_feeder::RendererFeeder::response_on_hover_text(
+                    renderer_feeder::RendererFeeder::ui_label(&mut *ui, knob.name),
+                    knob.help,
+                );
+                let mut slider =
+                    renderer_feeder::RendererFeeder::slider_new(&mut value, range.clone());
                 if matches!(knob.widget, Integer(_)) {
-                    slider = slider.integer();
+                    slider = renderer_feeder::RendererFeeder::slider_integer(slider);
                 }
-                ui.add(slider).on_hover_text(knob.help).changed()
+                renderer_feeder::RendererFeeder::response_changed(
+                    &renderer_feeder::RendererFeeder::response_on_hover_text(
+                        renderer_feeder::RendererFeeder::ui_add(&mut *ui, slider),
+                        knob.help,
+                    ),
+                )
             }
             Choice(options) => {
-                ui.label(knob.name).on_hover_text(knob.help);
+                renderer_feeder::RendererFeeder::response_on_hover_text(
+                    renderer_feeder::RendererFeeder::ui_label(&mut *ui, knob.name),
+                    knob.help,
+                );
                 let mut changed = false;
-                egui::ComboBox::from_id_salt("value")
-                    .selected_text((value as u32).to_string())
-                    .show_ui(ui, |ui| {
+                renderer_feeder::RendererFeeder::combo_box_show_ui(
+                    renderer_feeder::RendererFeeder::combo_box_selected_text(
+                        renderer_feeder::RendererFeeder::combo_box_from_id_salt("value"),
+                        (value as u32).to_string(),
+                    ),
+                    ui,
+                    |ui| {
                         for &option in *options {
-                            changed |= ui
-                                .selectable_value(&mut value, option as f32, option.to_string())
-                                .changed();
+                            changed |= renderer_feeder::RendererFeeder::response_changed(
+                                &renderer_feeder::RendererFeeder::ui_selectable_value(
+                                    &mut *ui,
+                                    &mut value,
+                                    option as f32,
+                                    option.to_string(),
+                                ),
+                            );
                         }
-                    });
+                    },
+                );
                 changed
             }
         })
@@ -237,7 +264,10 @@ fn row(ui: &mut egui::Ui, video: &VideoConfig, script: &mut UiScript, knob: &Kno
 
 pub(super) fn section(ui: &mut egui::Ui, video: &VideoConfig, script: Option<&mut UiScript>) {
     let Some(script) = script else {
-        ui.weak("Lighting controls are available once the UI session is ready.");
+        renderer_feeder::RendererFeeder::ui_weak(
+            &mut *ui,
+            "Lighting controls are available once the UI session is ready.",
+        );
         return;
     };
     // MONKEY (advanced graphics): the `lightingQuality` ladder — the same row the player reaches
@@ -245,40 +275,50 @@ pub(super) fn section(ui: &mut egui::Ui, video: &VideoConfig, script: Option<&mu
     // The rungs are `cvars::LIGHTING_PRESETS`, never a second table here; the CURRENT name is read
     // off the VM mirror rather than derived locally, because the registry's own per-frame
     // derivation is the one authority on it and a second derivation would be a second opinion.
-    ui.horizontal(|ui| {
-        ui.label("Lighting quality").on_hover_text(
+    renderer_feeder::RendererFeeder::ui_horizontal(&mut *ui, |ui| {
+        renderer_feeder::RendererFeeder::response_on_hover_text(
+            renderer_feeder::RendererFeeder::ui_label(&mut *ui, "Lighting quality"),
             "Writes the member rows below; reads back Custom when they match no rung.",
         );
         let current = script.cvar("lightingQuality").unwrap_or_default();
         for (name, _) in crate::cvars::LIGHTING_PRESETS {
-            if ui
-                .selectable_label(current.eq_ignore_ascii_case(name), *name)
-                .clicked()
-            {
+            if renderer_feeder::RendererFeeder::response_clicked(
+                &renderer_feeder::RendererFeeder::ui_selectable_label(
+                    &mut *ui,
+                    current.eq_ignore_ascii_case(name),
+                    *name,
+                ),
+            ) {
                 script.set_cvar_engine("lightingQuality", name);
             }
         }
         if current.eq_ignore_ascii_case(crate::cvars::LIGHTING_CUSTOM) {
-            ui.weak(crate::cvars::LIGHTING_CUSTOM);
+            renderer_feeder::RendererFeeder::ui_weak(&mut *ui, crate::cvars::LIGHTING_CUSTOM);
         }
     });
-    if ui
-        .small_button("Reset all")
-        .on_hover_text("Restore registry defaults for every group in Lighting & shadows.")
-        .clicked()
-    {
+    if renderer_feeder::RendererFeeder::response_clicked(
+        &renderer_feeder::RendererFeeder::response_on_hover_text(
+            renderer_feeder::RendererFeeder::ui_small_button(&mut *ui, "Reset all"),
+            "Restore registry defaults for every group in Lighting & shadows.",
+        ),
+    ) {
         for (_, knobs) in GROUPS {
             reset(script, knobs);
         }
     }
     for (name, knobs) in GROUPS {
-        ui.push_id(name, |ui| {
-            ui.separator();
-            ui.strong(*name);
+        renderer_feeder::RendererFeeder::ui_push_id(&mut *ui, name, |ui| {
+            renderer_feeder::RendererFeeder::ui_separator(&mut *ui);
+            renderer_feeder::RendererFeeder::ui_strong(&mut *ui, *name);
             for knob in *knobs {
                 row(ui, video, script, knob);
             }
-            if ui.small_button("Reset group to defaults").clicked() {
+            if renderer_feeder::RendererFeeder::response_clicked(
+                &renderer_feeder::RendererFeeder::ui_small_button(
+                    &mut *ui,
+                    "Reset group to defaults",
+                ),
+            ) {
                 reset(script, knobs);
             }
         });

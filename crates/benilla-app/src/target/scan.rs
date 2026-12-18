@@ -11,6 +11,7 @@
 //! the ATTACKERSTATEUPDATE acquire (`0x6259c9`–`0x6259fe`) and the 41 yd range.
 
 use benilla_protocol::{guid, EntityKind};
+use bevy::camera::Camera;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use formats::CreatureTypeFlags;
@@ -374,8 +375,10 @@ impl TargetScan<'_, '_> {
         let project = |world: Vec3| -> Option<f32> {
             let (camera, cam_pose) = cam?;
             let cam_tf = GlobalTransform::from(*cam_pose);
-            let vp = camera.logical_viewport_size()?;
-            let screen = camera.world_to_viewport(&cam_tf, world).ok()?;
+            let vp = renderer_feeder::RendererFeeder::camera_logical_viewport_size(camera)?;
+            let screen =
+                renderer_feeder::RendererFeeder::camera_world_to_viewport(camera, &cam_tf, world)
+                    .ok()?;
             let x0 = vp.x * FRUSTUM_PULL_SIDES;
             let x1 = vp.x * (1.0 - FRUSTUM_PULL_SIDES);
             let y0 = vp.y * FRUSTUM_PULL_TOP;

@@ -273,6 +273,7 @@ mod tests {
     use avian3d::prelude::PhysicsPlugins;
     use bevy::app::TaskPoolPlugin;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
 
     use formats::{ChunkMesh, CHUNK_SIZE};
 

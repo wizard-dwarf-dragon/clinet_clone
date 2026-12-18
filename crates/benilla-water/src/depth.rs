@@ -12,6 +12,7 @@
 //! flip changes no world pipeline's view key, and the terrain's far-clip wall (`terrain.wgsl`
 //! discards past it, where Bevy's stock prepass would have written depth) stands on both.
 
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
 
@@ -25,8 +26,11 @@ use crate::view::WorldCamera;
 /// detection on the camera stays quiet.
 fn bindable_view_depth(mut cameras: Query<&mut Camera3d, With<WorldCamera>>) {
     for mut camera_3d in &mut cameras {
-        let usages = TextureUsages::from(camera_3d.depth_texture_usages);
-        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
+        let usages = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_from_camera3d_depth_texture_usage(camera_3d.depth_texture_usages);
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &usages,
+            TextureUsages::TEXTURE_BINDING,
+        ) {
             camera_3d.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
         }
     }

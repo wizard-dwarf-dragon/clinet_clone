@@ -3493,7 +3493,9 @@ pub(crate) fn sync_cvars(
 ) {
     // The live render backend; absent headless, where the registered `""` stands.
     if let Some(adapter) = adapter.as_deref() {
-        let backend = adapter.backend.to_str();
+        let backend = <active_renderer::ActiveRenderer as ::renderer::Renderer>::backend_to_str(
+            adapter.backend,
+        );
         if cvars.get("gxApi") != Some(backend) {
             cvars.own_for_session("gxApi", Some(backend));
         }

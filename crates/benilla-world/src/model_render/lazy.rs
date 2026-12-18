@@ -18,6 +18,7 @@ use std::sync::Mutex;
 
 use bevy::asset::{Asset, AssetId};
 use bevy::camera::visibility::ViewVisibility;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
@@ -188,7 +189,7 @@ pub(super) fn realize_bound(
         }
         p.realize_visible(
             &mut materials,
-            bound.iter().map(|(m, v)| (m.0.id(), v.map(|v| v.get()))),
+            bound.iter().map(|(m, v)| (m.0.id(), v.map(|v| <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*v)))),
         );
     });
 }

@@ -1,6 +1,9 @@
 //! Equipment attach: each item model under its attachment's joint, with everything riding it.
 
+use bevy::camera::visibility::Visibility;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use benilla_world::billboard::BillboardCard;

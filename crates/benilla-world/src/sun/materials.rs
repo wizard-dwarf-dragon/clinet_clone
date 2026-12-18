@@ -1,13 +1,15 @@
 //! The celestial and star [`ExtendedMaterial`]s, drawn by `celestial.wgsl` and `star.wgsl`.
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-};
+use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MaterialExtension;
+use bevy::pbr::MaterialExtensionKey;
+use bevy::pbr::MaterialExtensionPipeline;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
 use bevy::shader::ShaderRef;
 
 use crate::sky_order::{sky_pipeline_state, SKY_VERTEX_SHADER};
@@ -17,20 +19,27 @@ use crate::sky_order::{sky_pipeline_state, SKY_VERTEX_SHADER};
 /// reference's SRC_ALPHA, ONE flare blend (`0x7e5a16`), which saturates the sun's core to white.
 pub type CelestialMaterial = ExtendedMaterial<StandardMaterial, CelestialExt>;
 
-/// The shader's controls. `fade`: `.x` the horizon ramp slope in sin-elevation
-/// ([`DISC_HORIZON_FADE`]); `.y` a brightness on RGB, 1.0; `.z` 0 for a disc, 1 for a glare,
-/// which never routes `0x6d1960`; `.w` the disc colour's alpha byte above the band, 1.0 from the
-/// 0xFF broadcast. Under weather `.w`
-/// takes the alpha seed `floor(255·(1−bcc))/255` (`0x6d2c74`), `bcc = min(1, density·4)`. The
-/// reference's per-vertex fade is interpolated across [`CelestialExt::span`].
-#[derive(Asset, AsBindGroup, Clone, TypePath, Default)]
-pub struct CelestialExt {
-    #[uniform(100)]
-    pub(super) fade: Vec4,
-    /// The disc quad's bottom (`.x`) and top (`.y`) edges in sin-elevation, written each frame.
-    #[uniform(101)]
-    pub(super) span: Vec4,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod celestial_ext {
+    use super::*;
+
+    /// The shader's controls. `fade`: `.x` the horizon ramp slope in sin-elevation
+    /// ([`DISC_HORIZON_FADE`]); `.y` a brightness on RGB, 1.0; `.z` 0 for a disc, 1 for a glare,
+    /// which never routes `0x6d1960`; `.w` the disc colour's alpha byte above the band, 1.0 from the
+    /// 0xFF broadcast. Under weather `.w`
+    /// takes the alpha seed `floor(255·(1−bcc))/255` (`0x6d2c74`), `bcc = min(1, density·4)`. The
+    /// reference's per-vertex fade is interpolated across [`CelestialExt::span`].
+    #[derive(Asset, AsBindGroup, Clone, TypePath, Default)]
+    pub struct CelestialExt {
+        #[uniform(100)]
+        pub(in crate::sun) fade: Vec4,
+        /// The disc quad's bottom (`.x`) and top (`.y`) edges in sin-elevation, written each frame.
+        #[uniform(101)]
+        pub(in crate::sun) span: Vec4,
+    }
 }
+pub use celestial_ext::CelestialExt;
 
 impl MaterialExtension for CelestialExt {
     /// The shared sky vertex stage, the far-depth pin ([`crate::sky_order`]).

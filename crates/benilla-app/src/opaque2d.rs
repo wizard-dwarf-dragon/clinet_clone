@@ -4,19 +4,25 @@
 //! Registered under Bevy's own label: `add_node` is a map insert, so it replaces the node and the
 //! edges keyed by label carry over.
 
-use bevy::core_pipeline::core_2d::graph::{Core2d, Node2d};
-use bevy::core_pipeline::core_2d::{AlphaMask2d, Opaque2d};
+use bevy::core_pipeline::core_2d::graph::Core2d;
+use bevy::core_pipeline::core_2d::graph::Node2d;
+use bevy::core_pipeline::core_2d::AlphaMask2d;
+use bevy::core_pipeline::core_2d::Opaque2d;
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, ViewNode, ViewNodeRunner,
-};
-use bevy::render::render_phase::{TrackedRenderPass, ViewBinnedRenderPhases};
-use bevy::render::render_resource::{CommandEncoderDescriptor, RenderPassDescriptor, StoreOp};
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_phase::ViewBinnedRenderPhases;
+use bevy::render::render_resource::CommandEncoderDescriptor;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::StoreOp;
 use bevy::render::renderer::RenderContext;
-use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
+use bevy::render::view::ExtractedView;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
 use bevy::render::RenderApp;
 
 #[derive(Default)]
@@ -43,7 +49,7 @@ impl ViewNode for SkipEmptyOpaque2dNode {
         ) else {
             return Ok(());
         };
-        let view_entity = graph.view_entity();
+        let view_entity = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph);
         let (Some(opaque_phase), Some(alpha_mask_phase)) = (
             opaque_phases.get(&view.retained_view_entity),
             alpha_mask_phases.get(&view.retained_view_entity),
@@ -52,44 +58,44 @@ impl ViewNode for SkipEmptyOpaque2dNode {
         };
         // The one line Bevy's node lacks: the transparent pass that follows opens unconditionally
         // and takes the target's first-call clear.
-        if opaque_phase.is_empty() && alpha_mask_phase.is_empty() {
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_is_empty(opaque_phase) && <active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_is_empty(alpha_mask_phase) {
             return Ok(());
         }
 
-        let diagnostics = render_context.diagnostic_recorder();
-        let color_attachments = [Some(target.get_color_attachment())];
-        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Store));
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
+        let color_attachments = [Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_get_color_attachment(target))];
+        let depth_stencil_attachment = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_get_attachment(depth, StoreOp::Store));
 
-        render_context.add_command_buffer_generation_task(move |render_device| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_add_command_buffer_generation_task(&mut *render_context, move |render_device| {
             let mut command_encoder =
-                render_device.create_command_encoder(&CommandEncoderDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_command_encoder(&render_device, &CommandEncoderDescriptor {
                     label: Some("main_opaque_pass_2d_command_encoder"),
                 });
-            let render_pass = command_encoder.begin_render_pass(&RenderPassDescriptor {
+            let render_pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(&mut command_encoder, &RenderPassDescriptor {
                 label: Some("main_opaque_pass_2d"),
                 color_attachments: &color_attachments,
                 depth_stencil_attachment,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let mut render_pass = TrackedRenderPass::new(&render_device, render_pass);
-            let pass_span = diagnostics.pass_span(&mut render_pass, "main_opaque_pass_2d");
+            let mut render_pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_new(&render_device, render_pass);
+            let pass_span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut render_pass, "main_opaque_pass_2d");
             if let Some(viewport) = camera.viewport.as_ref() {
-                render_pass.set_camera_viewport(viewport);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_camera_viewport(&mut render_pass, viewport);
             }
-            if !opaque_phase.is_empty() {
-                if let Err(err) = opaque_phase.render(&mut render_pass, world, view_entity) {
+            if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_is_empty(opaque_phase) {
+                if let Err(err) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_render(opaque_phase, &mut render_pass, world, view_entity) {
                     error!("Error encountered while rendering the 2d opaque phase {err:?}");
                 }
             }
-            if !alpha_mask_phase.is_empty() {
-                if let Err(err) = alpha_mask_phase.render(&mut render_pass, world, view_entity) {
+            if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_is_empty(alpha_mask_phase) {
+                if let Err(err) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::binned_render_phase_render(alpha_mask_phase, &mut render_pass, world, view_entity) {
                     error!("Error encountered while rendering the 2d alpha mask phase {err:?}");
                 }
             }
-            pass_span.end(&mut render_pass);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(pass_span, &mut render_pass);
             drop(render_pass);
-            command_encoder.finish()
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_finish(command_encoder)
         });
         Ok(())
     }
@@ -104,9 +110,9 @@ impl Plugin for SkipEmptyOpaque2dPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app.add_render_graph_node::<ViewNodeRunner<SkipEmptyOpaque2dNode>>(
-            Core2d,
-            Node2d::MainOpaquePass,
-        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<
+            _,
+            ViewNodeRunner<SkipEmptyOpaque2dNode>,
+        >(&mut *render_app, Core2d, Node2d::MainOpaquePass);
     }
 }

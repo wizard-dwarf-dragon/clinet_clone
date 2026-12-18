@@ -7,8 +7,14 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
 use bevy::image::Image;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;
@@ -422,16 +428,24 @@ fn clutter_mesh(
     normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
 ) -> Mesh {
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
     // MONKEY (wind): second UV set enables VERTEX_UVS_B only for clutter meshes.
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, wind);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_1, wind);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     mesh
 }
 

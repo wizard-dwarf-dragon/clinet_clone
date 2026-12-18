@@ -9,6 +9,9 @@
 //! therefore two different poses, which is the thing to check when a portrait looks frozen.
 
 use benilla_assets::M2Model;
+use bevy::camera::Projection;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 
 use super::booth::{spawn_booth_model, BoothInstance, BoothMotion, BoothPart, BoothTwins};
@@ -284,17 +287,21 @@ pub(super) fn dump_booth_target(
         return;
     }
     *phase = DONE;
-    use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
+    use bevy::render::view::screenshot::ScreenshotCaptured;
     info!("WOW_BOOTH_DUMP: shooting booth {token:?} -> {path}");
     let out = std::path::PathBuf::from(path.clone());
     commands
-        .spawn(Screenshot::image(booth.target.clone()))
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_image(
+                booth.target.clone(),
+            ),
+        )
         .observe(move |shot: On<ScreenshotCaptured>| {
             let Some(img) = encode_target_readback(&shot.image) else {
                 warn!("WOW_BOOTH_DUMP: unexpected target format, nothing saved");
                 return;
             };
-            match img.try_into_dynamic() {
+            match renderer_feeder::RendererFeeder::image_try_into_dynamic(img) {
                 Ok(dyn_img) => match dyn_img.save(&out) {
                     Ok(()) => info!("WOW_BOOTH_DUMP: saved {}", out.display()),
                     Err(e) => warn!("WOW_BOOTH_DUMP: save failed: {e}"),
@@ -309,7 +316,8 @@ pub(super) fn dump_booth_target(
 /// a readback needs the sRGB curve here or the PNG is about 2.2× dark. `None` on any other format.
 pub(crate) fn encode_target_readback(shot: &Image) -> Option<Image> {
     use bevy::asset::RenderAssetUsages;
-    use bevy::render::render_resource::{TextureDimension, TextureFormat};
+    use bevy::render::render_resource::TextureDimension;
+    use bevy::render::render_resource::TextureFormat;
 
     if shot.texture_descriptor.format != TextureFormat::Rgba16Float {
         return None;
@@ -329,7 +337,7 @@ pub(crate) fn encode_target_readback(shot: &Image) -> Option<Image> {
             out.push((encoded.clamp(0.0, 1.0) * 255.0).round() as u8);
         }
     }
-    Some(Image::new(
+    Some(renderer_feeder::RendererFeeder::image_new(
         shot.texture_descriptor.size,
         TextureDimension::D2,
         out,
@@ -342,10 +350,12 @@ pub(crate) fn encode_target_readback(shot: &Image) -> Option<Image> {
 mod tests {
     use super::*;
     use bevy::asset::RenderAssetUsages;
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use bevy::render::render_resource::Extent3d;
+    use bevy::render::render_resource::TextureDimension;
+    use bevy::render::render_resource::TextureFormat;
 
     fn readback(format: TextureFormat, data: Vec<u8>) -> Image {
-        Image::new(
+        renderer_feeder::RendererFeeder::image_new(
             Extent3d {
                 width: 1,
                 height: 1,

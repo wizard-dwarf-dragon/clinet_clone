@@ -30,6 +30,7 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_ui::script::UiScript;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 use formats::{CinematicCatalog, CinematicPath};
 

@@ -49,35 +49,74 @@ use benilla_world::{
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
 };
-use bevy::{
-    camera::primitives::Frustum,
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    pbr::{
-        GpuLights, LightMeta, ViewLightsUniformOffset, ViewShadowBindings, MAX_CASCADES_PER_LIGHT,
-        MAX_DIRECTIONAL_LIGHTS,
-    },
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        view::{
-            ExtractedView, Msaa, ViewDepthTexture, ViewTarget, ViewUniform, ViewUniformOffset,
-            ViewUniforms,
-        },
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-    shader::ShaderDefVal,
-};
+use bevy::camera::primitives::Frustum;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::pbr::GpuLights;
+use bevy::pbr::LightMeta;
+use bevy::pbr::ViewLightsUniformOffset;
+use bevy::pbr::ViewShadowBindings;
+use bevy::pbr::MAX_CASCADES_PER_LIGHT;
+use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::ComputePassDescriptor;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::view::ExtractedView;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::view::ViewUniform;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::view::ViewUniforms;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::shader::ShaderDefVal;
+use bevy::{ecs::query::QueryItem, prelude::*};
+use wgpu::TextureDescriptor;
 
 pub(crate) struct FroxelPlugin;
 
@@ -308,17 +347,16 @@ impl Plugin for FroxelPlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("froxel.wgsl"),
                 "froxel.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<FroxelCompositeNode>>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<FroxelSolveNode>>(&mut *render_app
             .insert_resource(FroxelShader(shader))
             .insert_resource(FroxelGrid::from_env())
             .insert_resource(tune)
@@ -333,15 +371,12 @@ impl Plugin for FroxelPlugin {
                         .in_set(RenderSystems::PrepareResources)
                         .in_set(FroxelPrepare),
                 ),
-            )
-            .add_render_graph_node::<ViewNodeRunner<FroxelSolveNode>>(Core3d, FroxelSolveLabel)
-            .add_render_graph_node::<ViewNodeRunner<FroxelCompositeNode>>(Core3d, FroxelLabel)
+            ), Core3d, FroxelSolveLabel), Core3d, FroxelLabel)
             // The solve runs BEFORE the haze, which is its reader. The lamp composite runs after
             // the shaft lane's seat: the two are different light and never each other's, but both
             // write the view target through `post_process_write`, so a chain is one order instead
             // of one the graph has to pick.
-            .add_render_graph_edges(
-                Core3d,
+            , Core3d,
                 (
                     Node3d::EndMainPass,
                     FroxelSolveLabel,
@@ -445,7 +480,10 @@ fn update_views(
             commands.entity(entity).remove::<FroxelView>();
             continue;
         }
-        camera3d.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        camera3d.depth_texture_usages.0 |=
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_bits(
+                &TextureUsages::TEXTURE_BINDING,
+            );
         commands.entity(entity).insert(FroxelView {
             range: Vec4::new(NEAR, FAR, sigma, 0.0),
             lamps: Vec4::new(lamps.count as f32, lamp_strength, lamp_gain(), tune.blend),
@@ -517,48 +555,48 @@ fn init_pipeline(
     fullscreen: Res<FullscreenShader>,
     cache: Res<PipelineCache>,
 ) {
-    let solve_layout = BindGroupLayoutDescriptor::new(
+    let solve_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "froxel_solve_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::COMPUTE,
             (
-                uniform_buffer::<FroxelView>(false),
-                uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<GpuLights>(true),
-                texture_2d_array(TextureSampleType::Depth),
-                sampler(SamplerBindingType::Comparison),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<FroxelView>(false),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GpuLights>(true),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
                 // The previous frame's volume, read through a trilinear sampler at a reprojected
                 // position that is never texel-aligned.
-                texture_3d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
         ),
     );
     let composite_layouts = [false, true].map(|multisampled| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "froxel_composite_layout",
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
-                    uniform_buffer::<FroxelView>(false),
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<FroxelView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
                     if multisampled {
-                        texture_depth_2d_multisampled()
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d_multisampled()
                     } else {
-                        texture_depth_2d()
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d()
                     },
-                    texture_3d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                    uniform_buffer::<ViewUniform>(true),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
                 ),
             ),
         )
     });
     let mut defs = light_defs();
     defs.push("FROXEL_SOLVE".into());
-    let solve = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+    let solve = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&cache, ComputePipelineDescriptor {
         label: Some("froxel_solve".into()),
         layout: vec![solve_layout.clone()],
         push_constant_ranges: vec![],
@@ -573,21 +611,29 @@ fn init_pipeline(
         composite_layouts,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        comparison: device.create_sampler(&SamplerDescriptor {
-            compare: Some(CompareFunction::GreaterEqual),
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            ..default()
-        }),
-        linear: device.create_sampler(&SamplerDescriptor {
-            label: Some("froxel_volume_sampler"),
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            ..default()
-        }),
+        comparison:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+                &device,
+                &SamplerDescriptor {
+                    compare: Some(CompareFunction::GreaterEqual),
+                    min_filter: FilterMode::Linear,
+                    mag_filter: FilterMode::Linear,
+                    ..default()
+                },
+            ),
+        linear:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+                &device,
+                &SamplerDescriptor {
+                    label: Some("froxel_volume_sampler"),
+                    min_filter: FilterMode::Linear,
+                    mag_filter: FilterMode::Linear,
+                    address_mode_u: AddressMode::ClampToEdge,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    address_mode_w: AddressMode::ClampToEdge,
+                    ..default()
+                },
+            ),
         solve,
     });
 }
@@ -604,7 +650,7 @@ impl SpecializedRenderPipeline for FroxelPipeline {
         RenderPipelineDescriptor {
             label: Some("froxel_composite".into()),
             layout: vec![self.composite_layouts[key.multisampled as usize].clone()],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: defs,
@@ -631,12 +677,11 @@ fn prepare_pipelines(
     // Warm the composite on every 3-D view, tier on or off (the `pipe_warm` census contract): the
     // solve stage is queued at startup, so the row going live hits the cache, never a compile.
     let mut key = |target: &ViewTarget, msaa: &Msaa| {
-        specialized.specialize(
-            &cache,
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache,
             &pipeline,
             FroxelKey {
-                format: target.main_texture_format(),
-                multisampled: msaa.samples() > 1,
+                format: <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target),
+                multisampled: <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa) > 1,
             },
         )
     };
@@ -680,18 +725,22 @@ impl FroxelVolumes {
 }
 
 fn volume(device: &RenderDevice, label: &'static str, size: Extent3d) -> TextureView {
-    device
-        .create_texture(&TextureDescriptor {
-            label: Some(label),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D3,
-            format: TextureFormat::Rgba16Float,
-            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&TextureViewDescriptor::default())
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_texture(
+            device,
+            &TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D3,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        ),
+        &TextureViewDescriptor::default(),
+    )
 }
 
 /// The set `prepare_resources` runs in, so `volumetric_fog`'s own prepare can declare that it
@@ -777,12 +826,18 @@ fn prepare_resources(
 
         match uniform {
             Some(mut uniform) => {
-                uniform.0.set(patched);
-                uniform.0.write_buffer(&device, &queue);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+                    &mut uniform.0,
+                    patched,
+                );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut uniform.0, &device, &queue);
             }
             None => {
-                let mut made = UniformBuffer::from(patched);
-                made.write_buffer(&device, &queue);
+                let mut made =
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_from(
+                        patched,
+                    );
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(&mut made, &device, &queue);
                 commands.entity(entity).insert(FroxelUniform(made));
             }
         }
@@ -829,21 +884,20 @@ impl ViewNode for FroxelSolveNode {
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
         let settings = world.resource::<FroxelPipeline>();
-        let Some(solve) = cache.get_compute_pipeline(settings.solve) else {
+        let Some(solve) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, settings.solve) else {
             return Ok(());
         };
         let (Some(view), Some(lights), Some(params)) = (
-            world.resource::<ViewUniforms>().uniforms.binding(),
-            world.resource::<LightMeta>().view_gpu_lights.binding(),
-            uniform.0.binding(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<LightMeta>().view_gpu_lights),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&uniform.0),
         ) else {
             return Ok(());
         };
         let current = volumes.current;
-        let bind = context.render_device().create_bind_group(
-            "froxel_solve",
-            &cache.get_bind_group_layout(&settings.solve_layout),
-            &BindGroupEntries::sequential((
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(context), "froxel_solve",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.solve_layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 params,
                 view,
                 lights,
@@ -855,25 +909,33 @@ impl ViewNode for FroxelSolveNode {
                 &volumes.solved,
             )),
         );
-        let diagnostics = context.diagnostic_recorder();
-        let mut pass = context
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_compute_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &ComputePassDescriptor {
                 label: Some("froxel_solve"),
                 timestamp_writes: None,
             });
         // A compute pass takes a span like a render pass does (`WriteTimestamp` is implemented for
         // both), and this is the lane's whole cost — without it the rung reads as free.
-        let span = diagnostics.pass_span(&mut pass, "froxel_solve");
-        pass.set_pipeline(solve);
-        pass.set_bind_group(0, &bind, &[view_offset.offset, light_offset.offset]);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_compute_pass(&diagnostics, &mut pass, "froxel_solve");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+            &mut pass, solve,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[view_offset.offset, light_offset.offset],
+        );
         // One thread per screen column of froxels; each walks every slice.
-        pass.dispatch_workgroups(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(
+            &mut pass,
             volumes.size.width.div_ceil(8),
             volumes.size.height.div_ceil(8),
             1,
         );
-        span.end(&mut pass);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_compute_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }
@@ -910,40 +972,41 @@ impl ViewNode for FroxelCompositeNode {
         }
         let cache = world.resource::<PipelineCache>();
         let settings = world.resource::<FroxelPipeline>();
-        let Some(composite) = cache.get_render_pipeline(pipeline_id.0) else {
+        let Some(composite) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipeline_id.0) else {
             return Ok(());
         };
-        if !depth
-            .texture
-            .usage()
-            .contains(TextureUsages::TEXTURE_BINDING)
-        {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                &depth.texture,
+            ),
+            TextureUsages::TEXTURE_BINDING,
+        ) {
             return Ok(());
         }
         let (Some(view), Some(params)) = (
-            world.resource::<ViewUniforms>().uniforms.binding(),
-            uniform.0.binding(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&uniform.0),
         ) else {
             return Ok(());
         };
-        let multisampled = (depth.texture.sample_count() > 1) as usize;
-        let out = target.post_process_write();
-        let bind = context.render_device().create_bind_group(
-            "froxel_composite",
-            &cache.get_bind_group_layout(&settings.composite_layouts[multisampled]),
-            &BindGroupEntries::sequential((
+        let multisampled =
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+                &depth.texture,
+            ) > 1) as usize;
+        let out = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(context), "froxel_composite",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.composite_layouts[multisampled]),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 params,
                 out.source,
-                depth.view(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                 &volumes.solved,
                 &settings.linear,
                 view,
             )),
         );
-        let diagnostics = context.diagnostic_recorder();
-        let mut pass = context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                 label: Some("froxel_composite"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: out.destination,
@@ -955,11 +1018,24 @@ impl ViewNode for FroxelCompositeNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "froxel_composite");
-        pass.set_pipeline(composite);
-        pass.set_bind_group(0, &bind, &[view_offset.offset]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "froxel_composite");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, composite,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[view_offset.offset],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

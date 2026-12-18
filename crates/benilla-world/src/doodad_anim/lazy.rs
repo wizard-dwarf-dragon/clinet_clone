@@ -3,7 +3,9 @@
 //! emitter-only host has no skinned parts, gets no [`LazyRig`] and never takes a slot.
 
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshTag;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::rig_palette::{RigPalettes, RigSkin};
@@ -189,7 +191,11 @@ mod tests {
         let ibp = app
             .world_mut()
             .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+            .add(
+                renderer_feeder::RendererFeeder::skinned_mesh_inverse_bindposes_from_vec(vec![
+                    Mat4::IDENTITY,
+                ]),
+            );
         let host = app
             .world_mut()
             .spawn((
@@ -388,12 +394,17 @@ mod bound_survives_the_twin_swap {
 
     /// A 1 yd cube, the skinned twin's bind-pose bound.
     fn tiny_mesh() -> Mesh {
-        Mesh::from(bevy::math::primitives::Cuboid::new(1.0, 1.0, 1.0))
+        renderer_feeder::RendererFeeder::mesh_from_cuboid(bevy::math::primitives::Cuboid::new(
+            1.0, 1.0, 1.0,
+        ))
     }
 
     /// The authored all-animation bound: a bird's 67 yd circuit around that 1 yd body.
     fn authored() -> Aabb {
-        Aabb::from_min_max(Vec3::new(-4.2, 8.8, -30.5), Vec3::new(13.6, 16.0, 36.6))
+        renderer_feeder::RendererFeeder::aabb_from_min_max(
+            Vec3::new(-4.2, 8.8, -30.5),
+            Vec3::new(13.6, 16.0, 36.6),
+        )
     }
 
     /// Bevy's bounds system over the authored bound, right after a promote-style `Mesh3d` swap.
@@ -441,11 +452,17 @@ mod bound_survives_the_twin_swap {
         let (app, e) = swapped(true);
         let b = bound(&app, e);
         assert!(
-            (Vec3::from(b.min()) - Vec3::from(authored().min())).length() < 1e-3
-                && (Vec3::from(b.max()) - Vec3::from(authored().max())).length() < 1e-3,
+            (Vec3::from(renderer_feeder::RendererFeeder::aabb_min(&b))
+                - Vec3::from(renderer_feeder::RendererFeeder::aabb_min(&authored())))
+            .length()
+                < 1e-3
+                && (Vec3::from(renderer_feeder::RendererFeeder::aabb_max(&b))
+                    - Vec3::from(renderer_feeder::RendererFeeder::aabb_max(&authored())))
+                .length()
+                    < 1e-3,
             "the authored all-animation bound must survive the promote, got {:?}..{:?}",
-            b.min(),
-            b.max()
+            renderer_feeder::RendererFeeder::aabb_min(&b),
+            renderer_feeder::RendererFeeder::aabb_max(&b)
         );
     }
 }

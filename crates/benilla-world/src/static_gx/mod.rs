@@ -8,6 +8,7 @@
 //! (`texture_unit_lookup > 2`, view-generated UVs), depth-flagged, exterior fader props, and props of a placement without a portal instance.
 
 use bevy::camera::primitives::Aabb;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshVertexAttribute;
 use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
@@ -53,10 +54,18 @@ const MAX_DIRTY_FRAMES: u32 = 600;
 
 /// Per-vertex word: the item index in bits 0..16, flag bits above, as `static_gx.wgsl` reads it.
 pub const ATTRIBUTE_GX_WORD: MeshVertexAttribute =
-    MeshVertexAttribute::new("Gx_Word", 988_101, VertexFormat::Uint32);
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
+        "Gx_Word",
+        988_101,
+        VertexFormat::Uint32,
+    );
 /// Per-vertex placement anchor: the placement's world origin, the foliage wind's pivot.
 pub const ATTRIBUTE_GX_ANCHOR: MeshVertexAttribute =
-    MeshVertexAttribute::new("Gx_Anchor", 988_102, VertexFormat::Float32x3);
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
+        "Gx_Anchor",
+        988_102,
+        VertexFormat::Float32x3,
+    );
 
 // The vertex word's flag bits (16..=31) are the adapter's one table, `benilla_assets::surface_bits`.
 

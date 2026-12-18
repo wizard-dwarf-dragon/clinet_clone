@@ -74,8 +74,12 @@ fn fire_particle_census(
     let mut booth = 0usize;
     let mut max_drawn_depth = f32::NEG_INFINITY;
     for (e, fade, layers) in &emitters {
-        let world_layer =
-            layers.is_none_or(|l| l.intersects(&bevy::camera::visibility::RenderLayers::default()));
+        let world_layer = layers.is_none_or(|l| {
+            renderer_feeder::RendererFeeder::render_layers_intersects(
+                l,
+                &bevy::camera::visibility::RenderLayers::default(),
+            )
+        });
         // Depth to the owner's fade sphere if any, else the anchor: what the gate tests.
         let depth = cam_tf.map(|t| {
             let center = fade.map_or_else(|| e.anchor_world(), |f| f.center);

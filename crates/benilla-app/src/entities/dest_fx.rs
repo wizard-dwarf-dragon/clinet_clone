@@ -3,6 +3,7 @@
 //! unit kit pipeline (no `PlaySpellVisualKit` `0x60edf0` call site is on this class), and
 //! `SMSG_SPELL_GO` plays a one-shot at the dest point.
 
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use crate::creature_anim::{SpellKitSound, SpellVisuals};

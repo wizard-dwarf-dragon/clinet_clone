@@ -8,6 +8,7 @@
 //! One `JIT` TSV line per frame; the `JIT#` header names the columns when the meter arms.
 
 use bevy::camera::Projection;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -290,7 +291,8 @@ fn sample_jitter(
         window.physical_height() as f32,
     );
     let view_rot = Mat3::from_quat(cam_g.rotation()).transpose();
-    let clip_from_view = projection.get_clip_from_view();
+    let clip_from_view =
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**projection);
     let rig_origin = skin.and_then(|s| palettes.slot_origin(s.slot));
     let scr: Vec<Vec2> = match rig_origin {
         Some(origin) => {

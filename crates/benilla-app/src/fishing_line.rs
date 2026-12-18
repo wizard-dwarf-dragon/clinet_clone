@@ -14,6 +14,8 @@
 //! pole's light collector, and the line is unfogged. The sheathe trigger (`0x60d2f0`) and the
 //! FishingCast to FishingLoop handoff (`0x5fc3f0` case 0x85) belong to the channel animations.
 
+use bevy::camera::visibility::InheritedVisibility;
+use bevy::prelude::Gizmos;
 use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
@@ -51,7 +53,7 @@ fn draw_fishing_lines(
     mut gizmos: Gizmos,
 ) {
     for (pole, prop, vis) in &poles {
-        if !vis.get() {
+        if !renderer_feeder::RendererFeeder::inherited_visibility_get(*vis) {
             continue;
         }
         // The create conditions (`0x612650`): a channel spell aimed at a streamed FISHINGNODE.
@@ -87,7 +89,8 @@ fn draw_fishing_lines(
                 l.ambient[2].clamp(0.0, 1.0),
             )
         });
-        gizmos.linestrip(
+        renderer_feeder::RendererFeeder::gizmo_buffer_linestrip(
+            &mut *gizmos,
             (0..=SEGMENTS).map(|i| {
                 let t = i as f32 / SEGMENTS as f32;
                 near.lerp(far, t) - Vec3::Y * (SAG * (std::f32::consts::PI * t).sin())

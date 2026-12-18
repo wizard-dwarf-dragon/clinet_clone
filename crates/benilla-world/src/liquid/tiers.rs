@@ -13,7 +13,9 @@
 use std::sync::Arc;
 
 use benilla_assets::materials::ATTRIBUTE_WOW_PLANAR;
-use bevy::mesh::{Indices, VertexAttributeValues};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::VertexAttributeValues;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use formats::NO_SPOT;
@@ -161,15 +163,16 @@ impl TierGeometry {
     /// `None` while the mesh lacks its positions or indices.
     pub fn of(mesh: &Mesh) -> Option<Self> {
         let Some(VertexAttributeValues::Float32x3(local)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_POSITION)
         else {
             return None;
         };
-        let planar = match mesh.attribute(ATTRIBUTE_WOW_PLANAR) {
-            Some(VertexAttributeValues::Float32x4(v)) => Some(v.clone()),
-            _ => None,
-        };
-        let indices: Vec<u32> = match mesh.indices()? {
+        let planar =
+            match renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_WOW_PLANAR) {
+                Some(VertexAttributeValues::Float32x4(v)) => Some(v.clone()),
+                _ => None,
+            };
+        let indices: Vec<u32> = match renderer_feeder::RendererFeeder::mesh_indices(mesh)? {
             Indices::U32(v) => v.clone(),
             Indices::U16(v) => v.iter().map(|&i| u32::from(i)).collect(),
         };
@@ -323,16 +326,24 @@ mod tests {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::PrimitiveTopology;
         let (p, pl) = square(10.0, [0.0, 7.0, NO_SPOT as f32, 0.0]);
-        let mut mesh = Mesh::new(
+        let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         );
-        mesh.insert_attribute(
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             Mesh::ATTRIBUTE_POSITION,
             p.iter().map(|v| v.to_array()).collect::<Vec<_>>(),
         );
-        mesh.insert_attribute(ATTRIBUTE_WOW_PLANAR, pl.clone());
-        mesh.insert_indices(Indices::U32(vec![0, 2, 3, 0, 3, 1]));
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            ATTRIBUTE_WOW_PLANAR,
+            pl.clone(),
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_indices(
+            &mut mesh,
+            Indices::U32(vec![0, 2, 3, 0, 3, 1]),
+        );
         let flat = mesh_tiers(&mesh, &GlobalTransform::IDENTITY).expect("both lanes are in");
         assert_eq!(
             flat,

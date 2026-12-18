@@ -1,10 +1,14 @@
 //! Startup: spawns the world camera and seeds the avatar resources [`super::control`] drives.
 
 use avian3d::prelude::*;
-use bevy::camera::{CameraOutputMode, PerspectiveProjection, Projection};
+use bevy::camera::Camera;
+use bevy::camera::CameraOutputMode;
+use bevy::camera::PerspectiveProjection;
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 use bevy::render::view::Hdr;
+use bevy::render::view::Msaa;
 
 use benilla_assets::coords::wow_to_bevy;
 
@@ -100,14 +104,16 @@ pub(super) fn setup_player(
         // `gxMultisample` is read once: the reference latches it, pending until the next launch,
         // and a live swap would mismatch our post passes. `$WOW_MSAA` overrides it for a session.
         msaa.level(),
-        Projection::from(PerspectiveProjection {
-            far: cam_far,
-            // Frame zero only: `view::stamp_near_clip` re-stamps the live `nearclip` every frame,
-            // as `0x511bc0` overwrites the reference camera's `[cam+0x38]`.
-            near: NEARCLIP_DEFAULT,
-            fov: base_fov.0,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            PerspectiveProjection {
+                far: cam_far,
+                // Frame zero only: `view::stamp_near_clip` re-stamps the live `nearclip` every frame,
+                // as `0x511bc0` overwrites the reference camera's `[cam+0x38]`.
+                near: NEARCLIP_DEFAULT,
+                fov: base_fov.0,
+                ..default()
+            },
+        ),
         // A linear `Rgba16Float` target without tonemapping: the shaders light in clamped gamma
         // space, so the output matches an 8-bit target.
         Hdr,

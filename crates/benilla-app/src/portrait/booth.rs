@@ -5,6 +5,11 @@
 
 use bevy::animation::RepeatAnimation;
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use formats::BillboardKind;
 
@@ -882,7 +887,9 @@ pub(super) fn face_booth_billboards(
         let Some((cam, _, _)) = cams
             .iter()
             // A parked camera's cards re-face on its first awake frame.
-            .find(|(_, l, c)| c.is_active && l.intersects(layers))
+            .find(|(_, l, c)| {
+                c.is_active && renderer_feeder::RendererFeeder::render_layers_intersects(l, layers)
+            })
         else {
             continue; // or the booth is torn down
         };
@@ -1051,7 +1058,7 @@ mod tests {
 
         let mut app = App::new();
         app.add_systems(Update, face_booth_billboards);
-        let layer = RenderLayers::layer(9);
+        let layer = renderer_feeder::RendererFeeder::render_layers_layer(9);
         // The booth camera, aimed off every world axis so nothing can pass by coincidence.
         let mut cam_tf = Transform::from_translation(Vec3::new(1.1, 1.6, 2.4))
             .looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y);
@@ -1186,7 +1193,7 @@ mod tests {
                 &mut commands,
                 &mut palettes,
                 root,
-                RenderLayers::layer(9),
+                renderer_feeder::RendererFeeder::render_layers_layer(9),
                 &parts,
                 &[],
                 Some((&skeleton, &ibp, None)),

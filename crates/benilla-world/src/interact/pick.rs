@@ -6,7 +6,11 @@ use std::sync::Arc;
 
 use benilla_assets::coords::wow_to_bevy;
 use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, VertexAttributeValues};
+use bevy::camera::visibility::ViewVisibility;
+use bevy::camera::Camera;
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::VertexAttributeValues;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use formats::RenderSubmesh;
@@ -87,7 +91,8 @@ pub fn pick_at_cursor(
     pickable: &HashSet<Entity>,
     parts: &PickParts,
 ) -> Option<(Entity, Vec3, f32)> {
-    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let ray =
+        renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, cursor).ok()?;
     cast_pick_ray(ray, pickable, parts, false)
         .into_iter()
         .next()
@@ -146,7 +151,8 @@ pub fn pick_object_at_cursor(
     objects: &Query<&WorldObject>,
     sources: &[&dyn PickSource],
 ) -> Option<ObjectHit> {
-    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let ray =
+        renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, cursor).ok()?;
     cast_object_ray(ray, pickable, parts, objects, sources, false)
         .into_iter()
         .next()
@@ -198,7 +204,7 @@ fn cast_pick_ray_impl(
         let Ok((mesh, gt, vis, aabb, is_box, blob)) = parts.get(entity) else {
             continue;
         };
-        if !vis.get() {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*vis) {
             continue; // not drawn in any view this frame
         }
         // A blob's authored bound (`NoAutoAabb`) is its members' union; a blob with no bound is
@@ -353,7 +359,8 @@ pub fn ray_posed_mesh(
     inflate: bool,
 ) -> Option<f32> {
     let mesh = mesh_assets.get(mesh_id)?;
-    let VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+    let VertexAttributeValues::Float32x3(positions) =
+        renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_POSITION)?
     else {
         return None;
     };
@@ -364,8 +371,14 @@ pub fn ray_posed_mesh(
         Some(VertexAttributeValues::Uint16x4(joints)),
         Some(VertexAttributeValues::Float32x4(weights)),
     ) = (
-        mesh.attribute(benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX),
-        mesh.attribute(benilla_assets::ATTRIBUTE_WOW_JOINT_WEIGHT),
+        renderer_feeder::RendererFeeder::mesh_attribute(
+            mesh,
+            benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX,
+        ),
+        renderer_feeder::RendererFeeder::mesh_attribute(
+            mesh,
+            benilla_assets::ATTRIBUTE_WOW_JOINT_WEIGHT,
+        ),
     )
     else {
         warn_once!(
@@ -373,11 +386,12 @@ pub fn ray_posed_mesh(
         );
         return None;
     };
-    let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-        Some(VertexAttributeValues::Float32x3(n)) if inflate => Some(n),
-        _ if inflate => return None, // can't build the halo without normals
-        _ => None,
-    };
+    let normals =
+        match renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(n)) if inflate => Some(n),
+            _ if inflate => return None, // can't build the halo without normals
+            _ => None,
+        };
     // Skin each vertex once by its blended matrix; pass 2 adds the rotated normal.
     let world: Vec<Vec3> = positions
         .iter()
@@ -403,7 +417,7 @@ pub fn ray_posed_mesh(
     let tri = |a: usize, b: usize, c: usize| -> Option<f32> {
         ray_triangle(origin, dir, &[world[a], world[b], world[c]])
     };
-    let hits = match mesh.indices()? {
+    let hits = match renderer_feeder::RendererFeeder::mesh_indices(mesh)? {
         Indices::U16(ix) => ix
             .as_chunks::<3>()
             .0
@@ -508,20 +522,29 @@ mod tests {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::PrimitiveTopology;
 
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all());
-        mesh.insert_attribute(
+        let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::all(),
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             Mesh::ATTRIBUTE_POSITION,
             POSED_TRI.iter().map(|v| v.to_array()).collect::<Vec<_>>(),
         );
-        mesh.insert_attribute(
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             benilla_assets::ATTRIBUTE_WOW_JOINT_INDEX,
             VertexAttributeValues::Uint16x4(vec![[1, 0, 0, 0]; 3]),
         );
-        mesh.insert_attribute(
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
             benilla_assets::ATTRIBUTE_WOW_JOINT_WEIGHT,
             VertexAttributeValues::Float32x4(vec![[1.0, 0.0, 0.0, 0.0]; 3]),
         );
-        mesh.insert_indices(Indices::U16(vec![0, 1, 2]));
+        renderer_feeder::RendererFeeder::mesh_insert_indices(
+            &mut mesh,
+            Indices::U16(vec![0, 1, 2]),
+        );
         let mut assets = Assets::<Mesh>::default();
         let handle = assets.add(mesh);
 
@@ -643,15 +666,14 @@ mod tests {
 
     /// A drawn, bounded, visible part with no pick geometry; each test supplies its own.
     fn drawn(world: &mut World, at: Vec3, half: Vec3) -> EntityWorldMut<'_> {
-        use bevy::camera::visibility::SetViewVisibility;
         let mut e = world.spawn((
             GlobalTransform::from(Transform::from_translation(at)),
-            Aabb::from_min_max(-half, half),
+            renderer_feeder::RendererFeeder::aabb_from_min_max(-half, half),
             ViewVisibility::HIDDEN,
         ));
-        e.get_mut::<ViewVisibility>()
-            .expect("just spawned")
-            .set_visible();
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::mut_set_visible(
+            &mut e.get_mut::<ViewVisibility>().expect("just spawned"),
+        );
         e
     }
 

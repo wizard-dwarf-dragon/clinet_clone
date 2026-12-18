@@ -8,6 +8,7 @@
 //! ramp and exposes [`ScreenFade::is_black`] as a level, and the caller runs its pending step
 //! while black. The one caller is `crate::cinematic`.
 
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 /// The fade duration at every cinematic boundary: `[0x804550] = 0.25`, in `.rdata`.

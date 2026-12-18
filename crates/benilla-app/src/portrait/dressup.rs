@@ -6,8 +6,12 @@
 //! `<PlayerModel>`, so it lights through [`BoothLight::pane`] with no glow, as the paper doll does.
 
 use benilla_protocol::CharEnumItem;
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
 use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use crate::entities::Creatures;
@@ -112,7 +116,7 @@ pub(super) fn spawn_dressup_booth(
         DRESSUP_SLOT.to_string(),
         PortraitSource::Live(image.clone()),
     );
-    let layer = RenderLayers::layer(DRESSUP_LAYER);
+    let layer = renderer_feeder::RendererFeeder::render_layers_layer(DRESSUP_LAYER);
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
         .id();
@@ -129,12 +133,14 @@ pub(super) fn spawn_dressup_booth(
         bevy::camera::RenderTarget::Image(image.clone().into()),
         benilla_world::ffx_glow::FfxGlow::UI_PANE,
         // Placeholder: `sync_dressup_booth` frames it from the body's bounds on the first bake.
-        Projection::from(PerspectiveProjection {
-            fov: super::PORTRAIT_FOV,
-            near: 0.02,
-            far: 100.0,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            PerspectiveProjection {
+                fov: super::PORTRAIT_FOV,
+                near: 0.02,
+                far: 100.0,
+                ..default()
+            },
+        ),
         layer.clone(),
         BoothCam(DRESSUP_SLOT.to_string()),
     ));

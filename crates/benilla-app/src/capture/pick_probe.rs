@@ -6,7 +6,9 @@
 //! was culled. Pixels are in `image-compare`'s space and divided by the window scale factor, since
 //! `viewport_to_world` works in logical units.
 
+use bevy::camera::Camera;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -157,7 +159,9 @@ fn fire_pick(
     let pickable: HashSet<Entity> = objects.iter().collect();
     for &pixel in &probe.pixels {
         let logical = pixel / scale;
-        let Ok(ray) = camera.viewport_to_world(cam_tf, logical) else {
+        let Ok(ray) =
+            renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, logical)
+        else {
             warn!("pick ({}, {}): outside the viewport", pixel.x, pixel.y);
             continue;
         };

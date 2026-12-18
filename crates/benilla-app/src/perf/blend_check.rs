@@ -20,10 +20,14 @@ use bevy::asset::AssetId;
 use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::pbr::RenderMaterialInstances;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_phase::ViewSortedRenderPhases;
-use bevy::render::render_resource::{BlendFactor, PipelineCache};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::render_resource::BlendFactor;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use benilla_assets::materials::WowModelMaterial;
 
@@ -117,8 +121,7 @@ fn check_blend_states(
                     continue; // not one of ours (the sky dome's StandardMaterial)
                 };
                 let expect_add = additive.0.contains(&id);
-                let blend = pipeline_cache
-                    .get_render_pipeline_descriptor(item.pipeline)
+                let blend = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline_descriptor(&pipeline_cache, item.pipeline)
                     .fragment
                     .as_ref()
                     .and_then(|f| f.targets.first())
@@ -131,7 +134,10 @@ fn check_blend_states(
                     continue;
                 }
                 mismatches += 1;
-                let main = item.entity.1.id();
+                let main =
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_id(
+                        &item.entity.1,
+                    );
                 if seen.insert(main) {
                     let e = table.entry(main).or_insert(Mismatch {
                         material: id,

@@ -19,6 +19,7 @@
 //! copies of one polyline; the reference builds them from identical arguments and they diverge only
 //! through their interleaved draws on one shared PRNG.
 
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::{ChainEffect, MISSILE_ATTACH_TABLE};
 

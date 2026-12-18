@@ -1,6 +1,7 @@
 //! Time-of-day lighting: `Light.dbc` resolved against the game clock into [`WowLighting`] and the
 //! shared light buffer every world shader reads; the shaders do the lighting themselves.
 
+use bevy::prelude::ClearColor;
 use bevy::prelude::*;
 
 use benilla_assets::AssetSet;

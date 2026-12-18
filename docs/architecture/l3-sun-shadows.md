@@ -1,0 +1,139 @@
+# L3: the sun's and moon's own shadows (design)
+
+Status: **Design approved, 2026-12-18.** No code yet. It builds the near map of
+[sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
+behind the rendering interface. The far map is L3b; rain and snow are L3c.
+
+## In one paragraph
+
+Today the processor copies scenery and characters every time they change and hands the copies to
+Bevy's own shadow light. L3 replaces that. The game describes each object once, through the
+rendering interface. The adapter keeps one table of them on the graphics card, which picks what
+each shadow map needs and draws it, with one command from the processor per map slice. Every
+surface asks one question: how much of the sun, or the moon, reaches this point?
+
+## 1. Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    SKY[Sky<br/>sun and moon from the server time]
+    WORLD[World<br/>scenery, terrain, characters]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED[Renderer feeder]
+  end
+  subgraph View["View, Visual half"]
+    IF{{"«interface» Renderer<br/>submit_light (exists)<br/>create / release mesh, material<br/>create / update / release instance<br/>submit_view (the camera)"}}
+    subgraph AD["Bevy adapter"]
+      TABLE[(World table, on the GPU<br/>every object that can cast:<br/>mesh, material, place, bounds, pose)]
+      PICK[Picker, on the GPU<br/>which objects each map needs]
+      NEAR[(Near map<br/>depth as seen from the sun<br/>or the moon, every frame)]
+    end
+    Q["scene.wgsl<br/>sun_visibility(point)"]
+    SURF[Every surface, fog,<br/>light shafts, water]
+  end
+  SKY --> FEED
+  WORLD --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  TABLE --> PICK
+  PICK -- draw list --> NEAR
+  NEAR --> Q
+  SURF -- ask --> Q
+```
+
+- **The game never mentions shadows.** It says which objects exist, where they are, where the sun
+  and moon are, and where the camera is. Maps, slices and filters are the adapter's business.
+- **The calls are the ones the accepted interface already lists** (renderer-interface.md, section
+  3b): mesh, material and instance. `submit_view` is the camera's part of `submit`, as its own call
+  until the whole frame description exists.
+- **The world table is the foundation for later steps:** L4 draws torch shadows from it, and ray
+  tracing would build its copy of the world from it.
+
+## 2. One frame
+
+```mermaid
+sequenceDiagram
+  participant G as Game (feeder)
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant GPU as GPU
+  Note over G,A: only when something loads, changes or unloads
+  G->>I: create_mesh, create_material, create_instance
+  I->>A: the same calls
+  A->>GPU: add rows to the world table
+  Note over G,A: every frame
+  G->>I: submit_light(sun, moon)
+  G->>I: submit_view(camera)
+  G->>I: update_instance (only what moved)
+  I->>A: the same calls
+  A->>A: which body is up? fit the map's slices to the view
+  A->>GPU: one command per slice
+  GPU->>GPU: pick the objects, pose the characters, draw depth
+  GPU->>GPU: shade: each surface asks sun_visibility
+```
+
+## 3. The rules
+
+1. **No light without its shadow.** A body lights the world only while part of its disc is above the
+   horizon, and all of that light goes through the map. Nothing fades the shadow at low sun any
+   more, so a low sun cannot shine through walls (ledger row F4).
+2. **One map serves both bodies.** The moon rises as the sun sets, so the map changes hands when
+   both discs are at the horizon and give no direct light.
+3. **Edges soften with distance** from the body's real size (half a degree), by one law the
+   torches join in L4. No tuned softness constant.
+4. **The near map is split into slices,** sharpest near the camera, and drawn whole every frame.
+   Until L3b it reaches the view distance, the far slices skipping objects too small to show.
+5. **Everything solid casts:** terrain, buildings, scenery, leafy cards cut to their leaf shape, and
+   characters in the pose the picture shows. Objects behind the camera cast into view too.
+6. **One setting, `sunShadows`,** scales cost (map size, slices, filter). It is never an off switch.
+
+## 4. What it replaces
+
+```mermaid
+flowchart LR
+  subgraph T["Today: CPU"]
+    direction TB
+    T1[world_shadow.rs<br/>copies of scenery meshes]
+    T2[character_shadow.rs<br/>copies of posed characters]
+    T3[static_gx/shadow.rs]
+    T4[shadow_core.rs<br/>Bevy's directional light]
+    T1 --> T4
+    T2 --> T4
+    T3 --> T4
+  end
+  subgraph N["After L3: GPU, in the adapter"]
+    direction TB
+    N1[(World table)] --> N2[Picker] --> N3[(Near map)]
+  end
+  T == "replaced and deleted" ==> N
+```
+
+The old code goes in the same step as its replacement. This closes leftovers row 6 and ledger rows
+F4 and L2. The settings `worldShadows` and `characterShadows` become `sunShadows`.
+
+## 5. Order of work, each checked in game
+
+1. **L3.1, the world table:** the calls, the table and the picker. Nothing changes on screen; the
+   calls counted at the interface equal the rows in the table.
+2. **L3.2, terrain, buildings and scenery** cast from the new map.
+3. **L3.3, characters and foliage** cast from it; fog, shafts and water read it; the old code and
+   Bevy's shadow light are deleted.
+
+**Check for L3.2 (seen in game, 2026-12-18):** moonlight passes through mountains. Today terrain casts
+no sun or moon shadow at all, and shadows end at `shadowDistance` (80 yards by default). After L3.2 the side
+of a mountain facing away from the moon, and the ground in its shadow, get no moonlight; the same by
+day with the sun.
+
+We compare frame cost against the build before, in a quiet spot and in a busy city.
+
+## 6. Decided: (a), share the memory
+
+**How the scenery's shapes reach the table.** They are already on the graphics card, in the
+scenery renderer's own memory.
+- **(a) Share that memory (chosen 2026-12-18).** The mesh call hands over the place where the shape already
+  is. No second copy. The call carries a graphics-card type until the scenery renderer itself moves
+  behind the interface, as option A allows.
+- **(b) Send the shapes again (not chosen).** The call is clean from the start, but every shape is stored twice
+  until that move.

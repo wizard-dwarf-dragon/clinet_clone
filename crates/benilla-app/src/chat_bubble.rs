@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 
+use bevy::camera::Camera;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
 
@@ -397,11 +398,14 @@ fn drive_bubbles(
         // the camera draws nothing and keeps its state.
         let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
         let cam_tf = GlobalTransform::from(*cam_pose);
-        let Ok(seat) = cam.world_to_viewport(&cam_tf, seat_world) else {
+        let Ok(seat) =
+            renderer_feeder::RendererFeeder::camera_world_to_viewport(cam, &cam_tf, seat_world)
+        else {
             refuse("not-on-screen (behind the camera)", *guid);
             continue;
         };
-        let Some(viewport) = cam.logical_viewport_size() else {
+        let Some(viewport) = renderer_feeder::RendererFeeder::camera_logical_viewport_size(cam)
+        else {
             refuse("no-viewport", *guid);
             continue;
         };

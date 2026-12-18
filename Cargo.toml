@@ -40,6 +40,8 @@ mpq = { path = "crates/content/mpq" }
 render-records = { path = "crates/view/visual/render-records" }
 renderer = { path = "crates/view/visual/renderer" }
 bevy-adapter = { path = "crates/view/visual/bevy-adapter" }
+active-renderer = { path = "crates/view/visual/active-renderer" }
+renderer-feeder = { path = "crates/controller/renderer-feeder" }
 srp = { path = "crates/controller/srp" }
 wdt = { path = "crates/content/wdt" }
 wmo = { path = "crates/content/wmo" }

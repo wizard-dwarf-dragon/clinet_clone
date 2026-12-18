@@ -1,5 +1,8 @@
 //! Env-gated one-shot and per-second counters that check a performance premise before a fix.
 
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 /// `WOW_CPU_CENSUS=<at>:<secs>`: the pill's cpu-ms over a window, thread by thread (macOS). Two
@@ -10,6 +13,9 @@ use bevy::prelude::*;
 pub(super) mod cpu_census {
     use std::collections::HashMap;
 
+    use bevy::mesh::Mesh;
+    use bevy::pbr::MeshMaterial3d;
+    use bevy::prelude::Mesh3d;
     use bevy::prelude::*;
     use bevy::time::Real;
 
@@ -488,7 +494,7 @@ pub(super) fn mesh_touch(
         return;
     }
     let handle = scratch.get_or_insert_with(|| {
-        meshes.add(Mesh::new(
+        meshes.add(renderer_feeder::RendererFeeder::mesh_new(
             bevy::mesh::PrimitiveTopology::TriangleList,
             bevy::asset::RenderAssetUsages::default(),
         ))
@@ -511,6 +517,7 @@ pub(super) mod res_census {
     use bevy::ecs::change_detection::Tick;
     use bevy::ecs::component::ComponentId;
     use bevy::prelude::*;
+
     use bevy::time::Real;
 
     #[derive(Resource)]

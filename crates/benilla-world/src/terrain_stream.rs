@@ -10,7 +10,10 @@ use bevy::tasks::{block_on, Task};
 
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::{AdtTile, M2Model, WdtIndex, WmoModel};
+use bevy::camera::visibility::Visibility;
+use bevy::mesh::Mesh;
 use bevy::pbr::ExtendedMaterial;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use formats::{Doodad, WmoInstance};

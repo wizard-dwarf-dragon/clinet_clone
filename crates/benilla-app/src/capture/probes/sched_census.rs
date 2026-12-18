@@ -5,7 +5,9 @@
 //! stay unseen.
 
 use bevy::prelude::*;
-use bevy::render::{ExtractSchedule, Render, RenderApp};
+use bevy::render::ExtractSchedule;
+use bevy::render::Render;
+use bevy::render::RenderApp;
 
 /// The frame to dump at: late enough that every schedule has run once.
 const CENSUS_FRAME: u32 = 10;

@@ -5,6 +5,9 @@
 //! Deviation: the Credits, Cinematics and TOS buttons are absent, because the screen keeps only
 //! what logging in needs.
 
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -710,10 +713,14 @@ pub(super) fn debug_login_shot(
     if time.elapsed_secs() - start < 8.0 {
         return;
     }
-    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+
     commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(out.clone()));
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(),
+        )
+        .observe(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(out.clone()),
+        );
     info!("login: shot instrument writing {out}");
     *done = true;
 }

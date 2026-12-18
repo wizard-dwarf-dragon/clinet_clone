@@ -1,6 +1,9 @@
 //! The select screen's layout, `CharacterSelect.xml` rebuilt in Bevy UI. The glue screen is a
 //! 1024×768 virtual screen, so every authored offset and size is scaled by `height / 768`.
 
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use bevy::ui_render::ui_material::MaterialNode;
 use bevy::window::PrimaryWindow;

@@ -8,6 +8,21 @@ description = "The rendering interface: the calls the game makes to draw, in gen
 [lints]
 workspace = true
 
-# The records only: the interface names no engine (docs/architecture/renderer-interface.md).
+# The records, and for now Bevy and the GPU layer: the rendering calls are declared with Bevy's and
+# wgpu's types until our own types replace them (decided 2026-12-18, option A).
 [dependencies]
 render-records = { workspace = true }
+bevy = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = "1"
+indexmap = "2"
+image = { version = "0.25", default-features = false }
+naga = { version = "27", features = ["wgsl-in"], optional = true }
+naga_oil = { version = "0.20", default-features = false, features = ["test_shader"], optional = true }
+bevy_egui = { version = "0.39", optional = true }
+
+[features]
+# The shader compiler's calls, used only by the tests that check our shaders compile.
+shader-check = ["dep:naga", "dep:naga_oil"]
+# The debug panel's egui context calls.
+egui = ["dep:bevy_egui"]

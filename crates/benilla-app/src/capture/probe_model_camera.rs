@@ -18,8 +18,9 @@
 //! switches are `docs/upstream/CONTRIBUTING.md`, "Running it unattended".
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::Camera;
+use bevy::camera::Projection;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use benilla_ui::script::UiScript;
 
@@ -147,7 +148,9 @@ fn read_leg(
     let (_, cam_tf, proj, layers) = cams.iter().find(|(c, _, _, _)| c.is_active)?;
     // The root on the camera's own layer: other tiles (the minimap ping, the map arrow) are up.
     let (root, _) = roots.iter().find(|(_, l)| *l == layers)?;
-    let clip = proj.get_clip_from_view() * cam_tf.to_matrix().inverse() * root.to_matrix();
+    let clip = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**proj)
+        * cam_tf.to_matrix().inverse()
+        * root.to_matrix();
     let mut out = [Vec2::ZERO; 3];
     for (o, p) in out.iter_mut().zip(probe_points()) {
         let c = clip * p.extend(1.0);
@@ -164,8 +167,10 @@ fn shoot(commands: &mut Commands, name: &str) {
     };
     info!("PROBE_MODEL_CAMERA: shot -> {}", path.display());
     commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path));
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(),
+        )
+        .observe(<active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(path));
 }
 
 fn model_camera_probe(

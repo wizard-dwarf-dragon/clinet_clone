@@ -7,7 +7,9 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{
     M2Model, ModelAnimations, ModelEmitter, ModelSkeleton, ModelSubmesh, WmoModel,
 };
+use bevy::image::Image;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use formats::{
     CharSkinSlot, CollisionMesh, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,

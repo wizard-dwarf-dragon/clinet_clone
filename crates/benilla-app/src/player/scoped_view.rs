@@ -18,7 +18,8 @@
 //! exactly nothing. The two compose by multiplication, which is what the spyglass already means —
 //! "a 6× zoom off whatever our normal FOV is", not a literal 15°.
 
-use bevy::camera::{PerspectiveProjection, Projection};
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use crate::net::{ObjectStore, SelfPlayer};

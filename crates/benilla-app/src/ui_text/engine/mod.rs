@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bevy::image::Image;
 use bevy::math::Rect;
 use bevy::prelude::*;
+
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
 };

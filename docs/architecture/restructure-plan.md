@@ -61,10 +61,8 @@ sections 3b and 3d.
    designs list, and the reach-in counts (game code creating Bevy meshes and materials,
    `MeshTag`, render layers, Bevy rendering imports outside the adapter). Each row names the phase
    and step that removes it. A row is closed only by the commit that removes the break. The
-   Controller's rows join after phase 2. A separate check (`scripts/pins-only-go-down.py`) fails
-   any commit that raises the build check's pinned numbers, except a recount: when we change how a
-   list is counted, its counter's version goes up and it is measured again, recorded in the
-   ledger (decided 2026-12-18).
+   Controller's rows join after phase 2. (Since 2026-12-18 the counts are no longer pinned: the
+   routing rule below replaced them.)
 2. **The architecture test.** A check that fails the build when:
    - the records crate gains any dependency;
    - an adapter depends on anything but the records, the rendering interface it implements and
@@ -231,9 +229,9 @@ Also:
 - When the rendering interface and the adapter are done, their files are shown to us, with a report
   proving no call goes around them.
 - Lighting we do not need is not carried through: it is deleted, not routed through the interface.
-- The architecture test fails the build on any new reach-in; the ratchet only goes down, and a
-  separate check (`scripts/pins-only-go-down.py`) fails any change that raises a pinned number,
-  except a recount recorded in the ledger.
+- Every rendering call the game makes goes through the rendering interface or the renderer feeder.
+  clippy refuses Bevy's own function anywhere else, and the architecture test keeps clippy's list
+  complete and the rule switched on (decided 2026-12-18; it replaced the counted limits).
 - Every known break is a row of [the ledger](ledger.md), closed only by the commit that removes it.
 - Every step's package diagram shows real crates, and is checked against the approved diagrams
   before it is shown.

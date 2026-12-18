@@ -28,24 +28,74 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::ecs::query::QueryItem;
 use bevy::ecs::system::SystemParam;
-use bevy::image::{ImageCompareFunction, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageCompareFunction;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::mesh::allocator::MeshAllocator;
-use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
+use bevy::render::mesh::RenderMesh;
+use bevy::render::mesh::RenderMeshBufferInfo;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-};
-use bevy::render::render_resource::binding_types::storage_buffer_read_only_sized;
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindingType;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DepthBiasState;
+use bevy::render::render_resource::DepthStencilState;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::LoadOp;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::PrimitiveState;
+use bevy::render::render_resource::RenderPassDepthStencilAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::StencilState;
+use bevy::render::render_resource::StoreOp;
+use bevy::render::render_resource::TextureAspect;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureId;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
+use bevy::render::render_resource::VertexState;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
 use bytemuck::Zeroable;
+use wgpu::TextureDescriptor;
 
 use super::render::StaticGxView;
 use super::torch_atlas::{face_edge, Atlas, CubeAlloc, ATLAS_PAGE, FACE_MIN};
@@ -339,12 +389,16 @@ pub fn new_torch_shared(
     device: &RenderDevice,
     images: &mut Assets<Image>,
 ) -> (TorchDepthImage, SharedTorchBuffer) {
-    let buffer = device.create_buffer(&BufferDescriptor {
-        label: Some("wow_shared_torch_table"),
-        size: TORCH_TABLE_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let buffer =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            device,
+            &BufferDescriptor {
+                label: Some("wow_shared_torch_table"),
+                size: TORCH_TABLE_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
     (
         TorchDepthImage(images.add(torch_image(TORCH_IDLE_EDGE))),
         SharedTorchBuffer(buffer),
@@ -492,12 +546,17 @@ fn upload_torch_table(
     // are rebuilt from unchanged positions — so this is a staging-belt allocation and a copy with
     // nothing to say. A `memcmp` of 6 KB is far cheaper than the copy it replaces, and the compare
     // is against what we WROTE, so it can never disagree with the buffer's real contents.
-    let id = buffer.0.id();
+    let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&buffer.0);
     let current = last
         .as_ref()
         .is_some_and(|(b, t)| *b == id && bytemuck::bytes_of(t) == bytemuck::bytes_of(&table));
     if !current {
-        queue.write_buffer(&buffer.0, 0, bytemuck::bytes_of(&table));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &queue,
+            &buffer.0,
+            0,
+            bytemuck::bytes_of(&table),
+        );
         *last = Some((id, table));
         trace.uploads += 1;
     }
@@ -683,28 +742,32 @@ fn init_torch_depth(
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
 ) {
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        label: Some("torch_depth_cmp"),
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        compare: Some(CompareFunction::GreaterEqual),
-        ..Default::default()
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                label: Some("torch_depth_cmp"),
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                compare: Some(CompareFunction::GreaterEqual),
+                ..Default::default()
+            },
+        );
     // The caster draws: the frame's matrices, one per (face, recentring origin), by instance.
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "torch_depth_mats_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::VERTEX,
-            (storage_buffer_read_only_sized(false, None),),
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),),
         ),
     );
     // The live copy: its ops and the static pages it reads.
-    let copy_layout = BindGroupLayoutDescriptor::new(
+    let copy_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "torch_copy_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                storage_buffer_read_only_sized(false, None),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
                 // A depth 2D array, read with `textureLoad` (no sampler).
                 BindingType::Texture {
                     sample_type: TextureSampleType::Depth,
@@ -719,7 +782,7 @@ fn init_torch_depth(
     let rect_shader: Handle<Shader> =
         asset_server.load("embedded://benilla_world/shaders/torch_blit.wgsl");
     let rect_pipeline = |label: &'static str, entry: &'static str, layout: Vec<_>| {
-        pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
             label: Some(label.into()),
             layout,
             vertex: VertexState {
@@ -818,13 +881,25 @@ fn prepare_torch_depth(
         table.count[1] = pack_soft(views.soft);
     }
     // The views are made once per texture identity; a new texture starts an empty atlas.
-    let gpu_image = image.as_ref().and_then(|h| images.get(&h.0));
+    let gpu_image = image.as_ref().and_then(|h| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(&images, &h.0)
+    });
     match gpu_image {
-        Some(gpu) if gpu.texture.width() == ATLAS_PAGE => {
-            if layers.texture != Some(gpu.texture.id()) {
+        Some(gpu)
+            if <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_width(
+                &gpu.texture,
+            ) == ATLAS_PAGE =>
+        {
+            if layers.texture
+                != Some(
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                        &gpu.texture,
+                    ),
+                )
+            {
                 *st = AtlasInner::new();
                 let view = |base: u32, count: u32, dimension| {
-                    gpu.texture.create_view(&TextureViewDescriptor {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&gpu.texture, &TextureViewDescriptor {
                         label: Some("torch_atlas_page"),
                         format: Some(TextureFormat::Depth32Float),
                         dimension: Some(dimension),
@@ -841,7 +916,11 @@ fn prepare_torch_depth(
                     .collect();
                 layers.static_pages =
                     Some(view(0, ATLAS_STATIC_PAGES, TextureViewDimension::D2Array));
-                layers.texture = Some(gpu.texture.id());
+                layers.texture = Some(
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                        &gpu.texture,
+                    ),
+                );
             }
         }
         // Idle, not resident, or a frame behind a resize: nothing to render into.
@@ -1119,28 +1198,39 @@ fn upload_frame_buffers(
     render_device: &RenderDevice,
     render_queue: &RenderQueue,
 ) {
-    let grow = |buf: &Option<Buffer>, bytes: u64| buf.as_ref().is_none_or(|b| b.size() < bytes);
-    let new_buffer = |label: &'static str, bytes: u64| {
-        render_device.create_buffer(&BufferDescriptor {
-            label: Some(label),
-            size: bytes.next_power_of_two().max(4096),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+    let grow = |buf: &Option<Buffer>, bytes: u64| {
+        buf.as_ref().is_none_or(|b| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_size(b) < bytes
         })
+    };
+    let new_buffer = |label: &'static str, bytes: u64| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            render_device,
+            &BufferDescriptor {
+                label: Some(label),
+                size: bytes.next_power_of_two().max(4096),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        )
     };
     if !draw.mats.is_empty() {
         let bytes = (draw.mats.len() * 64) as u64;
         if grow(&draw.mat_buf, bytes) {
             let buffer = new_buffer("torch_depth_mats", bytes);
-            draw.mat_bind = Some(render_device.create_bind_group(
-                "torch_depth_mats",
-                &pipeline_cache.get_bind_group_layout(&pipes.layout),
-                &BindGroupEntries::sequential((buffer.as_entire_binding(),)),
+            draw.mat_bind = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(render_device, "torch_depth_mats",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipes.layout),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&buffer),)),
             ));
             draw.mat_buf = Some(buffer);
         }
         if let Some(buffer) = &draw.mat_buf {
-            render_queue.write_buffer(buffer, 0, bytemuck::cast_slice(&draw.mats));
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                render_queue,
+                buffer,
+                0,
+                bytemuck::cast_slice(&draw.mats),
+            );
         }
     }
     if !draw.copies.is_empty() {
@@ -1155,17 +1245,21 @@ fn upload_frame_buffers(
         if regrow || draw.copy_bind.as_ref().is_none_or(|(_, t)| *t != texture) {
             if let Some(buffer) = &draw.copy_buf {
                 draw.copy_bind = Some((
-                    render_device.create_bind_group(
-                        "torch_copy",
-                        &pipeline_cache.get_bind_group_layout(&pipes.copy_layout),
-                        &BindGroupEntries::sequential((buffer.as_entire_binding(), static_pages)),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(render_device, "torch_copy",
+                        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipes.copy_layout),
+                        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(buffer), static_pages)),
                     ),
                     texture,
                 ));
             }
         }
         if let Some(buffer) = &draw.copy_buf {
-            render_queue.write_buffer(buffer, 0, bytemuck::cast_slice(&draw.copies));
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                render_queue,
+                buffer,
+                0,
+                bytemuck::cast_slice(&draw.copies),
+            );
         }
     }
 }
@@ -1215,7 +1309,7 @@ impl ViewNode for TorchDepthNode {
             let Some(view) = layers.pages.get(*page as usize) else {
                 continue;
             };
-            let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+            let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
                 label: Some("torch_atlas_page"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
@@ -1231,26 +1325,26 @@ impl ViewNode for TorchDepthNode {
             });
             for op in ops {
                 let e = op.edge as f32;
-                pass.set_viewport(op.x as f32, op.y as f32, e, e, 0.0, 1.0);
-                pass.set_scissor_rect(op.x, op.y, op.edge, op.edge);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_viewport(&mut pass, op.x as f32, op.y as f32, e, e, 0.0, 1.0);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_scissor_rect(&mut pass, op.x, op.y, op.edge, op.edge);
                 match &op.work {
                     RectWork::Clear => {
-                        pass.set_render_pipeline(clear);
-                        pass.draw(0..3, 0..1);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, clear);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(&mut pass, 0..3, 0..1);
                     }
                     RectWork::Copy(i) => {
                         let Some((bind, _)) = &draw.copy_bind else {
                             continue;
                         };
-                        pass.set_render_pipeline(copy);
-                        pass.set_bind_group(0, bind, &[]);
-                        pass.draw(0..3, *i..*i + 1);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, copy);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, bind, &[]);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(&mut pass, 0..3, *i..*i + 1);
                     }
                     RectWork::Draws(draws) => {
                         let Some(bind) = &draw.mat_bind else {
                             continue;
                         };
-                        pass.set_bind_group(0, bind, &[]);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, bind, &[]);
                         for d in draws {
                             draw_caster(&mut pass, d, meshes, allocator, pipes, pipeline_cache);
                         }
@@ -1288,7 +1382,9 @@ fn draw_caster<'a>(
     pipes: &TorchPipelines,
     pipeline_cache: &'a PipelineCache,
 ) {
-    let Some(mesh) = meshes.get(d.mesh) else {
+    let Some(mesh) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+        meshes, d.mesh,
+    ) else {
         return;
     };
     let RenderMeshBufferInfo::Indexed {
@@ -1303,25 +1399,37 @@ fn draw_caster<'a>(
     }
     let (Some(key), Some(v), Some(i)) = (
         caster_layout(mesh),
-        allocator.mesh_vertex_slice(&d.mesh),
-        allocator.mesh_index_slice(&d.mesh),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_vertex_slice(
+            allocator, &d.mesh,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_allocator_mesh_index_slice(
+            allocator, &d.mesh,
+        ),
     ) else {
         return;
     };
     let Some(pipeline) = pipes.get(key, pipeline_cache) else {
         return;
     };
-    pass.set_render_pipeline(pipeline);
-    pass.set_vertex_buffer(0, v.buffer.slice(..));
-    pass.set_index_buffer(i.buffer.slice(..), index_format);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut *pass, pipeline);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_vertex_buffer(&mut *pass, 0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(v.buffer, ..));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_index_buffer(
+        &mut *pass,
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(i.buffer, ..),
+        index_format,
+    );
     let base = i32::try_from(v.range.start).unwrap_or(0);
     let instance = d.mat..d.mat + 1;
     if d.ranges.is_empty() {
-        pass.draw_indexed(i.range.clone(), base, instance);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw_indexed(
+            &mut *pass,
+            i.range.clone(),
+            base,
+            instance,
+        );
     } else {
         for r in &d.ranges {
-            pass.draw_indexed(
-                (i.range.start + r.start)..(i.range.start + r.end),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw_indexed(&mut *pass, (i.range.start + r.start)..(i.range.start + r.end),
                 base,
                 instance.clone(),
             );
@@ -1363,31 +1471,37 @@ pub(super) fn build(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
-        .init_resource::<TorchLayerViews>()
-        .init_resource::<TorchAtlasState>()
-        .init_resource::<TorchTablePacked>()
-        .init_resource::<TorchDepthDraw>()
-        .add_systems(RenderStartup, init_torch_depth)
-        .add_systems(
-            Render,
-            // MONKEY (static torch cache): ready/dynamic masks must be final before BOTH
-            // the shared storage upload and static_gx's PrepareBindGroups uniform pack.
-            prepare_torch_depth
-                .in_set(RenderSystems::PrepareResources)
-                .before(upload_torch_table),
-        )
-        .add_render_graph_node::<ViewNodeRunner<TorchDepthNode>>(Core3d, TorchDepthLabel)
-        .add_render_graph_edges(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<
+            _,
+            ViewNodeRunner<TorchDepthNode>,
+        >(
+            &mut *render_app
+                .init_resource::<TorchLayerViews>()
+                .init_resource::<TorchAtlasState>()
+                .init_resource::<TorchTablePacked>()
+                .init_resource::<TorchDepthDraw>()
+                .add_systems(RenderStartup, init_torch_depth)
+                .add_systems(
+                    Render,
+                    // MONKEY (static torch cache): ready/dynamic masks must be final before BOTH
+                    // the shared storage upload and static_gx's PrepareBindGroups uniform pack.
+                    prepare_torch_depth
+                        .in_set(RenderSystems::PrepareResources)
+                        .before(upload_torch_table),
+                ),
             Core3d,
-            // After all prepasses complete, before the main opaque pass — so the depth maps are
-            // ready when `StaticGxNode` (between opaque and transparent) samples them.
-            (
-                Node3d::EndPrepasses,
-                TorchDepthLabel,
-                Node3d::MainOpaquePass,
-            ),
-        );
+            TorchDepthLabel,
+        ),
+        Core3d,
+        // After all prepasses complete, before the main opaque pass — so the depth maps are
+        // ready when `StaticGxNode` (between opaque and transparent) samples them.
+        (
+            Node3d::EndPrepasses,
+            TorchDepthLabel,
+            Node3d::MainOpaquePass,
+        ),
+    );
 }
 
 // MONKEY (static torch cache): planning does not commit residency. A missing upload cannot

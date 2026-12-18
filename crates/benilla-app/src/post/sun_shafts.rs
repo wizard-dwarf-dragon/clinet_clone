@@ -9,27 +9,58 @@ use benilla_world::{lighting::WowLighting, view::WorldCamera, wmo_portal::Camera
 use bevy_adapter::SceneLight;
 // MONKEY (leftovers): LightSkybox flag 0x8.
 use benilla_world::skybox::CameraSkybox;
-use bevy::{
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::{CachedTexture, TextureCache},
-        view::{ViewDepthTexture, ViewTarget},
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferInitDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::CachedTexture;
+use bevy::render::texture::TextureCache;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::view::ViewTarget;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::{ecs::query::QueryItem, prelude::*};
+use wgpu::TextureDescriptor;
 
 pub(super) struct SunShaftsPlugin;
 
@@ -54,17 +85,16 @@ impl Plugin for SunShaftsPlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("sun_shafts.wgsl"),
                 "post/sun_shafts.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<ShaftNode>>(&mut *render_app
             .insert_resource(ShaftShader(shader))
             .init_resource::<SpecializedRenderPipelines<ShaftPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
@@ -74,10 +104,7 @@ impl Plugin for SunShaftsPlugin {
                     prepare_pipelines.in_set(RenderSystems::Prepare),
                     prepare_masks.in_set(RenderSystems::PrepareResources),
                 ),
-            )
-            .add_render_graph_node::<ViewNodeRunner<ShaftNode>>(Core3d, ShaftLabel)
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d, ShaftLabel), Core3d,
                 (Node3d::StartMainPassPostProcessing, ShaftLabel, BloomLabel),
             );
     }
@@ -122,8 +149,8 @@ fn update_views(
         };
         let world = transform.translation() + to_sun * far * 0.85;
         let (Ok(screen), Some(size)) = (
-            camera.world_to_viewport(transform, world),
-            camera.logical_viewport_size(),
+            renderer_feeder::RendererFeeder::camera_world_to_viewport(camera, transform, world),
+            renderer_feeder::RendererFeeder::camera_logical_viewport_size(camera),
         ) else {
             commands.entity(entity).remove::<ShaftView>();
             continue;
@@ -143,7 +170,10 @@ fn update_views(
             commands.entity(entity).remove::<ShaftView>();
             continue;
         }
-        camera3d.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        camera3d.depth_texture_usages.0 |=
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_bits(
+                &TextureUsages::TEXTURE_BINDING,
+            );
         let (horizon, ray) = horizon_row(transform, projection);
         let next = ShaftView {
             sun: uv.extend(strength).extend(28.0),
@@ -220,31 +250,31 @@ fn init_pipeline(
     shader: Res<ShaftShader>,
     fullscreen: Res<FullscreenShader>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_sun_shafts_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer::<ShaftView>(false),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ShaftView>(false),
             ),
         ),
     );
     let mask_layouts = [false, true].map(|multisampled| {
-        BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "post_sun_shafts_mask_layout",
             // MONKEY (leftovers): + the view uniform, for the horizon row.
-            &BindGroupLayoutEntries::sequential(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
                     if multisampled {
-                        texture_depth_2d_multisampled()
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d_multisampled()
                     } else {
-                        texture_depth_2d()
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d()
                     },
-                    uniform_buffer::<ShaftView>(false),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ShaftView>(false),
                 ),
             ),
         )
@@ -254,10 +284,10 @@ fn init_pipeline(
         if multisampled {
             shader_defs.push("MULTISAMPLED".into());
         }
-        cache.queue_render_pipeline(RenderPipelineDescriptor {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&cache, RenderPipelineDescriptor {
             label: Some("post_sun_shafts_mask".into()),
             layout: vec![mask_layouts[multisampled as usize].clone()],
-            vertex: fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen),
             fragment: Some(FragmentState {
                 shader: shader.0.clone(),
                 shader_defs,
@@ -277,13 +307,17 @@ fn init_pipeline(
         masks,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        sampler: device.create_sampler(&SamplerDescriptor {
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            ..default()
-        }),
+        sampler:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+                &device,
+                &SamplerDescriptor {
+                    min_filter: FilterMode::Linear,
+                    mag_filter: FilterMode::Linear,
+                    address_mode_u: AddressMode::ClampToEdge,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    ..default()
+                },
+            ),
     });
 }
 
@@ -294,7 +328,7 @@ impl SpecializedRenderPipeline for ShaftPipeline {
         RenderPipelineDescriptor {
             label: Some("post_sun_shafts".into()),
             layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: vec![],
@@ -323,10 +357,10 @@ fn prepare_pipelines(
     // (Named in `pipe_warm/menagerie.rs`'s custom-lane census.) The mask pipelines (per MSAA) are
     // queued once at init, so only the blur's format key needs warming here.
     for target in &all_views {
-        specialized.specialize(&cache, &pipeline, target.main_texture_format());
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache, &pipeline, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target));
     }
     for (entity, target) in &views {
-        let id = specialized.specialize(&cache, &pipeline, target.main_texture_format());
+        let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *specialized, &cache, &pipeline, <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target));
         commands.entity(entity).insert(ViewShaftPipeline(id));
     }
 }
@@ -351,9 +385,16 @@ fn prepare_masks(
             shaft.ray.to_array(),
         ];
         match uniform {
-            Some(uniform) => queue.write_buffer(&uniform.0, 0, bytemuck::cast_slice(&rows)),
+            Some(uniform) => {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                    &queue,
+                    &uniform.0,
+                    0,
+                    bytemuck::cast_slice(&rows),
+                )
+            }
             None => {
-                let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
+                let buffer = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer_with_data(&device, &BufferInitDescriptor {
                     label: Some("post_sun_shafts_uniform"),
                     contents: bytemuck::cast_slice(&rows),
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -361,7 +402,8 @@ fn prepare_masks(
                 commands.entity(entity).insert(ShaftUniform(buffer));
             }
         }
-        let mask = textures.get(
+        let mask = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cache_get(
+            &mut textures,
             &device,
             TextureDescriptor {
                 label: Some("post_sun_shafts_mask"),
@@ -405,42 +447,45 @@ impl ViewNode for ShaftNode {
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
         let settings = world.resource::<ShaftPipeline>();
-        let multisampled = (depth.texture.sample_count() > 1) as usize;
+        let multisampled =
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+                &depth.texture,
+            ) > 1) as usize;
         let (Some(pipeline), Some(mask_pipeline)) = (
-            cache.get_render_pipeline(id.0),
-            cache.get_render_pipeline(settings.masks[multisampled]),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, id.0),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, settings.masks[multisampled]),
         ) else {
             return Ok(());
         };
-        if !depth
-            .texture
-            .usage()
-            .contains(TextureUsages::TEXTURE_BINDING)
-        {
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(
+                &depth.texture,
+            ),
+            TextureUsages::TEXTURE_BINDING,
+        ) {
             return Ok(());
         }
-        let device = context.render_device();
-        let mask_bind = device.create_bind_group(
-            "post_sun_shafts_mask",
-            &cache.get_bind_group_layout(&settings.mask_layouts[multisampled]),
-            &BindGroupEntries::sequential((depth.view(), uniform.0.as_entire_binding())),
+        let device =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
+                context,
+            );
+        let mask_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "post_sun_shafts_mask",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.mask_layouts[multisampled]),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth), <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&uniform.0))),
         );
-        let out = target.post_process_write();
-        let bind = device.create_bind_group(
-            "post_sun_shafts",
-            &cache.get_bind_group_layout(&settings.layout),
-            &BindGroupEntries::sequential((
+        let out = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "post_sun_shafts",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 out.source,
                 &settings.sampler,
                 &mask.0.default_view,
-                uniform.0.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&uniform.0),
             )),
         );
-        let diagnostics = context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
         {
-            let mut pass = context
-                .command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
+            let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                     label: Some("post_sun_shafts_mask"),
                     color_attachments: &[Some(RenderPassColorAttachment {
                         view: &mask.0.default_view,
@@ -452,15 +497,25 @@ impl ViewNode for ShaftNode {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-            let span = diagnostics.pass_span(&mut pass, "post_sun_shafts_mask");
-            pass.set_pipeline(mask_pipeline);
-            pass.set_bind_group(0, &mask_bind, &[]);
-            pass.draw(0..3, 0..1);
-            span.end(&mut pass);
+            let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_sun_shafts_mask");
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+                &mut pass,
+                mask_pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+                &mut pass,
+                0,
+                &mask_bind,
+                &[],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+                &mut pass,
+                0..3,
+                0..1,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(span, &mut pass);
         }
-        let mut pass = context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                 label: Some("post_sun_shafts"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: out.destination,
@@ -472,11 +527,24 @@ impl ViewNode for ShaftNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "post_sun_shafts");
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_sun_shafts");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, pipeline,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

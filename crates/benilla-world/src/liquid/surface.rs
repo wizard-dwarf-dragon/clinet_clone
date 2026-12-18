@@ -8,9 +8,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::RenderLayers;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
@@ -422,7 +428,7 @@ pub(crate) fn spawn_built_liquids<'a>(
                     Transform::IDENTITY,
                     LiquidSurface,
                     // Liquid rides its own layer, so the water's mirrors can leave it out.
-                    RenderLayers::layer(super::WATER_RENDER_LAYER),
+                    renderer_feeder::RendererFeeder::render_layers_layer(super::WATER_RENDER_LAYER),
                     NO_LIQUID_SHADOW,
                     // Exterior scene: the ADT liquid producer `0x683ab0` is called only from the
                     // per-window populate `0x682fa0`, like ADT terrain (`0x683bf0`) and doodads
@@ -1184,40 +1190,65 @@ fn liquid_bevy_mesh_sub(
     indices.shrink_to_fit();
     // Render-world only: the vertices leave the main world the frame the mesh is added. What the
     // main world asks of a surface is answered before that ([`super::tiers`], the swim grid).
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
     // WoW up (0, 0, 1) is Bevy up (0, 1, 0).
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        vec![[0.0, 1.0, 0.0]; n],
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_1, uv1);
     // The offset to the nearest point on the waterline, which the foam band is drawn from.
-    mesh.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
         benilla_assets::materials::ATTRIBUTE_WOW_SHORE_OFFSET,
         shore_offsets,
     );
     // The heightfield's smooth normal, for the water's reflections.
-    mesh.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
         benilla_assets::materials::ATTRIBUTE_WOW_SURFACE_NORMAL,
         normals,
     );
     // The mirrors' weight, 0 on probe water, and the probe spots read; see `ATTRIBUTE_WOW_PLANAR`.
-    mesh.insert_attribute(benilla_assets::materials::ATTRIBUTE_WOW_PLANAR, planar_w);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        benilla_assets::materials::ATTRIBUTE_WOW_PLANAR,
+        planar_w,
+    );
     // The current the ripple is carried along; see `ATTRIBUTE_WOW_FLOW`.
-    mesh.insert_attribute(benilla_assets::materials::ATTRIBUTE_WOW_FLOW, flows);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        benilla_assets::materials::ATTRIBUTE_WOW_FLOW,
+        flows,
+    );
     // An interior pool's `MOMT.diffColor` rides the vertex colour, where the reference's interior
     // vertex carries it, keeping one material per lane; other lanes take the shader's white.
     if let Some([red, green, blue]) = body_color {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[red, green, blue, 1.0]; n]);
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_COLOR,
+            vec![[red, green, blue, 1.0]; n],
+        );
     }
     // Sixteen-bit while they fit, which a chunk's surface always does (64 cells of at most 81
     // vertices): the indices are a fifth of a waterline cell's bytes at thirty-two.
-    mesh.insert_indices(match u16::try_from(n.saturating_sub(1)) {
-        Ok(_) => Indices::U16(indices.iter().map(|&i| i as u16).collect()),
-        Err(_) => Indices::U32(indices),
-    });
+    renderer_feeder::RendererFeeder::mesh_insert_indices(
+        &mut mesh,
+        match u16::try_from(n.saturating_sub(1)) {
+            Ok(_) => Indices::U16(indices.iter().map(|&i| i as u16).collect()),
+            Err(_) => Indices::U32(indices),
+        },
+    );
     mesh
 }
 
@@ -1395,7 +1426,7 @@ pub(crate) fn spawn_wmo_liquid(
             MeshMaterial3d(material),
             transform,
             LiquidSurface,
-            RenderLayers::layer(super::WATER_RENDER_LAYER),
+            renderer_feeder::RendererFeeder::render_layers_layer(super::WATER_RENDER_LAYER),
             NO_LIQUID_SHADOW,
             // Bit 30 is the interior-fog lane (`liquid.wgsl`'s `room_fog`), written each frame
             // by the `Visibility` authority off the pool's room; spawned clear.
@@ -1948,14 +1979,13 @@ mod tests {
             "two, then the third, then nothing: (spawned, spent) per call"
         );
         // Each surface took its own liquid, not the first one again.
-        use bevy::camera::primitives::MeshAabb;
         let meshes = app.world().resource::<Assets<Mesh>>();
         let at: Vec<Vec3> = ents
             .iter()
             .map(|e| {
                 let mesh = app.world().entity(*e).get::<Mesh3d>().expect("a mesh");
                 let mesh = meshes.get(&mesh.0).expect("in the store");
-                mesh.compute_aabb()
+                renderer_feeder::RendererFeeder::mesh_compute_aabb(mesh)
                     .expect("a sheet has extent")
                     .center
                     .into()
@@ -2059,13 +2089,28 @@ mod tests {
                 ATTRIBUTE_WOW_PLANAR,
                 ATTRIBUTE_WOW_FLOW,
             ] {
-                assert!(warm.contains_attribute(attr), "{}", attr.name);
-                assert!(production.contains_attribute(attr), "{}", attr.name);
+                assert!(
+                    renderer_feeder::RendererFeeder::mesh_contains_attribute(&warm, attr),
+                    "{}",
+                    attr.name
+                );
+                assert!(
+                    renderer_feeder::RendererFeeder::mesh_contains_attribute(&production, attr),
+                    "{}",
+                    attr.name
+                );
             }
-            assert_eq!(warm.contains_attribute(Mesh::ATTRIBUTE_COLOR), body_color);
             assert_eq!(
-                warm.attributes().count(),
-                production.attributes().count() + usize::from(body_color)
+                renderer_feeder::RendererFeeder::mesh_contains_attribute(
+                    &warm,
+                    Mesh::ATTRIBUTE_COLOR
+                ),
+                body_color
+            );
+            assert_eq!(
+                renderer_feeder::RendererFeeder::mesh_attributes(&warm).count(),
+                renderer_feeder::RendererFeeder::mesh_attributes(&production).count()
+                    + usize::from(body_color)
             );
         }
     }
@@ -2084,15 +2129,15 @@ mod tests {
         lq.uvs = vec![[0.0, 0.0]; 9];
         lq.depths = vec![1.0; 9];
         let mesh = liquid_bevy_mesh(&lq, Some([1.0, 1.0, 1.0]), None, None, false, None);
-        let n = mesh.count_vertices();
+        let n = renderer_feeder::RendererFeeder::mesh_count_vertices(&mesh);
         assert_eq!(n, 16, "four wet cells, four corners each");
-        for (attr, values) in mesh.attributes() {
+        for (attr, values) in renderer_feeder::RendererFeeder::mesh_attributes(&mesh) {
             assert_eq!(
-                values.len(),
+                renderer_feeder::RendererFeeder::vertex_attribute_values_len(values),
                 n,
                 "{} has {} entries",
                 attr.name,
-                values.len()
+                renderer_feeder::RendererFeeder::vertex_attribute_values_len(values)
             );
         }
     }

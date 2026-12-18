@@ -10,6 +10,7 @@
 
 use benilla_assets::materials::WowModelMaterial;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 /// A doodad submesh's distance-fade inputs. `apply_model_visibility` writes the fade into its

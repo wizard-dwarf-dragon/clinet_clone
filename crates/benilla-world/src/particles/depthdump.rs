@@ -4,6 +4,7 @@
 //! its rect in physical pixels. Pair it with `WOW_DEPTH` inside that rect (MSAA off): reverse-Z,
 //! the fragment survives iff `dquad ≥ d_buffer`.
 
+use bevy::camera::Camera;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
@@ -64,7 +65,7 @@ pub(super) fn dump_emitter(
     // The world-space quads this frame just wrote; empty when a live pool pushed nothing.
     written: &[EffectVertex],
 ) {
-    let Some(vp) = camera.physical_viewport_size() else {
+    let Some(vp) = renderer_feeder::RendererFeeder::camera_physical_viewport_size(camera) else {
         return;
     };
     // The stream's own vertices, read back rather than recomputed so a bad write shows as itself.
@@ -93,7 +94,8 @@ pub(super) fn dump_emitter(
         );
     }
     let view_from_world = cam_tf.to_matrix().inverse();
-    let clip_from_view = projection.get_clip_from_view();
+    let clip_from_view =
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**projection);
     // (ndc, view z) of a world point through the frame's own matrices; `None` behind the eye.
     let project = |world: Vec3| -> Option<(Vec3, f32)> {
         let v = view_from_world * world.extend(1.0);

@@ -26,11 +26,22 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::camera::RenderTarget;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::ecs::system::SystemParam;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
 use bevy::render::view::Msaa;
 
 use crate::entities::Creatures;
@@ -867,7 +878,7 @@ pub(crate) const UNIT_PANE_SLOTS: [&str; 24] = [
 #[cfg(test)]
 fn test_booth(world: &mut World, target: Handle<Image>) -> Booth {
     Booth {
-        layer: RenderLayers::layer(0),
+        layer: renderer_feeder::RendererFeeder::render_layers_layer(0),
         root: world.spawn_empty().id(),
         target,
         baked: None,
@@ -940,11 +951,14 @@ fn resize_pane_targets(
         let Some(image) = images.get_mut(&booth.target) else {
             continue;
         };
-        image.resize(Extent3d {
-            width: want,
-            height: want,
-            depth_or_array_layers: 1,
-        });
+        renderer_feeder::RendererFeeder::image_resize(
+            &mut *image,
+            Extent3d {
+                width: want,
+                height: want,
+                depth_or_array_layers: 1,
+            },
+        );
         booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
         if booth_log() {
             eprintln!("[booth] pane target slot={slot} resized {have:?} -> {want}");
@@ -1421,7 +1435,7 @@ fn new_target_image(size: u32) -> Image {
 
 /// [`new_target_image`] at any size, for the UI model tiles' atlas (`crate::ui_models`).
 pub(crate) fn new_target_image_sized(width: u32, height: u32) -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width,
             height,
@@ -1458,7 +1472,7 @@ pub(crate) fn spawn_warm_booth(
     commands: &mut Commands,
     images: &mut Assets<Image>,
 ) -> (Entity, RenderLayers) {
-    let layer = RenderLayers::layer(WARM_BOOTH_LAYER);
+    let layer = renderer_feeder::RendererFeeder::render_layers_layer(WARM_BOOTH_LAYER);
     let image = images.add(new_target_image(PORTRAIT_SIZE));
     let cam = commands
         .spawn((
@@ -1470,7 +1484,7 @@ pub(crate) fn spawn_warm_booth(
             },
             RenderTarget::Image(image.into()),
             benilla_world::ffx_glow::FfxGlow::BOOTH,
-            Projection::custom(framing::WowPortraitProjection {
+            renderer_feeder::RendererFeeder::projection_custom(framing::WowPortraitProjection {
                 fov: framing::PANE_FIXED_FOV,
                 near: 0.02,
                 far: 100.0,
@@ -1528,7 +1542,7 @@ fn setup_booths(
         portraits
             .0
             .insert((*token).to_string(), PortraitSource::Live(image.clone()));
-        let layer = RenderLayers::layer(PORTRAIT_LAYER_BASE + i);
+        let layer = renderer_feeder::RendererFeeder::render_layers_layer(PORTRAIT_LAYER_BASE + i);
         let root = commands
             .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
             .id();
@@ -1545,12 +1559,14 @@ fn setup_booths(
             RenderTarget::Image(image.clone().into()),
             // The FFXGlow combine owns the one gamma decode, at world parity.
             benilla_world::ffx_glow::FfxGlow::BOOTH,
-            Projection::from(PerspectiveProjection {
-                fov: PORTRAIT_FOV,
-                near: 0.02,
-                far: 100.0,
-                ..default()
-            }),
+            renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+                PerspectiveProjection {
+                    fov: PORTRAIT_FOV,
+                    near: 0.02,
+                    far: 100.0,
+                    ..default()
+                },
+            ),
             layer.clone(),
             BoothCam((*token).to_string()),
         ));
@@ -1640,7 +1656,7 @@ fn spawn_pane_booth(
     portraits
         .0
         .insert(slot.to_string(), PortraitSource::Live(image.clone()));
-    let layer = RenderLayers::layer(layer_index);
+    let layer = renderer_feeder::RendererFeeder::render_layers_layer(layer_index);
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
         .id();
@@ -1657,12 +1673,14 @@ fn spawn_pane_booth(
         // No glow: the reference paints `<PlayerModel>` widgets after the WorldFrame's FFX.
         benilla_world::ffx_glow::FfxGlow::UI_PANE,
         // A placeholder until the first bake.
-        Projection::from(PerspectiveProjection {
-            fov: PORTRAIT_FOV,
-            near: 0.02,
-            far: 100.0,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            PerspectiveProjection {
+                fov: PORTRAIT_FOV,
+                near: 0.02,
+                far: 100.0,
+                ..default()
+            },
+        ),
         layer.clone(),
         BoothCam(slot.to_string()),
     ));
@@ -3910,6 +3928,7 @@ mod stage_latch_tests {
 #[cfg(test)]
 mod pane_bake_size_tests {
     use bevy::asset::{AssetApp, AssetEvent, AssetPlugin, Assets};
+    use bevy::image::Image;
     use bevy::prelude::*;
 
     use super::{

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use bevy::image::Image;
 use bevy::math::Rect;
 use bevy::prelude::*;
 

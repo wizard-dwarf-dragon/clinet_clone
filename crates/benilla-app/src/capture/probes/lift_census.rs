@@ -15,6 +15,8 @@
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;
 use bevy::camera::visibility::InheritedVisibility;
+use bevy::camera::visibility::Visibility;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use super::ProbeClock;
@@ -105,7 +107,9 @@ fn fire_lift_census(
             (None, Some(_), false) => "bare",
             (None, None, _) => "parked",
         };
-        let hidden = vis == Some(&Visibility::Hidden) || inherited.is_some_and(|i| !i.get());
+        let hidden = vis == Some(&Visibility::Hidden)
+            || inherited
+                .is_some_and(|i| !renderer_feeder::RendererFeeder::inherited_visibility_get(*i));
         let mesh_n = render_descendants(entity_children(kids), &children, &meshes);
         if hidden {
             hidden_n += 1;
@@ -136,7 +140,9 @@ fn fire_lift_census(
                 cycle.map_or_else(|| "-".into(), |c| c.to_string()),
                 sample.map_or(0, |s| u8::from(s.moving)),
                 vis.map_or_else(|| "absent".into(), |v| format!("{v:?}")),
-                inherited.map_or(0, |i| u8::from(i.get())),
+                inherited.map_or(0, |i| u8::from(
+                    renderer_feeder::RendererFeeder::inherited_visibility_get(*i)
+                )),
                 u8::from(attached),
                 wow[0],
                 wow[1],

@@ -6,8 +6,14 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MaterialPlugin;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;
@@ -194,14 +200,26 @@ fn stream_wdl(
         // A constant normal and zero UV satisfy the `StandardMaterial` pipeline; the shader reads
         // neither.
         let n = positions.len();
-        let mut mesh = Mesh::new(
+        let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; n]);
-        mesh.insert_indices(Indices::U32(tile.indices));
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_POSITION,
+            positions,
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_NORMAL,
+            vec![[0.0, 1.0, 0.0]; n],
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_attribute(
+            &mut mesh,
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0]; n],
+        );
+        renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(tile.indices));
         let e = commands
             .spawn((
                 Mesh3d(meshes.add(mesh)),

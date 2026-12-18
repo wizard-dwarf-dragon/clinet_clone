@@ -20,6 +20,7 @@ pub(crate) use ping::MinimapPing;
 
 use std::collections::HashMap;
 
+use bevy::image::Image;
 use bevy::math::{Affine3A, Rect};
 use bevy::prelude::*;
 

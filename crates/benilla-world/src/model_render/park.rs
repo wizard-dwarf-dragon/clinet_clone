@@ -8,8 +8,11 @@
 
 use std::any::TypeId;
 
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::camera::visibility::VisibilityClass;
 use bevy::ecs::world::EntityWorldMut;
+use bevy::mesh::Mesh;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use super::ModelPart;
@@ -46,7 +49,7 @@ pub(super) fn park_hidden_parts(
     >,
 ) {
     for (entity, inherited, frames, mesh, parked) in &mut parts {
-        if inherited.get() {
+        if renderer_feeder::RendererFeeder::inherited_visibility_get(*inherited) {
             if let Some(parked) = parked {
                 commands
                     .entity(entity)

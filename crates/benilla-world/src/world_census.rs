@@ -6,7 +6,11 @@
 use std::collections::HashMap;
 
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::ViewVisibility;
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::system::SystemParam;
+use bevy::mesh::Mesh;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use crate::doodad_anim::{TintAnimMaterials, UvAnimMaterials};
@@ -190,7 +194,11 @@ impl WorldCensus<'_, '_> {
             }
             resident[kind_index(part.kind)] += 1;
             *why.entry(path_why.map_or("-", |w| w.0)).or_default() += 1;
-            drawn += usize::from(vis.get());
+            drawn += usize::from(
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(
+                    *vis,
+                ),
+            );
             if gated {
                 // The camera's own placement is supposed to draw, so it is not an escapee.
                 let exempt = group.is_some_and(|g| Some(g.instance) == own_instance);
@@ -203,7 +211,8 @@ impl WorldCensus<'_, '_> {
                     *escaped.entry((label.to_string(), card)).or_default() += 1;
                 }
             }
-            if !vis.get() {
+            if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*vis)
+            {
                 continue;
             }
             let slot = &mut kinds[kind_index(part.kind)];

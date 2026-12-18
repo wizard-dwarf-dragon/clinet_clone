@@ -10,9 +10,12 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::renderer::RenderQueue;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use crate::lighting::{OffWorldLightBuffers, OffWorldRegion};
 
@@ -134,7 +137,12 @@ fn upload_mat_anim(
         .iter()
         .flat_map(|v| v.buffers(OffWorldRegion::MatAnim));
     for buffer in shared.iter().map(|s| &s.0).chain(off_world) {
-        queue.write_buffer(buffer, region_offset(), rows);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &queue,
+            buffer,
+            region_offset(),
+            rows,
+        );
     }
 }
 

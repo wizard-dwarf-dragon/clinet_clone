@@ -17,25 +17,38 @@
 
 use crate::video::VideoConfig;
 use benilla_world::{ffx_glow::FfxGlowLabel, view::WorldCamera};
-use bevy::{
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    prelude::*,
-    render::{
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderQueue},
-        view::ViewTarget,
-        RenderApp, RenderStartup,
-    },
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::view::ViewTarget;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::shader::Shader;
+use bevy::{ecs::query::QueryItem, prelude::*};
 
 pub(super) struct SharpenPlugin;
 
@@ -58,23 +71,21 @@ impl Plugin for SharpenPlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("rcas.wgsl"),
                 "post/rcas.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<SharpenNode>>(&mut *render_app
             .insert_resource(SharpenShader(shader))
-            .add_systems(RenderStartup, init_pipeline)
-            .add_render_graph_node::<ViewNodeRunner<SharpenNode>>(Core3d, SharpenLabel)
+            .add_systems(RenderStartup, init_pipeline), Core3d, SharpenLabel)
             // After the glow's filter passes, before anything Bevy still has to do with the
             // target; the backdrop combine reads whatever is main by then.
-            .add_render_graph_edges(Core3d, (FfxGlowLabel, SharpenLabel, Node3d::Bloom));
+            , Core3d, (FfxGlowLabel, SharpenLabel, Node3d::Bloom));
     }
 }
 
@@ -115,28 +126,32 @@ fn init_pipeline(
     shader: Res<SharpenShader>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_sharpen_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
                 // Point-sampled through `textureLoad`: the cross is exactly one texel wide, and a
                 // filtered read would blend the neighbour it is supposed to be measured against.
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer_sized(false, std::num::NonZeroU64::new(16)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, std::num::NonZeroU64::new(16)),
             ),
         ),
     );
-    let uniform = render_device.create_buffer(&BufferDescriptor {
-        label: Some("post_sharpen_uniform"),
-        size: 16,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let uniform =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &render_device,
+            &BufferDescriptor {
+                label: Some("post_sharpen_uniform"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+    let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
         label: Some("post_sharpen".into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen),
         fragment: Some(FragmentState {
             shader: shader.0.clone(),
             shader_defs: vec![],
@@ -172,25 +187,23 @@ impl ViewNode for SharpenNode {
         let pipelines = world.resource::<SharpenPipeline>();
         let cache = world.resource::<PipelineCache>();
         // Still compiling: this frame goes through unsharpened rather than not at all.
-        let Some(pipeline) = cache.get_render_pipeline(pipelines.pipeline) else {
+        let Some(pipeline) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.pipeline) else {
             return Ok(());
         };
         let attenuation = ATTENUATION[usize::from(view.tier - 1).min(ATTENUATION.len() - 1)];
-        world.resource::<RenderQueue>().write_buffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            world.resource::<RenderQueue>(),
             &pipelines.uniform,
             0,
             bytemuck::cast_slice(&[attenuation, 0.0, 0.0, 0.0]),
         );
-        let output = target.post_process_write();
-        let bind = render_context.render_device().create_bind_group(
-            "post_sharpen",
-            &cache.get_bind_group_layout(&pipelines.layout),
-            &BindGroupEntries::sequential((output.source, pipelines.uniform.as_entire_binding())),
+        let output = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "post_sharpen",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipelines.layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((output.source, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&pipelines.uniform))),
         );
-        let diagnostics = render_context.diagnostic_recorder();
-        let mut pass = render_context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                 label: Some("post_sharpen"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: output.destination,
@@ -202,11 +215,24 @@ impl ViewNode for SharpenNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "post_sharpen");
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_sharpen");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, pipeline,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

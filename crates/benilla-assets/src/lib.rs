@@ -269,7 +269,8 @@ pub fn register_asset_loaders(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::camera::primitives::MeshAabb;
+    use bevy::image::Image;
+    use bevy::mesh::Mesh;
     use bevy::tasks::block_on;
 
     #[test]
@@ -375,8 +376,8 @@ mod tests {
             app.update();
             if let Some(img) = app.world().resource::<Assets<Image>>().get(&handle) {
                 got = Some((
-                    img.width(),
-                    img.height(),
+                    renderer_feeder::RendererFeeder::image_width(img),
+                    renderer_feeder::RendererFeeder::image_height(img),
                     img.texture_descriptor.mip_level_count,
                 ));
                 break;
@@ -520,12 +521,18 @@ mod tests {
         // `RENDER_WORLD` meshes race `calculate_bounds`.
         for g in &geometries {
             let mesh = submesh_to_static_mesh(g);
-            assert!(mesh.count_vertices() > 0, "submesh has vertices");
-            assert!(mesh.compute_aabb().is_some(), "static form yields an Aabb");
+            assert!(
+                renderer_feeder::RendererFeeder::mesh_count_vertices(&mesh) > 0,
+                "submesh has vertices"
+            );
+            assert!(
+                renderer_feeder::RendererFeeder::mesh_compute_aabb(&mesh).is_some(),
+                "static form yields an Aabb"
+            );
             let skinned = submesh_to_skinned_mesh(g);
             assert_eq!(
-                skinned.count_vertices(),
-                mesh.count_vertices(),
+                renderer_feeder::RendererFeeder::mesh_count_vertices(&skinned),
+                renderer_feeder::RendererFeeder::mesh_count_vertices(&mesh),
                 "the skinned twin bakes the same geometry"
             );
         }
@@ -569,8 +576,14 @@ mod tests {
 
         for g in &geometries {
             let mesh = submesh_to_static_mesh(g);
-            assert!(mesh.count_vertices() > 0, "group submesh has vertices");
-            assert!(mesh.compute_aabb().is_some(), "static form yields an Aabb");
+            assert!(
+                renderer_feeder::RendererFeeder::mesh_count_vertices(&mesh) > 0,
+                "group submesh has vertices"
+            );
+            assert!(
+                renderer_feeder::RendererFeeder::mesh_compute_aabb(&mesh).is_some(),
+                "static form yields an Aabb"
+            );
         }
     }
 
@@ -633,12 +646,12 @@ mod tests {
         );
         for mesh in &drawn {
             assert_eq!(
-                mesh.count_vertices(),
+                renderer_feeder::RendererFeeder::mesh_count_vertices(mesh),
                 145,
                 "an MCNK cell is 9×9 + 8×8 vertices"
             );
             assert!(
-                mesh.compute_aabb().is_some(),
+                renderer_feeder::RendererFeeder::mesh_compute_aabb(mesh).is_some(),
                 "a cell mesh must yield the Aabb the exterior cull fails open without"
             );
         }

@@ -1,6 +1,7 @@
 //! Drives [`benilla_assets::WorldAssets`] from the client: each system needs a client piece (the
 //! light buffer, `MapChange`, the art scope), so it lives here rather than in `benilla-assets`.
 
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 

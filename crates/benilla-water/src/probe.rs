@@ -44,26 +44,52 @@
 //! per face into that face's layer, which also un-mirrors it (`shaders/probe_face.wgsl`).
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::camera::Camera;
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::gizmos::config::{GizmoConfigGroup, GizmoConfigStore};
+use bevy::gizmos::config::GizmoConfigGroup;
+use bevy::gizmos::config::GizmoConfigStore;
+use bevy::image::Image;
+use bevy::prelude::Camera3d;
+use bevy::prelude::Gizmos;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::reflect::Reflect;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d};
-use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureViewDescriptor, TextureViewDimension,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::GpuImage;
+use bevy::shader::Shader;
 
 use benilla_world::liquid::{ProbeCull, ProbeFace, ProbeMark, ProbeMarks};
 use formats::CellWater;
@@ -402,7 +428,10 @@ fn trace_faces(
         let (total, meshes) = match vis {
             Some(v) => (
                 v.entities.values().map(|e| e.len()).sum::<usize>(),
-                v.len(std::any::TypeId::of::<Mesh3d>()),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::visible_entities_len(
+                    v,
+                    std::any::TypeId::of::<Mesh3d>(),
+                ),
             ),
             None => (usize::MAX, usize::MAX),
         };
@@ -781,8 +810,12 @@ const PROBE_MARK_IDLE: Color = Color::srgb(0.55, 0.55, 0.58);
 
 /// Put the marker group on the unmirrored layer so no capture camera can see it.
 fn confine_probe_gizmos(mut store: ResMut<GizmoConfigStore>) {
-    store.config_mut::<ProbeMarkGizmos>().0.render_layers =
-        bevy::camera::visibility::RenderLayers::layer(super::UNMIRRORED_RENDER_LAYER);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::gizmo_config_store_config_mut::<
+        ProbeMarkGizmos,
+    >(&mut store)
+    .0
+    .render_layers =
+        renderer_feeder::RendererFeeder::render_layers_layer(super::UNMIRRORED_RENDER_LAYER);
 }
 
 /// Draw each probe in the world as a ring at its capture point, under the panel's water toggle.
@@ -808,12 +841,13 @@ fn draw_probe_gizmos(
         // as a misplaced probe, which is the one thing this overlay must not do. So the ring lies
         // on the surface where the probe belongs, and the mast rises to where it actually captures.
         let seat = m.at - Vec3::Y * PROBE_LIFT;
-        gizmos.circle(
+        renderer_feeder::RendererFeeder::gizmo_buffer_circle(
+            &mut *gizmos,
             Isometry3d::new(seat, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
             1.5,
             colour,
         );
-        gizmos.line(seat, m.at, colour);
+        renderer_feeder::RendererFeeder::gizmo_buffer_line(&mut *gizmos, seat, m.at, colour);
     }
 }
 
@@ -823,7 +857,7 @@ struct WaterProbeLabel;
 /// A cube-shaped image the water samples, written face by face by the node's blit into one layer
 /// view each — see the module doc on why a camera cannot address a face.
 fn cube_image() -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: PROBE_FACE,
             height: PROBE_FACE,
@@ -859,7 +893,7 @@ fn cube_image() -> Image {
 
 /// One face's render target — HDR, to match the cube and the scale the water mixes on.
 fn face_image() -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: PROBE_FACE,
             height: PROBE_FACE,
@@ -1207,30 +1241,34 @@ fn init_probe_blit(
 ) {
     let shader: Handle<Shader> =
         asset_server.load("embedded://benilla_water/shaders/probe_face.wgsl");
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "probe_face_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_depth_2d(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d(),
             ),
         ),
     );
-    let sampler_handle = render_device.create_sampler(&SamplerDescriptor {
-        // CLAMP, not REPEAT: a face edge must not fetch from the far side of its own image, which
-        // would smear the opposite wall of the world into the seam this pass exists to close.
-        address_mode_u: bevy::render::render_resource::AddressMode::ClampToEdge,
-        address_mode_v: bevy::render::render_resource::AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
-    let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let sampler_handle =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                // CLAMP, not REPEAT: a face edge must not fetch from the far side of its own image, which
+                // would smear the opposite wall of the world into the seam this pass exists to close.
+                address_mode_u: bevy::render::render_resource::AddressMode::ClampToEdge,
+                address_mode_v: bevy::render::render_resource::AddressMode::ClampToEdge,
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..default()
+            },
+        );
+    let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
         label: Some("probe_face_mirror".into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen_shader.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen_shader),
         fragment: Some(FragmentState {
             shader,
             shader_defs: vec![],
@@ -1268,31 +1306,35 @@ fn init_probe_filter(
 ) {
     let shader: Handle<Shader> =
         asset_server.load("embedded://benilla_water/shaders/probe_filter.wgsl");
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "probe_filter_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                bevy::render::render_resource::binding_types::texture_cube_array(
-                    TextureSampleType::Float { filterable: true },
-                ),
-                sampler(SamplerBindingType::Filtering),
-                bevy::render::render_resource::binding_types::uniform_buffer::<Vec4>(false),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cube_array(TextureSampleType::Float {
+                    filterable: true,
+                }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<Vec4>(false),
             ),
         ),
     );
-    let sampler_handle = render_device.create_sampler(&SamplerDescriptor {
-        // The cone reaches across face edges by construction — that is the point of filtering a
-        // cube rather than six pictures — so this samples the CUBE, where the hardware crosses
-        // seams for us, and the address modes never come into it.
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
-    let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let sampler_handle =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                // The cone reaches across face edges by construction — that is the point of filtering a
+                // cube rather than six pictures — so this samples the CUBE, where the hardware crosses
+                // seams for us, and the address modes never come into it.
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..default()
+            },
+        );
+    let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
         label: Some("probe_filter".into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen_shader.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen_shader),
         fragment: Some(FragmentState {
             shader,
             shader_defs: vec![],
@@ -1363,7 +1405,12 @@ impl Node for WaterProbeNode {
         let Some(images) = world.get_resource::<RenderAssets<GpuImage>>() else {
             return Ok(());
         };
-        let Some(cube) = images.get(&probe.cube) else {
+        let Some(cube) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images,
+                &probe.cube,
+            )
+        else {
             return Ok(()); // the cube has not reached the render world yet
         };
         let Some(blit) = world.get_resource::<ProbeBlit>() else {
@@ -1372,7 +1419,7 @@ impl Node for WaterProbeNode {
         let Some(cache) = world.get_resource::<PipelineCache>() else {
             return Ok(());
         };
-        let Some(pipeline) = cache.get_render_pipeline(blit.pipeline) else {
+        let Some(pipeline) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, blit.pipeline) else {
             return Ok(()); // still compiling; the cube keeps last refresh's faces
         };
         // Pair each face index with its view's depth texture. A face whose depth has not been
@@ -1381,13 +1428,17 @@ impl Node for WaterProbeNode {
         let mut depth: [Option<&bevy::render::render_resource::TextureView>; 6] = [None; 6];
         for (face, tex) in self.faces.iter_manual(world) {
             if let Some(slot) = depth.get_mut(face.0) {
-                *slot = Some(tex.view());
+                *slot = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(tex));
             }
         }
 
         for (i, handle) in probe.faces.iter().enumerate() {
             let face_depth = depth[i];
-            let Some(face) = images.get(handle) else {
+            let Some(face) =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    images, handle,
+                )
+            else {
                 continue;
             };
             let Some(face_depth) = face_depth else {
@@ -1400,7 +1451,7 @@ impl Node for WaterProbeNode {
             // cannot be a render target.
             // Six layers per probe, so this slot's faces start at `slot * 6` — the same packing
             // the shader's `array_index` assumes.
-            let dst = cube.texture.create_view(&TextureViewDescriptor {
+            let dst = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&cube.texture, &TextureViewDescriptor {
                 label: Some("probe_cube_layer"),
                 dimension: Some(TextureViewDimension::D2),
                 base_array_layer: (probe.copy_slot * 6 + i) as u32,
@@ -1413,12 +1464,11 @@ impl Node for WaterProbeNode {
                 mip_level_count: Some(1),
                 ..default()
             });
-            let bind = render_context.render_device().create_bind_group(
-                "probe_face_bind",
-                &cache.get_bind_group_layout(&blit.layout),
-                &BindGroupEntries::sequential((&face.texture_view, &blit.sampler, face_depth)),
+            let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "probe_face_bind",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &blit.layout),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((&face.texture_view, &blit.sampler, face_depth)),
             );
-            let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+            let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
                 label: Some("probe_face_mirror"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &dst,
@@ -1430,9 +1480,13 @@ impl Node for WaterProbeNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_render_pipeline(pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, pipeline);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, &bind, &[]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(
+                &mut pass,
+                0..3,
+                0..1,
+            );
         }
 
         // ---- the prefilter chain ---------------------------------------------------------------
@@ -1443,12 +1497,15 @@ impl Node for WaterProbeNode {
         //
         // Level `l` reads level `l - 1`, so the passes MUST go top down and cannot be reordered or
         // batched — each one's source is the previous one's target.
-        let mips = cube.texture.mip_level_count();
+        let mips =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_mip_level_count(
+                &cube.texture,
+            );
         let (Some(filter), Some(filter_pipeline)) = (
             world.get_resource::<ProbeFilter>(),
             world
                 .get_resource::<ProbeFilter>()
-                .and_then(|f| cache.get_render_pipeline(f.pipeline)),
+                .and_then(|f| <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, f.pipeline)),
         ) else {
             return Ok(()); // still compiling; the cube keeps level 0 and the water reads it sharp
         };
@@ -1462,8 +1519,7 @@ impl Node for WaterProbeNode {
                 cfg[at..at + 16].copy_from_slice(bytemuck::cast_slice(&v));
             }
         }
-        let cfg_buf = render_context.render_device().create_buffer_with_data(
-            &bevy::render::render_resource::BufferInitDescriptor {
+        let cfg_buf = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer_with_data(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), &bevy::render::render_resource::BufferInitDescriptor {
                 label: Some("probe_filter_cfg"),
                 contents: &cfg,
                 usage: bevy::render::render_resource::BufferUsages::UNIFORM,
@@ -1472,7 +1528,7 @@ impl Node for WaterProbeNode {
         for level in 1..mips {
             // The whole array at the level above, as a cube array — the cone crosses face edges and
             // needs the hardware's seamless cube filtering, which a D2 view would not give it.
-            let src = cube.texture.create_view(&TextureViewDescriptor {
+            let src = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&cube.texture, &TextureViewDescriptor {
                 label: Some("probe_filter_src"),
                 dimension: Some(TextureViewDimension::CubeArray),
                 base_mip_level: level - 1,
@@ -1480,7 +1536,7 @@ impl Node for WaterProbeNode {
                 ..default()
             });
             for face in 0..6u32 {
-                let dst = cube.texture.create_view(&TextureViewDescriptor {
+                let dst = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&cube.texture, &TextureViewDescriptor {
                     label: Some("probe_filter_dst"),
                     dimension: Some(TextureViewDimension::D2),
                     base_mip_level: level,
@@ -1490,10 +1546,9 @@ impl Node for WaterProbeNode {
                     ..default()
                 });
                 let at = (STRIDE * ((level as usize - 1) * 6 + face as usize)) as u64;
-                let bind = render_context.render_device().create_bind_group(
-                    "probe_filter_bind",
-                    &cache.get_bind_group_layout(&filter.layout),
-                    &BindGroupEntries::sequential((
+                let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "probe_filter_bind",
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &filter.layout),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                         &src,
                         &filter.sampler,
                         bevy::render::render_resource::BindingResource::Buffer(
@@ -1505,7 +1560,7 @@ impl Node for WaterProbeNode {
                         ),
                     )),
                 );
-                let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+                let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
                     label: Some("probe_filter"),
                     color_attachments: &[Some(RenderPassColorAttachment {
                         view: &dst,
@@ -1517,9 +1572,13 @@ impl Node for WaterProbeNode {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                pass.set_render_pipeline(filter_pipeline);
-                pass.set_bind_group(0, &bind, &[]);
-                pass.draw(0..3, 0..1);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, filter_pipeline);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, &bind, &[]);
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(
+                    &mut pass,
+                    0..3,
+                    0..1,
+                );
             }
         }
         Ok(())
@@ -1723,50 +1782,55 @@ pub(super) fn register(app: &mut App) {
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let cube = images.add(cube_image());
     let faces = std::array::from_fn(|_| images.add(face_image()));
-    app.insert_resource(WaterProbe {
-        cube,
-        faces,
-        dwell: 0,
-        copy: false,
-        copy_slot: 0,
-        refresh_in: PROBE_FIRST_S,
-        ever: false,
-        armed: false,
-        awake: false,
-        slots: vec![ProbeSlot::default(); probe_slots()],
-        capturing: None,
-        wanted: Vec::new(),
-        burst_gap: 0.0,
-        cursor: 0,
-    })
-    .init_resource::<ProbeCull>()
-    .init_resource::<ProbeMarks>()
-    .add_plugins((
-        ExtractResourcePlugin::<WaterProbe>::default(),
-        bevy::render::extract_component::ExtractComponentPlugin::<ProbeFace>::default(),
-    ))
-    .add_systems(Startup, setup_probe)
-    .add_systems(
-        PostUpdate,
-        (
-            place_probes,
-            drive_probe,
-            ramp_probe_fades,
-            publish_probe_marks,
-            restamp_probe,
-        )
-            .chain()
-            .before(bevy::transform::TransformSystems::Propagate)
-            .before(bevy::camera::CameraUpdateSystems)
-            .after(super::reflect::drive_reflection),
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::app_init_gizmo_group::<
+        _,
+        ProbeMarkGizmos,
+    >(
+        &mut *app
+            .insert_resource(WaterProbe {
+                cube,
+                faces,
+                dwell: 0,
+                copy: false,
+                copy_slot: 0,
+                refresh_in: PROBE_FIRST_S,
+                ever: false,
+                armed: false,
+                awake: false,
+                slots: vec![ProbeSlot::default(); probe_slots()],
+                capturing: None,
+                wanted: Vec::new(),
+                burst_gap: 0.0,
+                cursor: 0,
+            })
+            .init_resource::<ProbeCull>()
+            .init_resource::<ProbeMarks>()
+            .add_plugins((
+                ExtractResourcePlugin::<WaterProbe>::default(),
+                bevy::render::extract_component::ExtractComponentPlugin::<ProbeFace>::default(),
+            ))
+            .add_systems(Startup, setup_probe)
+            .add_systems(
+                PostUpdate,
+                (
+                    place_probes,
+                    drive_probe,
+                    ramp_probe_fades,
+                    publish_probe_marks,
+                    restamp_probe,
+                )
+                    .chain()
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .after(super::reflect::drive_reflection),
+            )
+            .add_systems(
+                PostUpdate,
+                (keep_units_out_of_probe, trace_faces)
+                    .chain()
+                    .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            ),
     )
-    .add_systems(
-        PostUpdate,
-        (keep_units_out_of_probe, trace_faces)
-            .chain()
-            .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-    )
-    .init_gizmo_group::<ProbeMarkGizmos>()
     .add_systems(Update, draw_probe_gizmos)
     .add_systems(Startup, confine_probe_gizmos);
 
@@ -1775,13 +1839,21 @@ pub(super) fn register(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) else {
         return;
     };
-    render_app
-        .add_systems(
-            bevy::render::RenderStartup,
-            (init_probe_blit, init_probe_filter),
-        )
-        .add_render_graph_node::<WaterProbeNode>(Core3d, WaterProbeLabel)
-        .add_render_graph_edges(Core3d, (WaterProbeLabel, Node3d::MainOpaquePass));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<
+            _,
+            WaterProbeNode,
+        >(
+            &mut *render_app.add_systems(
+                bevy::render::RenderStartup,
+                (init_probe_blit, init_probe_filter),
+            ),
+            Core3d,
+            WaterProbeLabel,
+        ),
+        Core3d,
+        (WaterProbeLabel, Node3d::MainOpaquePass),
+    );
 }
 
 #[cfg(test)]

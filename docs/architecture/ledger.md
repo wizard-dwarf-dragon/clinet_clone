@@ -1,6 +1,6 @@
 # The ledger: every known break of the rendering architecture
 
-Status: **Open rows: 40; closed: 5 (2026-12-18).** It serves goal 1 (well-engineered software)
+Status: **Open rows: 43; closed: 5 (2026-12-18).** It serves goal 1 (well-engineered software)
 and goal 3 (the interfaces are our specifications) in [goals.md](goals.md): we cannot call the
 rendering interface done while code goes around it, so every known way it does is written down
 here.
@@ -21,15 +21,15 @@ drafted and come back after phase 2.
 ## How the rows are kept honest
 
 - **The build check** (`crates/tools/build-check`) fails the build if a crate depends the wrong
-  way across the rendering interface, if a new file appears in a mixed crate, or if any count in
-  section 5 goes up. Its pinned numbers are in `crates/tools/build-check/pinned/`.
-- **The pins only go down** (`scripts/pins-only-go-down.py`, run by `scripts/check.sh` and
-  `scripts/gates.sh`, and by CI for pull requests from forks and manual runs): it walks every
-  commit since the fork point with `main` (in CI, with the pull request's base branch) and fails
-  if any commit, or the uncommitted work, raised a pinned number. Commits made before the pins
-  existed are not compared.
-- **What neither sees:** a change to how the build check counts, followed by lowering the pins.
-  That is a change of our rules, and is reviewed as one.
+  way across the rendering interface.
+- **The routing rule (decided 2026-12-18).** Every rendering call the game makes goes through the
+  rendering interface (`renderer`) or the renderer feeder (`renderer-feeder`), where it is declared
+  with its full definition. clippy enforces it call by call: `clippy.toml` forbids Bevy's own
+  function everywhere else, and the build check fails if a call is missing from that list or if
+  anyone switches the rule off. Which way each call should flow, and with which types, is settled
+  later. The rule replaced the counted limits: the counts in section 5 are as measured on
+  2026-12-18, before it, and are no longer pinned. For part of that day a proxy crate,
+  `render-api`, stood in its place; its text is kept in [proxy.txt](proxy.txt).
 
 ## 1. The independent review's findings (2026-12-15)
 
@@ -64,7 +64,7 @@ undone. Each item is a break of the architecture.
 | Row | The break | Removed by |
 |---|---|---|
 | **L1a** | The frame's light now goes through the rendering interface into the Bevy adapter (2026-12-15), but its packing into GPU rows (`pack_light_data` in `global_light.rs`, and `pack_monkey_frame` beside it, which reads the delivered sun for the night ramp) still lives in `benilla-world` and reads the adapter's slot back (`bevy_adapter::SceneLight`); the adapter itself only stores the calls. The water rows packed with the light come from the zone light (`WowLighting`) | Phase 2, step 2: the packing moves into the adapter; its water rows wait for phase 4e (water) |
-| **L1b** | The rendering code that reads the frame's light sits in the mixed crates and reads the adapter's slot (`bevy_adapter::SceneLight`) directly, in 14 files: shadows, volumetric light and fog, sun shafts, the fog model, sky, clouds, the sun, water, the debug panel. Counted in `pinned/adapter-files.txt` | Phase 4: each subsystem's step moves its readers into the adapter; closed by the last of them |
+| **L1b** | The rendering code that reads the frame's light sits in the mixed crates and reads the adapter's slot (`bevy_adapter::SceneLight`) directly, in 14 files: shadows, volumetric light and fog, sun shafts, the fog model, sky, clouds, the sun, water, the debug panel. Counted on 2026-12-18 | Phase 4: each subsystem's step moves its readers into the adapter; closed by the last of them |
 | **L2** | Which body (sun or moon) holds the shadow map, and the hand-over between them, is decided outside any adapter (`ShadowHandover`, `sun_shadow_strength`, `moon_shadow_weight` in `global_light.rs`; the shadow rig in `benilla-app/src/shadow_core.rs`) | Phase 2, step 2: the adapter's own choice |
 | **L3** | No scene snapshot and no feeder: the describe step (`global_light.rs`, in a mixed crate) reads game state directly and fills the light records | Phase 3: the sky to the first Model crate, the describe half to the feeder |
 | **L4** | Rows packed for the GPU straight from game state, not through records: the frame settings block (`MonkeyFrame`), the rain shelter grid, the per-model regions (bone palettes, rig tables, material animation rows) | The model regions: phase 4b. The rain shelter grid: phase 4e. The frame settings block: phase 4h |
@@ -98,8 +98,9 @@ of the code, unless we decide in a design step that the diagram was wrong (decid
 Code outside the adapters that uses Bevy's rendering directly, counted by the build check in code
 (comments do not count), per crate. The numbers are occurrences, not files. In `benilla-app` and
 `benilla-world` most of them are game code going around the rendering interface. `benilla-water`
-and `benilla-assets` are mostly rendering code: adapter work in the wrong place. They may only go
-down, and reach zero at the end of phase 4.
+and `benilla-assets` are mostly rendering code: adapter work in the wrong place. Since
+2026-12-18 the calls go through the rendering interface or the renderer feeder (section 7); the
+types are still named directly. The numbers below are no longer pinned.
 
 | Row | The reach-in | benilla-app | benilla-world | benilla-water | benilla-assets | Total | Removed by |
 |---|---|---|---|---|---|---|---|
@@ -111,8 +112,7 @@ down, and reach zero at the end of phase 4.
 | | | | | | | **1,485** | |
 
 The reach-ins above miss Bevy's rendering types that code names bare, as `bevy::prelude::*` brings
-them in. The build check counts them too (pinned in `pinned/rendering-types.txt`, since
-2026-12-15), wherever its path starts at Bevy (inside a `use bevy::{…}` group too) or it is bare.
+them in. The build check counted them too (from 2026-12-15 to 2026-12-18), wherever its path starts at Bevy (inside a `use bevy::{…}` group too) or it is bare.
 Not counted: our own items of the same name (a bare name the file declares as a `struct`, `enum`,
 `trait` or `union`, an enum variant where it is declared, a path that starts at our own crates);
 another library's type of the same name (`avian3d::…::Aabb`). A `type` alias and a `use … as` name
@@ -133,15 +133,13 @@ at the end of phase 4.
 | **R13** | Shader assets (`Shader`) | 35 | 11 | 3 | 5 | 54 | Phase 4, every step; `benilla-assets` in 4l |
 | | | | | | | **2,201** | |
 
-The files of the mixed crates that use an adapter (section 1b) are pinned in
-`pinned/adapter-files.txt`: 7 in `benilla-app`, 6 in `benilla-world`, 3 in `benilla-water`
+The files of the mixed crates that use an adapter (section 1b), as counted on 2026-12-18: 7 in `benilla-app`, 6 in `benilla-world`, 3 in `benilla-water`
 (rows L1a and L1b).
 
 ### Recounts
 
-A recount happens when we change how a list is counted: the counter's version goes up, the list is
-measured again and its numbers may go up as well as down (scripts/pins-only-go-down.py reports the
-commit as a recount). Each one is recorded here.
+Recounts happened while the counts were pinned (until 2026-12-18): when we changed how a list was
+counted, it was measured again. Each one is recorded here.
 
 | Date | List, counter | What changed in the counting | Effect |
 |---|---|---|---|
@@ -156,3 +154,14 @@ commit as a recount). Each one is recorded here.
 | M3e | 601baf17, following the sixth revision's names | The diagram's namespace matches the crate's name |
 | L1c | The commit that fixes the review of cc6bc2eb (2026-12-18) | The adapter's own plugin schedules its delivery steps, at the places program start-up hands it (`benilla_world::Delivery`); the game's lighting plugin only orders those places. An independent checker confirmed the frame's order is unchanged |
 | L1d | The same commit | `launcher` and `world-viewer` make the adapter and plug it in; `benilla_app::run` and `worldview::run` take it. The headless schedule test in `game_plugins.rs` still plugs it in itself: test code builds its own app |
+
+## 7. What routing the calls left open (2026-12-18)
+
+Every rendering call now goes through the rendering interface or the renderer feeder, with Bevy's
+own types (option A, decided 2026-12-18). That leaves three breaks.
+
+| Row | The break | Removed by |
+|---|---|---|
+| **O1** | The rendering interface and the renderer feeder are written with Bevy's and wgpu's types, so both depend on them (renderer-interface.md, section 1b: the interface depends on the records only), and the feeder calls Bevy itself instead of the interface | Phase 4: each subsystem's calls get our own records and flow from the feeder into the interface; closed by the last of them |
+| **O2** | Rendering that does not pass through either: the calls Bevy's `AsBindGroup` derive writes for our nine material definitions (the build check lists them); four places that name Bevy's systems (`prepare_assets`, `prepare_erased_assets`) to order the schedule; one registered hook (`add_visibility_class`); two standard-library calls on engine types (`Error::source`, `extend`) | Phase 4: with the materials (4b) and each subsystem that moves into the adapter |
+| **O3** | Eight calls clippy cannot name, because Bevy makes them through a general conversion (`From`, `FromStr`). They are routed, but nothing stops a new one from going around (`CLIPPY_CANNOT_NAME` in the build check) | Phase 4, when our own types replace the converted ones |

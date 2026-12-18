@@ -1,10 +1,13 @@
 //! The inspector, the dev-chord `I` overlay: an "armed" pill and an identity card that follows
 //! the cursor over whatever [`MouseoverTarget`] picked.
 
+use bevy::camera::Camera;
+use bevy::pbr::MeshMaterial3d;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_egui::{egui, EguiContexts};
+use bevy_egui::egui;
+use bevy_egui::EguiContexts;
 
 use super::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
 use crate::net::ObjectStore;
@@ -172,30 +175,54 @@ pub(super) fn inspect_ui(
     if !inspect.enabled {
         return Ok(());
     }
-    let ctx = contexts.ctx_mut()?;
+    let ctx = <active_renderer::ActiveRenderer as ::renderer::Renderer>::egui_contexts_ctx_mut(
+        &mut contexts,
+    )?;
 
     // The armed indicator, small and dim.
-    egui::Area::new(egui::Id::new("inspect_armed"))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 8.0))
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .corner_radius(5.0)
-                .fill(OVERLAY_FILL)
-                .show(ui, |ui| {
+    renderer_feeder::RendererFeeder::area_show(
+        renderer_feeder::RendererFeeder::area_anchor(
+            renderer_feeder::RendererFeeder::area_new(renderer_feeder::RendererFeeder::id_new(
+                "inspect_armed",
+            )),
+            egui::Align2::CENTER_TOP,
+            renderer_feeder::RendererFeeder::vec2(0.0, 8.0),
+        ),
+        ctx,
+        |ui| {
+            renderer_feeder::RendererFeeder::frame_show(
+                renderer_feeder::RendererFeeder::frame_fill(
+                    renderer_feeder::RendererFeeder::frame_corner_radius(
+                        renderer_feeder::RendererFeeder::frame_inner_margin(
+                            egui::Frame::NONE,
+                            renderer_feeder::RendererFeeder::margin_symmetric(8, 4),
+                        ),
+                        5.0,
+                    ),
+                    OVERLAY_FILL,
+                ),
+                ui,
+                |ui| {
                     overlay_text(ui);
                     // Spelled out: egui's default fonts have no glyph for U+2303.
-                    ui.label(
-                        egui::RichText::new(format!("inspect · {DEV_CHORD}+I to exit")).small(),
+                    renderer_feeder::RendererFeeder::ui_label(
+                        &mut *ui,
+                        renderer_feeder::RendererFeeder::rich_text_small(
+                            renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                "inspect · {DEV_CHORD}+I to exit"
+                            )),
+                        ),
                     );
-                });
-        });
+                },
+            );
+        },
+    );
 
     // The identity card, only over a picked object, pinned just off the cursor tip.
     let Some(obj) = mouseover.object.as_ref() else {
         return Ok(());
     };
-    let Some(cursor) = ctx.pointer_latest_pos() else {
+    let Some(cursor) = renderer_feeder::RendererFeeder::context_pointer_latest_pos(ctx) else {
         return Ok(());
     };
 
@@ -223,7 +250,11 @@ pub(super) fn inspect_ui(
         for (w, vv, gt, card, mat, tag, class) in stores.objects.iter() {
             if w.kind == obj.kind && w.id == obj.id {
                 alive += 1;
-                drawn += usize::from(vv.get());
+                drawn += usize::from(
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(
+                        *vv,
+                    ),
+                );
                 // A `VisibilityClass` listing its mesh class twice is queued, and drawn, twice.
                 stacked += usize::from(class.is_some_and(|c| c.len() > 1));
                 if card {
@@ -259,7 +290,7 @@ pub(super) fn inspect_ui(
                     };
                     cards.push(format!(
                         "[scale {scale:.2} α {alpha:.2} vis {} {state}]",
-                        u8::from(vv.get())
+                        u8::from(<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*vv))
                     ));
                 }
             }
@@ -654,73 +685,177 @@ pub(super) fn inspect_ui(
 
     // The inspector owns left-click while armed; `player::control` suppresses left-orbit.
     if buttons.just_pressed(MouseButton::Left) && !click_consumed.0 {
-        ctx.copy_text(lines.join("\n"));
+        renderer_feeder::RendererFeeder::context_copy_text(ctx, lines.join("\n"));
         *copied_at = Some(time.elapsed_secs());
     }
     let just_copied = copied_at.is_some_and(|t| time.elapsed_secs() - t < COPY_FLASH_SECS);
 
-    egui::Area::new(egui::Id::new("inspect_card"))
-        .fixed_pos(cursor + egui::vec2(18.0, 18.0))
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .corner_radius(5.0)
-                .fill(OVERLAY_FILL)
-                .show(ui, |ui| {
+    renderer_feeder::RendererFeeder::area_show(
+        renderer_feeder::RendererFeeder::area_fixed_pos(
+            renderer_feeder::RendererFeeder::area_new(renderer_feeder::RendererFeeder::id_new(
+                "inspect_card",
+            )),
+            cursor + renderer_feeder::RendererFeeder::vec2(18.0, 18.0),
+        ),
+        ctx,
+        |ui| {
+            renderer_feeder::RendererFeeder::frame_show(
+                renderer_feeder::RendererFeeder::frame_fill(
+                    renderer_feeder::RendererFeeder::frame_corner_radius(
+                        renderer_feeder::RendererFeeder::frame_inner_margin(
+                            egui::Frame::NONE,
+                            renderer_feeder::RendererFeeder::margin_symmetric(8, 6),
+                        ),
+                        5.0,
+                    ),
+                    OVERLAY_FILL,
+                ),
+                ui,
+                |ui| {
                     overlay_text(ui);
-                    ui.colored_label(kind_color(obj.kind), format!("{:?}", obj.kind));
-                    ui.label(egui::RichText::new(&obj.label).monospace());
+                    renderer_feeder::RendererFeeder::ui_colored_label(
+                        &mut *ui,
+                        kind_color(obj.kind),
+                        format!("{:?}", obj.kind),
+                    );
+                    renderer_feeder::RendererFeeder::ui_label(
+                        &mut *ui,
+                        renderer_feeder::RendererFeeder::rich_text_monospace(
+                            renderer_feeder::RendererFeeder::rich_text_new(&obj.label),
+                        ),
+                    );
                     if obj.id != 0 {
-                        ui.label(
-                            egui::RichText::new(format!("id {}", obj.id)).color(OVERLAY_TEXT_DIM),
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                    "id {}",
+                                    obj.id
+                                )),
+                                OVERLAY_TEXT_DIM,
+                            ),
                         );
                     }
                     if !obj.detail.is_empty() {
-                        ui.label(egui::RichText::new(&obj.detail).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(&obj.detail),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &go_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &vitals_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &appearance_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &plate_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &customization_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &casting_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &anim_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
                     if let Some(line) = &light_line {
-                        ui.label(egui::RichText::new(line).color(OVERLAY_TEXT_DIM));
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_new(line),
+                                OVERLAY_TEXT_DIM,
+                            ),
+                        );
                     }
-                    ui.label(
-                        egui::RichText::new(format!("{:.1} yd away", mouseover.distance))
-                            .color(OVERLAY_TEXT_DIM),
+                    renderer_feeder::RendererFeeder::ui_label(
+                        &mut *ui,
+                        renderer_feeder::RendererFeeder::rich_text_color(
+                            renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                "{:.1} yd away",
+                                mouseover.distance
+                            )),
+                            OVERLAY_TEXT_DIM,
+                        ),
                     );
                     if just_copied {
-                        ui.label(
-                            egui::RichText::new("copied to clipboard")
-                                .small()
-                                .color(egui::Color32::from_rgb(140, 220, 140)),
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_small(
+                                    renderer_feeder::RendererFeeder::rich_text_new(
+                                        "copied to clipboard",
+                                    ),
+                                ),
+                                egui::Color32::from_rgb(140, 220, 140),
+                            ),
                         );
                     } else {
-                        ui.label(
-                            egui::RichText::new("left-click to copy")
-                                .small()
-                                .color(OVERLAY_TEXT_DIM),
+                        renderer_feeder::RendererFeeder::ui_label(
+                            &mut *ui,
+                            renderer_feeder::RendererFeeder::rich_text_color(
+                                renderer_feeder::RendererFeeder::rich_text_small(
+                                    renderer_feeder::RendererFeeder::rich_text_new(
+                                        "left-click to copy",
+                                    ),
+                                ),
+                                OVERLAY_TEXT_DIM,
+                            ),
                         );
                     }
-                });
-        });
+                },
+            );
+        },
+    );
     Ok(())
 }
 

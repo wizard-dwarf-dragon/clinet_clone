@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Context, Result};
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 use kira::sound::PlaybackState;
 

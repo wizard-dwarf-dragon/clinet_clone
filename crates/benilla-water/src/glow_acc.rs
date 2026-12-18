@@ -4,14 +4,20 @@
 //! water downsample puts it in the blur's alpha, which the combine adds as light
 //! (`benilla_world::ffx_glow::FfxWaterGlow`). Cleared each frame before the water draws.
 
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::view::ViewTarget;
 use bevy::render::RenderApp;
 
@@ -33,16 +39,20 @@ pub(crate) struct WaterGlowAcc {
 
 /// The accumulator, or 16 bytes the shader's length test writes nothing into while `glow` is off.
 fn setup_glow_acc(mut commands: Commands, device: Res<RenderDevice>) {
-    let buf = device.create_buffer(&BufferDescriptor {
-        label: Some("water_glow_acc"),
-        size: if lever::on(lever::GLOW) {
-            MAX_TEXELS * 4
-        } else {
-            16
-        },
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let buf =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("water_glow_acc"),
+                size: if lever::on(lever::GLOW) {
+                    MAX_TEXELS * 4
+                } else {
+                    16
+                },
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
     commands.insert_resource(WaterGlowAcc { buf, armed: false });
 }
 
@@ -92,16 +102,24 @@ impl Node for WaterGlowClearNode {
         let Some(acc) = world.get_resource::<WaterGlowAcc>() else {
             return Ok(());
         };
-        if !acc.armed || world.get::<WaterWorldView>(graph.view_entity()).is_none() {
+        if !acc.armed || world.get::<WaterWorldView>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph)).is_none() {
             return Ok(());
         }
-        let Some(target) = world.get::<ViewTarget>(graph.view_entity()) else {
+        let Some(target) = world.get::<ViewTarget>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph)) else {
             return Ok(());
         };
-        let main = target.main_texture();
-        let texels = u64::from((main.width() / 4).max(8)) * u64::from((main.height() / 4).max(8));
-        render_context.command_encoder().clear_buffer(
-            &acc.buf,
+        let main =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture(
+                target,
+            );
+        let texels = u64::from(
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_width(main) / 4)
+                .max(8),
+        ) * u64::from(
+            (<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_height(main) / 4)
+                .max(8),
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_clear_buffer(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &acc.buf,
             0,
             Some(texels.min(MAX_TEXELS) * 4),
         );
@@ -124,14 +142,16 @@ pub(super) fn register(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
-        .add_render_graph_node::<WaterGlowClearNode>(Core3d, WaterGlowClearLabel)
-        .add_render_graph_edges(
-            Core3d,
-            (
-                Node3d::MainTransmissivePass,
-                WaterGlowClearLabel,
-                Node3d::MainTransparentPass,
-            ),
-        );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<
+            _,
+            WaterGlowClearNode,
+        >(&mut *render_app, Core3d, WaterGlowClearLabel),
+        Core3d,
+        (
+            Node3d::MainTransmissivePass,
+            WaterGlowClearLabel,
+            Node3d::MainTransparentPass,
+        ),
+    );
 }

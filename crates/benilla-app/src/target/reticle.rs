@@ -18,6 +18,7 @@
 //! The reference's second pass (`0x483727`) also projects onto liquid (flags `0x0f0000`); the
 //! decal surfaces have no liquid yet, so the reticle vanishes over water.
 
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use crate::net::{ObjectStore, SelfPlayer};

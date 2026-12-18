@@ -9,12 +9,17 @@
 //! Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp, Clouds.hpp.
 
 use bevy::prelude::*;
-use bevy::render::{
-    extract_resource::{ExtractResource, ExtractResourcePlugin},
-    render_resource::{Buffer, BufferDescriptor, BufferUsages},
-    renderer::{RenderDevice, RenderQueue},
-    Render, RenderApp, RenderSystems,
-};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
 
 /// The sky tier: 0 Standard, 1 High (detailed, sun-lit clouds). Written by the app from the
 /// `skyQuality` cvar; `$WOW_SKY_QUALITY` pins it for the session (captures).
@@ -141,12 +146,17 @@ fn init_sky_clock_buffer(mut commands: Commands, device: Option<Res<RenderDevice
     let Some(device) = device else {
         return;
     };
-    commands.insert_resource(SkyClockBuffer(device.create_buffer(&BufferDescriptor {
-        label: Some("sky_clock"),
-        size: 16,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })));
+    commands.insert_resource(SkyClockBuffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("sky_clock"),
+                size: 16,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        ),
+    ));
 }
 
 /// Render-world: the clock into the shared buffer before any sky draw reads it.
@@ -158,7 +168,12 @@ fn upload_sky_clock(
     let (Some(buffer), Some(secs)) = (buffer, secs) else {
         return;
     };
-    queue.write_buffer(&buffer.0, 0, bytemuck::cast_slice(&[secs.0, 0.0, 0.0, 0.0]));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
+        &buffer.0,
+        0,
+        bytemuck::cast_slice(&[secs.0, 0.0, 0.0, 0.0]),
+    );
 }
 
 fn tick_sky_clock(time: Res<Time>, mut clock: ResMut<SkyClock>) {

@@ -19,17 +19,23 @@
 //! the scene it shows.
 
 use bevy::asset::AssetId;
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::Visibility;
 use bevy::image::Image;
 use bevy::light::NotShadowReceiver;
 use bevy::mesh::Indices;
-use bevy::pbr::{Material, MaterialPipeline, MaterialPlugin, MeshMaterial3d};
+use bevy::mesh::Mesh;
+use bevy::pbr::Material;
+use bevy::pbr::MaterialPipeline;
+use bevy::pbr::MaterialPlugin;
+use bevy::pbr::MeshMaterial3d;
 use bevy::platform::collections::HashSet;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
 use bevy::shader::ShaderRef;
 use bevy::tasks::futures_lite::future;
 use bevy::tasks::{block_on, AsyncComputeTaskPool, Task};
@@ -117,22 +123,29 @@ fn refresh_streamed_shadows(
     }
 }
 
-/// The alpha-tested twin of [`ShadowCasterMaterial`]: same invisible-in-forward proxy, but its
-/// prepass fragment samples a leaf sheet and discards transparent texels so cutout FOLIAGE casts a
-/// leaf-shaped silhouette instead of the solid box a positions-only proxy throws. One instance per
-/// distinct leaf texture. `AlphaMode::Mask` sets Bevy's `MAY_DISCARD` key and the EXPLICIT
-/// `prepass_fragment_shader` makes the otherwise depth-only directional-shadow pass run a fragment —
-/// the exact pair Bevy's prepass specializer requires to alpha-test in the shadow map.
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
-// MONKEY (leftovers): crate-visible for the pipe_warm menagerie.
-pub(crate) struct CutoutShadowCasterMaterial {
-    /// The leaf sheet, bound at material binding 0/1. Reusing the SAME image handle the forward pass
-    /// draws makes the sampler inherit that image's clamp/repeat address mode, so the shadow
-    /// silhouette matches the visible foliage (a cutout card's out-of-range UVs must clamp).
-    #[texture(0)]
-    #[sampler(1)]
-    pub(crate) leaf: Handle<Image>,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod cutout_shadow_caster_material {
+    use super::*;
+
+    /// The alpha-tested twin of [`ShadowCasterMaterial`]: same invisible-in-forward proxy, but its
+    /// prepass fragment samples a leaf sheet and discards transparent texels so cutout FOLIAGE casts a
+    /// leaf-shaped silhouette instead of the solid box a positions-only proxy throws. One instance per
+    /// distinct leaf texture. `AlphaMode::Mask` sets Bevy's `MAY_DISCARD` key and the EXPLICIT
+    /// `prepass_fragment_shader` makes the otherwise depth-only directional-shadow pass run a fragment —
+    /// the exact pair Bevy's prepass specializer requires to alpha-test in the shadow map.
+    #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+    // MONKEY (leftovers): crate-visible for the pipe_warm menagerie.
+    pub(crate) struct CutoutShadowCasterMaterial {
+        /// The leaf sheet, bound at material binding 0/1. Reusing the SAME image handle the forward pass
+        /// draws makes the sampler inherit that image's clamp/repeat address mode, so the shadow
+        /// silhouette matches the visible foliage (a cutout card's out-of-range UVs must clamp).
+        #[texture(0)]
+        #[sampler(1)]
+        pub(crate) leaf: Handle<Image>,
+    }
 }
+pub(crate) use cutout_shadow_caster_material::CutoutShadowCasterMaterial;
 
 impl Material for CutoutShadowCasterMaterial {
     fn fragment_shader() -> ShaderRef {
@@ -425,7 +438,7 @@ fn install_static(
                     MeshMaterial3d(material.clone()),
                     Transform::IDENTITY,
                     Visibility::Visible,
-                    RenderLayers::layer(PLAYER_SHADOW_LAYER),
+                    renderer_feeder::RendererFeeder::render_layers_layer(PLAYER_SHADOW_LAYER),
                     NoFrustumCulling,
                     NotShadowReceiver,
                     ShadowCaster,
@@ -442,9 +455,20 @@ fn install_static(
         }
         let mesh_handle = lane.cutout[&bucket.texture_id].mesh.clone();
         if let Some(mesh) = meshes.get_mut(&mesh_handle) {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, bucket.positions);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, bucket.uvs);
-            mesh.insert_indices(Indices::U32(bucket.indices));
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut *mesh,
+                Mesh::ATTRIBUTE_POSITION,
+                bucket.positions,
+            );
+            renderer_feeder::RendererFeeder::mesh_insert_attribute(
+                &mut *mesh,
+                Mesh::ATTRIBUTE_UV_0,
+                bucket.uvs,
+            );
+            renderer_feeder::RendererFeeder::mesh_insert_indices(
+                &mut *mesh,
+                Indices::U32(bucket.indices),
+            );
         }
     }
     // Despawn casters whose leaf texture left the reach, so the set stays bounded across zones.

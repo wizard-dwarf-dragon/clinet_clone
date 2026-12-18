@@ -2,7 +2,11 @@
 //! `FPS_PROBE`, `VIS_CENSUS`/`VIS_ESCAPED`/`VIS_DUMP`, `MAT_CHURN` and `ASSET_DUMP`. The counting
 //! is [`benilla_world::world_census`]'s; the timing window and the line shapes are here.
 
+use bevy::camera::Camera;
 use bevy::ecs::system::SystemParam;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::capture::PROBE_WARMUP_FRAMES;
@@ -604,7 +608,7 @@ fn drive_live_fps(
                     // Model parts in the transparent pass (M2 `Blend`), which never batch.
                     let mut blended = 0usize;
                     for (vv, terrain, model, liquid) in vis_meshes.iter() {
-                        if !vv.get() {
+                        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*vv) {
                             continue;
                         }
                         let k = if terrain {

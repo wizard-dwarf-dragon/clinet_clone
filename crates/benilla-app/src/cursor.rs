@@ -263,6 +263,7 @@ impl Plugin for CursorPlugin {
 mod other {
     use super::{cursor_path, payload_icon, CURSOR_STEMS};
     use benilla_assets::{cursor_texture, WorldAssets};
+    use bevy::image::Image;
     use bevy::platform::collections::{HashMap, HashSet};
     use bevy::prelude::*;
     use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow};
@@ -385,6 +386,7 @@ mod macos {
     use crate::player::CameraControl;
     use benilla_assets::LockRecover;
     use benilla_assets::WorldAssets;
+    use bevy::image::Image;
     use bevy::prelude::*;
     use formats::read_texture_rgba;
     use objc2::rc::Retained;

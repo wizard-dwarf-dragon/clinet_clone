@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use benilla_assets::coords::wow_to_bevy;
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 
 use super::{
@@ -374,30 +375,48 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
         .iter()
         .map(|w| (*w - origin64).as_vec3().to_array())
         .collect();
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_attribute(ATTRIBUTE_GX_WORD, words);
-    mesh.insert_attribute(ATTRIBUTE_GX_ANCHOR, anchors);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_COLOR,
+        colors,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, ATTRIBUTE_GX_WORD, words);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, ATTRIBUTE_GX_ANCHOR, anchors);
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     // All-zero; the flush marks a fader cell `bits_stale`, so the scan fills it before publish.
     let killed = vec![0u64; draws.len().div_ceil(64)];
     render::GxCellDraw {
         mesh: meshes.add(mesh),
         origin,
-        aabb: Aabb::from_min_max((mn - origin64).as_vec3(), (mx - origin64).as_vec3()),
+        aabb: renderer_feeder::RendererFeeder::aabb_from_min_max(
+            (mn - origin64).as_vec3(),
+            (mx - origin64).as_vec3(),
+        ),
         draws,
         groups: group_bounds
             .into_iter()
             .map(|(g, bmn, bmx)| {
                 (
                     g,
-                    Aabb::from_min_max((bmn - origin64).as_vec3(), (bmx - origin64).as_vec3()),
+                    renderer_feeder::RendererFeeder::aabb_from_min_max(
+                        (bmn - origin64).as_vec3(),
+                        (bmx - origin64).as_vec3(),
+                    ),
                 )
             })
             .collect(),
@@ -577,7 +596,7 @@ mod tests {
         assert_eq!(baked.draws[2].index_range, 6..9);
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
-            mesh.attribute(ATTRIBUTE_GX_WORD)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_GX_WORD)
         else {
             panic!("gx word attribute missing")
         };
@@ -706,7 +725,7 @@ mod tests {
         assert_eq!(baked.draws[0].sidn, [10, 20, 30]);
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
-            mesh.attribute(ATTRIBUTE_GX_WORD)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_GX_WORD)
         else {
             panic!("gx word attribute missing")
         };
@@ -731,7 +750,7 @@ mod tests {
         assert_ne!(w_trans & surface_bits::INDOORS, 0);
         assert_eq!(w_ext & surface_bits::INDOORS, 0);
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_COLOR)
         else {
             panic!("gx colour attribute missing")
         };
@@ -780,7 +799,7 @@ mod tests {
         // Interior: INTERIOR without WMO. Exterior: no INTERIOR bit.
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
-            mesh.attribute(ATTRIBUTE_GX_WORD)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_GX_WORD)
         else {
             panic!("gx word attribute missing")
         };
@@ -812,7 +831,7 @@ mod tests {
         let baked = bake_cell(&gx.cells[&(0, 0)].items, &mut meshes);
         let mesh = meshes.get(&baked.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
-            mesh.attribute(ATTRIBUTE_GX_WORD)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_GX_WORD)
         else {
             panic!("gx word attribute missing")
         };
@@ -823,7 +842,7 @@ mod tests {
             "a cell item takes no WMO lane"
         );
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, Mesh::ATTRIBUTE_COLOR)
         else {
             panic!("gx colour attribute missing")
         };

@@ -1,9 +1,12 @@
 //! The third-person camera rig: the two mouse-look modes, the wheel-zoom glide, the
 //! collision-swept boom on the framing pivot, and the self-avatar fade into first person.
 
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 

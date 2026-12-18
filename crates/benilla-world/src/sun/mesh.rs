@@ -2,9 +2,13 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 
 /// A unit quad in the XY plane (UV 0..1), the sprite billboard.
 pub(super) fn quad_mesh() -> Mesh {
@@ -17,14 +21,18 @@ pub(super) fn quad_mesh() -> Mesh {
     let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
     let normals = vec![[0.0, 0.0, 1.0]; 4];
     let indices = vec![0u32, 1, 2, 0, 2, 3];
-    let mut m = Mesh::new(
+    let mut m = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    m.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut m,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut m, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut m, Mesh::ATTRIBUTE_NORMAL, normals);
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut m, Indices::U32(indices));
     m
 }
 
@@ -70,14 +78,18 @@ pub(super) fn star_field_mesh(count: u32) -> Mesh {
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    let mut m = Mesh::new(
+    let mut m = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    m.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut m,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut m, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut m, Mesh::ATTRIBUTE_NORMAL, normals);
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut m, Indices::U32(indices));
     m
 }
 
@@ -100,7 +112,7 @@ pub(super) fn radial_sprite(size: u32, core: f32, edge: f32) -> Image {
             data[i + 3] = (a * 255.0) as u8;
         }
     }
-    Image::new(
+    renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width: size,
             height: size,

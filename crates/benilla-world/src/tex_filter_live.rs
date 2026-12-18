@@ -48,10 +48,13 @@ use benilla_assets::{governed_sampler, tex_filter, tex_filter_revision};
 use bevy::asset::{Asset, AssetId};
 use bevy::image::Image;
 use bevy::prelude::*;
+
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::GpuImage;
-use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::render::Extract;
+use bevy::render::ExtractSchedule;
+use bevy::render::RenderApp;
 
 /// Wires both halves. Added by [`crate::world_plugins::WorldPlugins`] after the four
 /// `MaterialPlugin`s, since the main-world half writes their `Assets<M>`.
@@ -113,12 +116,21 @@ fn refresh_policy_samplers(
             continue;
         };
         // Not yet prepared (loaded this frame): it will be built from the live policy anyway.
-        let Some(gpu) = gpu_images.get_mut(id) else {
+        let Some(gpu) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get_mut(
+                &mut *gpu_images,
+                id,
+            )
+        else {
             continue;
         };
         let mut desc = desc.clone();
         filter.restamp(&mut desc);
-        gpu.sampler = device.create_sampler(&desc.as_wgpu());
+        gpu.sampler =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+                &device,
+                &renderer_feeder::RendererFeeder::image_sampler_descriptor_as_wgpu(&desc),
+            );
         restamped += 1;
     }
     info!(

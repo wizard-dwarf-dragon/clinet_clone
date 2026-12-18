@@ -30,8 +30,11 @@
 //! here, so its submeshes are tested one by one, and a submesh outside a doorway's window drops
 //! where the reference draws the doodad whole. A body has a root and is tested once.
 
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::Aabb;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::Visibility;
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;
@@ -111,7 +114,9 @@ pub(crate) fn window_frustum(rect: Rect, clip_from_world: &Mat4) -> Frustum {
         Vec4::new(0.0, 0.0, 1.0, 0.0),
         Vec4::new(-(x0 + x1) / w, -(y0 + y1) / h, 0.0, 1.0),
     );
-    Frustum::from_clip_from_world(&(rect_to_ndc * *clip_from_world))
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+        &(rect_to_ndc * *clip_from_world),
+    )
 }
 
 /// [`window_frustum`] behind the open-world walk's entry gate: `0x682fa0` returns before touching a
@@ -152,7 +157,9 @@ impl ExteriorGate {
         let Some((cam_t, proj)) = cam else {
             return Self::Open;
         };
-        let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
+        let clip_from_world =
+            renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**proj)
+                * cam_t.to_matrix().inverse();
         Self::Windows(
             rects
                 .iter()
@@ -171,7 +178,7 @@ impl ExteriorGate {
                 let world_from_local = gt.affine();
                 frusta
                     .iter()
-                    .any(|f| f.intersects_obb(aabb, &world_from_local, true, true))
+                    .any(|f| <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(f, aabb, &world_from_local, true, true))
             }
         }
     }
@@ -180,7 +187,10 @@ impl ExteriorGate {
     /// `[rec+0x68]` fade sphere, the owner doodad's bound), through its box, which is looser and so
     /// never hides what the sphere would admit.
     pub(crate) fn admits_sphere(&self, center: Vec3, radius: f32) -> bool {
-        let aabb = Aabb::from_min_max(center - Vec3::splat(radius), center + Vec3::splat(radius));
+        let aabb = renderer_feeder::RendererFeeder::aabb_from_min_max(
+            center - Vec3::splat(radius),
+            center + Vec3::splat(radius),
+        );
         self.admits(&GlobalTransform::IDENTITY, Some(&aabb))
     }
 
@@ -292,13 +302,21 @@ fn apply_exterior_cull(
     // body is elected to pass 2. Built from this frame's camera transform, not the `Frustum`
     // component, which may not be refreshed yet; no camera admits.
     let full_view = cam.iter().next().and_then(|(cam_t, proj)| {
-        let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
+        let clip_from_world =
+            renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**proj)
+                * cam_t.to_matrix().inverse();
         scene_window_frustum([-1.0, -1.0, 1.0, 1.0], &clip_from_world)
     });
     let in_view = |gt: &GlobalTransform, bound: &Aabb| {
-        full_view
-            .as_ref()
-            .is_none_or(|f| f.intersects_obb(bound, &gt.affine(), true, true))
+        full_view.as_ref().is_none_or(|f| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+                f,
+                bound,
+                &gt.affine(),
+                true,
+                true,
+            )
+        })
     };
     let (mut tested, mut hidden, mut unbounded) = (0usize, 0usize, 0usize);
     let (mut liquid, mut liquid_hidden) = (0usize, 0usize);
@@ -384,24 +402,35 @@ fn apply_exterior_cull(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::camera::PerspectiveProjection;
     use bevy::math::Affine3A;
 
     /// A camera at the origin looking down −Z (Bevy's convention), 90° fov, square aspect.
     fn clip_from_world() -> Mat4 {
-        Projection::Perspective(PerspectiveProjection {
-            fov: std::f32::consts::FRAC_PI_2,
-            aspect_ratio: 1.0,
-            near: 0.1,
-            far: 1000.0,
-            ..default()
-        })
-        .get_clip_from_view()
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+            &*Projection::Perspective(PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+        )
     }
 
     /// A point admitted by a frustum? (A degenerate AABB at `p`, identity placement.)
     fn admits(f: &Frustum, p: Vec3) -> bool {
-        let aabb = Aabb::from_min_max(p - Vec3::splat(0.01), p + Vec3::splat(0.01));
-        f.intersects_obb(&aabb, &Affine3A::IDENTITY, true, true)
+        let aabb = renderer_feeder::RendererFeeder::aabb_from_min_max(
+            p - Vec3::splat(0.01),
+            p + Vec3::splat(0.01),
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+            f,
+            &aabb,
+            &Affine3A::IDENTITY,
+            true,
+            true,
+        )
     }
 
     /// The outside leg's `{0,0,1,1}` rect is exactly the ordinary view frustum.
@@ -434,20 +463,29 @@ mod tests {
         let ground = Vec3::new(-200.0, -2.0, -200.0);
 
         const CELL: f32 = 33.333 / 2.0;
-        let cell = Aabb::from_min_max(
+        let cell = renderer_feeder::RendererFeeder::aabb_from_min_max(
             ground - Vec3::new(CELL, 0.5, CELL),
             ground + Vec3::new(CELL, 0.5, CELL),
         );
         assert!(
-            !f.intersects_obb(&cell, &Affine3A::IDENTITY, true, true),
+            !<active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+                &f,
+                &cell,
+                &Affine3A::IDENTITY,
+                true,
+                true
+            ),
             "an MCNK cell to the left must not come in through a doorway on the right"
         );
 
         // The ADT tile containing that cell: the camera stands on it, so it spans the view.
         const TILE: f32 = 533.333 / 2.0;
-        let tile = Aabb::from_min_max(Vec3::new(-TILE, -2.5, -TILE), Vec3::new(TILE, -1.5, TILE));
+        let tile = renderer_feeder::RendererFeeder::aabb_from_min_max(
+            Vec3::new(-TILE, -2.5, -TILE),
+            Vec3::new(TILE, -1.5, TILE),
+        );
         assert!(
-            f.intersects_obb(&tile, &Affine3A::IDENTITY, true, true),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(&f, &tile, &Affine3A::IDENTITY, true, true),
             "a tile-sized box reaches the doorway's side of the view — it can never be culled, and \
              that is exactly why terrain is spawned per chunk"
         );
@@ -552,11 +590,11 @@ mod tests {
 
     /// A yard box on the body's origin, a creature's authored idle `CAaBox`.
     fn creature_box() -> Aabb {
-        Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5))
+        renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5))
     }
     /// What the game writes before a body's model resolves: a point at its origin.
     fn unresolved() -> Aabb {
-        Aabb::from_min_max(Vec3::ZERO, Vec3::ZERO)
+        renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::ZERO, Vec3::ZERO)
     }
 
     /// Two bodies dead ahead in a sealed room: only the room claim separates the one the exterior
@@ -797,7 +835,7 @@ mod tests {
     /// `spawn_built_liquids` produces (one entity per `LiquidMesh`).
     fn lake(at: Vec3) -> Aabb {
         const CELL: f32 = 33.333 / 2.0;
-        Aabb::from_min_max(
+        renderer_feeder::RendererFeeder::aabb_from_min_max(
             at - Vec3::new(CELL, 0.05, CELL),
             at + Vec3::new(CELL, 0.05, CELL),
         )

@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 use benilla_assets::image_gpu_bytes;
 use bevy::asset::AssetEvent;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use bevy::time::Real;
 

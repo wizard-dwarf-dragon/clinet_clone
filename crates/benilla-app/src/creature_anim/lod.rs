@@ -12,7 +12,8 @@
 //! `Update`, before this gate, so a reveal wakes the same frame; every lookup seam fails open.
 
 use bevy::app::AnimationSystems;
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
+use bevy::camera::primitives::Frustum;
+use bevy::camera::primitives::Sphere as CullSphere;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
@@ -94,26 +95,27 @@ pub(super) fn gate_rig_animation(
         let exempt =
             disabled || is_self || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
         let visible = exempt
-            || !park_all && {
-                let scale = tf.to_scale_rotation_translation().0.max_element();
-                let r = radius.map_or(FALLBACK_RADIUS, |r| r.0 * scale * RADIUS_SCALE + RADIUS_PAD);
-                let sphere_in = frustum.intersects_sphere(
-                    &CullSphere {
+            || !park_all
+                && {
+                    let scale = tf.to_scale_rotation_translation().0.max_element();
+                    let r =
+                        radius.map_or(FALLBACK_RADIUS, |r| r.0 * scale * RADIUS_SCALE + RADIUS_PAD);
+                    let sphere_in = <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &CullSphere {
                         center: tf.translation().into(),
                         radius: r,
                     },
                     false,
                 );
-                // The room leg: only a rig the frustum leg kept can be room-parked.
-                let room_in = !sphere_in || (no_room && !cost_on) || {
-                    let ok = room_pvs_visible(room, &instances, &wmos);
-                    if !ok {
-                        room_out += 1;
-                    }
-                    ok || no_room
+                    // The room leg: only a rig the frustum leg kept can be room-parked.
+                    let room_in = !sphere_in || (no_room && !cost_on) || {
+                        let ok = room_pvs_visible(room, &instances, &wmos);
+                        if !ok {
+                            room_out += 1;
+                        }
+                        ok || no_room
+                    };
+                    sphere_in && room_in
                 };
-                sphere_in && room_in
-            };
         if cost_on {
             n_rigs += 1;
             n_parked += u32::from(parked);
@@ -271,8 +273,12 @@ mod tests {
     /// at +Z are behind it.
     fn spawn_camera(app: &mut App) {
         let clip_from_world = Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0);
-        app.world_mut()
-            .spawn((WorldCamera, Frustum::from_clip_from_world(&clip_from_world)));
+        app.world_mut().spawn((
+            WorldCamera,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+                &clip_from_world,
+            ),
+        ));
     }
 
     fn app() -> App {

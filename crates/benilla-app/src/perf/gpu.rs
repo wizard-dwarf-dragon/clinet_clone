@@ -12,20 +12,35 @@
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use bevy::core_pipeline::core_2d::{Opaque2d, Transparent2d};
-use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
+use bevy::core_pipeline::core_2d::Opaque2d;
+use bevy::core_pipeline::core_2d::Transparent2d;
+use bevy::core_pipeline::core_3d::AlphaMask3d;
+use bevy::core_pipeline::core_3d::Opaque3d;
+use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::pbr::Shadow;
 use bevy::prelude::*;
 use bevy::render::graph::CameraDriverLabel;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraph, RenderGraphContext, RenderLabel,
-};
-use bevy::render::render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases};
-use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages, MapMode};
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraph;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_phase::ViewBinnedRenderPhases;
+use bevy::render::render_phase::ViewSortedRenderPhases;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::MapMode;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use bevy::ui_render::TransparentUi;
-use wgpu::{QuerySet, QuerySetDescriptor, QueryType};
+use wgpu::QuerySet;
+use wgpu::QuerySetDescriptor;
+use wgpu::QueryType;
 
 /// Whether the meter is armed, read once.
 pub(crate) fn enabled() -> bool {
@@ -58,7 +73,11 @@ pub(crate) struct WgpuCensus {
 
 /// Render world, `Cleanup`: refresh the census from wgpu-core's report.
 fn census(instance: Res<bevy::render::renderer::RenderInstance>, shared: Res<WgpuCensusShared>) {
-    let Some(report) = instance.generate_report() else {
+    let Some(report) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::instance_generate_report(
+            &instance,
+        )
+    else {
         return;
     };
     let hub = &report.hub;
@@ -120,7 +139,7 @@ fn count_draws(
                         phase
                             .items
                             .iter()
-                            .filter(|i| !i.batch_range().is_empty())
+                            .filter(|i| !<active_renderer::ActiveRenderer as ::renderer::Renderer>::phase_item_batch_range(&**i).is_empty())
                             .count()
                     })
                     .sum::<usize>() as u64
@@ -163,7 +182,7 @@ struct GpuStamp {
     query_set: QuerySet,
     /// A 1×1 target the sentinel passes clear: an empty pass never reaches the Metal encoder and
     /// samples nothing.
-    sentinel_view: wgpu::TextureView,
+    sentinel_view: bevy::render::render_resource::WgpuTextureView,
     resolve: Buffer,
     ring: Vec<(Buffer, Arc<AtomicU8>)>,
     /// `Cleanup`s seen, counting the creating one; the graph run after each writes pair
@@ -199,14 +218,13 @@ impl Node for GpuStampNode {
             if self.index == 0 {
                 if let Some(slot) = stamp.slot {
                     // A later submission than the stamps it reads, on the graph's own encoder.
-                    let encoder = render_context.command_encoder();
-                    encoder.resolve_query_set(
-                        &stamp.query_set,
+                    let encoder = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_resolve_query_set(&mut *encoder, &stamp.query_set,
                         resolve * 2..resolve * 2 + 2,
                         &stamp.resolve,
                         0,
                     );
-                    encoder.copy_buffer_to_buffer(&stamp.resolve, 0, &stamp.ring[slot].0, 0, 16);
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_copy_buffer_to_buffer(&mut *encoder, &stamp.resolve, 0, &stamp.ring[slot].0, 0, 16);
                 }
             }
             // A sentinel pass, not a bare `write_timestamp`: Apple GPUs sample counters only at
@@ -216,17 +234,17 @@ impl Node for GpuStampNode {
             } else {
                 (None, Some(write * 2 + 1))
             };
-            render_context
-                .command_encoder()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &bevy::render::render_resource::RenderPassDescriptor {
                     label: Some("gpu-ms sentinel"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    color_attachments: &[Some(bevy::render::render_resource::RenderPassColorAttachment {
                         view: &stamp.sentinel_view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
+                        ops: bevy::render::render_resource::Operations {
+                            load: bevy::render::render_resource::LoadOp::Clear(
+                                wgpu::Color::BLACK,
+                            ),
+                            store: bevy::render::render_resource::StoreOp::Store,
                         },
                     })],
                     depth_stencil_attachment: None,
@@ -236,7 +254,8 @@ impl Node for GpuStampNode {
                         end_of_pass_write_index: end,
                     }),
                     occlusion_query_set: None,
-                });
+                },
+            );
         }
         Ok(())
     }
@@ -257,21 +276,31 @@ fn init_stamp(
     let (Some(device), Some(queue)) = (device, queue) else {
         return;
     };
-    let query_set = device.wgpu_device().create_query_set(&QuerySetDescriptor {
-        label: Some("gpu-ms stamps"),
-        ty: QueryType::Timestamp,
-        count: 4,
-    });
-    let resolve = device.create_buffer(&BufferDescriptor {
-        label: Some("gpu-ms resolve"),
-        size: 16,
-        usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
+    let query_set =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::device_create_query_set(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_wgpu_device(
+                &device,
+            ),
+            &QuerySetDescriptor {
+                label: Some("gpu-ms stamps"),
+                ty: QueryType::Timestamp,
+                count: 4,
+            },
+        );
+    let resolve =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &device,
+            &BufferDescriptor {
+                label: Some("gpu-ms resolve"),
+                size: 16,
+                usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
+        );
     let ring = (0..RING)
         .map(|_| {
             (
-                device.create_buffer(&BufferDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(&device, &BufferDescriptor {
                     label: Some("gpu-ms read"),
                     size: 16,
                     usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
@@ -281,30 +310,40 @@ fn init_stamp(
             )
         })
         .collect();
-    let sentinel = device
-        .wgpu_device()
-        .create_texture(&wgpu::TextureDescriptor {
+    let sentinel = <active_renderer::ActiveRenderer as ::renderer::Renderer>::device_create_texture(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_wgpu_device(
+            &device,
+        ),
+        &wgpu::TextureDescriptor {
             label: Some("gpu-ms sentinel"),
-            size: wgpu::Extent3d {
+            size: bevy::render::render_resource::Extent3d {
                 width: 1,
                 height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            dimension: bevy::render::render_resource::TextureDimension::D2,
+            format: bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+            usage: bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
-        });
+        },
+    );
     commands.insert_resource(GpuStamp {
         query_set,
-        sentinel_view: sentinel.create_view(&wgpu::TextureViewDescriptor::default()),
+        sentinel_view:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_wgpu(
+                &sentinel,
+                &bevy::render::render_resource::TextureViewDescriptor::default(),
+            ),
         resolve,
         ring,
         frame: 0,
         slot: None,
-        period: queue.get_timestamp_period(),
+        period:
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_get_timestamp_period(
+                &queue,
+            ),
         shared: shared.0.clone(),
     });
 }
@@ -317,22 +356,28 @@ fn readback(stamp: Option<ResMut<GpuStamp>>) {
     if let Some(i) = stamp.slot.take() {
         let flag = stamp.ring[i].1.clone();
         flag.store(PENDING, Ordering::Relaxed);
-        stamp.ring[i]
-            .0
-            .slice(..)
-            .map_async(MapMode::Read, move |r| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_map_async(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(
+                &stamp.ring[i].0,
+                ..,
+            ),
+            MapMode::Read,
+            move |r| {
                 flag.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Relaxed);
-            });
+            },
+        );
     }
     // Publish every landed mapping; slots return to FREE.
     for i in 0..RING {
         if stamp.ring[i].1.load(Ordering::Relaxed) == MAPPED {
             let (t0, t1) = {
-                let data = stamp.ring[i].0.slice(..).get_mapped_range();
+                let data = <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice_get_mapped_range(&<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(&stamp.ring[i].0, ..));
                 let words: &[u64] = bytemuck::cast_slice(&data);
                 (words[0], words[1])
             };
-            stamp.ring[i].0.unmap();
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_unmap(
+                &stamp.ring[i].0,
+            );
             stamp.ring[i].1.store(FREE, Ordering::Relaxed);
             if t1 > t0 {
                 let ns = (t1 - t0) as f64 * f64::from(stamp.period);
@@ -367,10 +412,26 @@ pub(crate) fn plugin(app: &mut App) {
             .in_set(RenderSystems::Cleanup),
     );
     let mut graph = render_app.world_mut().resource_mut::<RenderGraph>();
-    graph.add_node(GpuStampBeginLabel, GpuStampNode { index: 0 });
-    graph.add_node(GpuStampEndLabel, GpuStampNode { index: 1 });
-    graph.add_node_edge(GpuStampBeginLabel, CameraDriverLabel);
-    graph.add_node_edge(CameraDriverLabel, GpuStampEndLabel);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node(
+        &mut graph,
+        GpuStampBeginLabel,
+        GpuStampNode { index: 0 },
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node(
+        &mut graph,
+        GpuStampEndLabel,
+        GpuStampNode { index: 1 },
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node_edge(
+        &mut graph,
+        GpuStampBeginLabel,
+        CameraDriverLabel,
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node_edge(
+        &mut graph,
+        CameraDriverLabel,
+        GpuStampEndLabel,
+    );
 }
 
 #[cfg(test)]

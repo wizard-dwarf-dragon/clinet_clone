@@ -14,10 +14,22 @@
 use bevy::asset::AssetId;
 use bevy::image::Image;
 use bevy::platform::collections::{HashMap, HashSet};
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::render_resource::CommandEncoderDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TexelCopyBufferLayout;
+use bevy::render::render_resource::Texture;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureId;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
 use std::sync::Mutex;
+use wgpu::TextureDescriptor;
 
 /// The textures the collector accepted since the last extract, each named once a map: the render
 /// world gives them their layer the frame their `GpuImage` lands, ahead of the first material
@@ -110,8 +122,16 @@ const POOL_CLASS_BYTES: u64 = 32 << 20;
 
 /// One layer of `key` in bytes: whole blocks, ×4/3 with a mip chain.
 fn layer_bytes(key: (Extent3d, TextureFormat, u32)) -> u64 {
-    let (block_w, block_h) = key.1.block_dimensions();
-    let block = u64::from(key.1.block_copy_size(None).unwrap_or(4));
+    let (block_w, block_h) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_dimensions(
+            &key.1,
+        );
+    let block = u64::from(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_copy_size(
+            &key.1, None,
+        )
+        .unwrap_or(4),
+    );
     let base = u64::from(key.0.width.div_ceil(block_w))
         * u64::from(key.0.height.div_ceil(block_h))
         * block;
@@ -261,18 +281,30 @@ impl GxTexturePool {
     ) -> (u16, u16) {
         if let Some(&slot) = self.assigned.get(&id) {
             // Prepared again since (the asset was modified): the layer takes the new upload.
-            if self.takes(g) && g.texture.id() != self.class(slot.0).array.id() {
+            if self.takes(g)
+                && <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&g.texture)
+                    != <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                        &self.class(slot.0).array,
+                    )
+            {
                 self.adopt(id, slot, g);
             }
             return slot;
         }
-        let sz = g.texture.size();
+        let sz =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(&g.texture);
         let size = Extent3d {
             width: sz.width,
             height: sz.height,
             depth_or_array_layers: 1,
         };
-        let key = (size, g.texture.format(), g.texture.mip_level_count());
+        let key = (
+            size,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format(&g.texture),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_mip_level_count(
+                &g.texture,
+            ),
+        );
         let ci = self.class_with_room(key, render_device);
         let takes = self.takes(g);
         let class = self.class_mut(ci);
@@ -311,19 +343,29 @@ impl GxTexturePool {
         let source_layer = self
             .backed
             .get(&id)
-            .filter(|(array, _)| *array == g.texture.id())
+            .filter(|(array, _)| {
+                *array
+                    == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                        &g.texture,
+                    )
+            })
             .map_or(0, |&(_, layer)| layer);
         let class = self.class_mut(slot.0);
         class.pending.push((g.texture.clone(), source_layer, layer));
-        g.texture_view = class.array.create_view(&TextureViewDescriptor {
-            label: Some("static_gx_pool_layer"),
-            dimension: Some(TextureViewDimension::D2),
-            base_array_layer: layer,
-            array_layer_count: Some(1),
-            ..Default::default()
-        });
+        g.texture_view =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(
+                &class.array,
+                &TextureViewDescriptor {
+                    label: Some("static_gx_pool_layer"),
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                },
+            );
         g.texture = class.array.clone();
-        let array = class.array.id();
+        let array =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&class.array);
         self.backed.insert(id, (array, layer));
     }
 
@@ -366,8 +408,11 @@ impl GxTexturePool {
         let ci = self.class_with_room(key, render_device);
         let class = self.class_mut(ci);
         class.members = 1; // layer 0: white, written directly (no GpuImage source)
-        render_queue.write_texture(
-            class.array.as_image_copy(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_texture(
+            render_queue,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_as_image_copy(
+                &class.array,
+            ),
             &[255, 255, 255, 255],
             TexelCopyBufferLayout {
                 offset: 0,
@@ -392,7 +437,11 @@ impl GxTexturePool {
         key: (Extent3d, TextureFormat, u32),
         render_device: &RenderDevice,
     ) -> u16 {
-        let max_layers = render_device.limits().max_texture_array_layers;
+        let max_layers =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_limits(
+                render_device,
+            )
+            .max_texture_array_layers;
         let siblings = self.classes.iter().enumerate().filter_map(|(ci, c)| {
             let c = c.as_ref().filter(|c| c.key() == key)?;
             Some((ci, c.members - c.free.len() as u32, c.capacity))
@@ -416,27 +465,35 @@ impl GxTexturePool {
                 std::sync::atomic::Ordering::Relaxed,
             );
         }
-        let array = render_device.create_texture(&TextureDescriptor {
-            label: Some("static_gx_pool_array"),
-            size: Extent3d {
-                width: key.0.width,
-                height: key.0.height,
-                depth_or_array_layers: capacity,
-            },
-            mip_level_count: key.2,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: key.1,
-            // `COPY_SRC`: the next map's pool copies a surviving texture out of this array.
-            usage: TextureUsages::COPY_DST
-                | TextureUsages::COPY_SRC
-                | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = array.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let array =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_texture(
+                render_device,
+                &TextureDescriptor {
+                    label: Some("static_gx_pool_array"),
+                    size: Extent3d {
+                        width: key.0.width,
+                        height: key.0.height,
+                        depth_or_array_layers: capacity,
+                    },
+                    mip_level_count: key.2,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: key.1,
+                    // `COPY_SRC`: the next map's pool copies a surviving texture out of this array.
+                    usage: TextureUsages::COPY_DST
+                        | TextureUsages::COPY_SRC
+                        | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+            );
+        let view =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(
+                &array,
+                &TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2Array),
+                    ..Default::default()
+                },
+            );
         let class = Some(GxPoolClass {
             size: key.0,
             format: key.1,
@@ -472,21 +529,20 @@ impl GxTexturePool {
         if self.classes.iter().flatten().all(|c| c.pending.is_empty()) {
             return;
         }
-        let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
+        let mut encoder = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_command_encoder(render_device, &CommandEncoderDescriptor {
             label: Some("static_gx_pool_copies"),
         });
         for class in self.classes.iter_mut().flatten() {
             for (src, source_layer, layer) in class.pending.drain(..) {
-                let (block_w, block_h) = class.format.block_dimensions();
-                for mip in 0..class.mips.min(src.mip_level_count()) {
-                    let mut dst = class.array.as_image_copy();
+                let (block_w, block_h) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_dimensions(&class.format);
+                for mip in 0..class.mips.min(<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_mip_level_count(&src)) {
+                    let mut dst = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_as_image_copy(&class.array);
                     dst.mip_level = mip;
                     dst.origin.z = layer;
-                    let mut s = src.as_image_copy();
+                    let mut s = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_as_image_copy(&src);
                     s.mip_level = mip;
                     s.origin.z = source_layer;
-                    encoder.copy_texture_to_texture(
-                        s,
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_copy_texture_to_texture(&mut encoder, s,
                         dst,
                         // Rounded up to whole blocks: wgpu-core's `validate_texture_copy_range`
                         // rejects a partial block even for a whole mip, and a BLP chain ends at
@@ -500,7 +556,14 @@ impl GxTexturePool {
                 }
             }
         }
-        render_queue.submit([encoder.finish()]);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_submit(
+            render_queue,
+            [
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_finish(
+                    encoder,
+                ),
+            ],
+        );
     }
 }
 

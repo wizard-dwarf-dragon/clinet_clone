@@ -36,6 +36,7 @@
 //! [`benilla_ui::markup`].
 
 use benilla_ui::markup::{self, TokenKind};
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 

@@ -15,24 +15,42 @@
 //! whole chain costs a few thousand texels.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d, texture_cube, texture_storage_2d_array,
-    uniform_buffer,
-};
-use bevy::render::render_resource::{
-    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    BufferId, CachedComputePipelineId, ComputePass, ComputePipelineDescriptor, Extent3d,
-    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    StorageTextureAccess, TextureDimension, TextureFormat, TextureId, TextureSampleType,
-    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId,
-    UniformBuffer,
-};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::ComputePass;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureId;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
+use bevy::render::render_resource::TextureViewId;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use bevy::shader::ShaderDefVal;
 
 use benilla_world::clouds::SkyCloudLayer;
@@ -56,7 +74,7 @@ pub(crate) struct SkyLut {
 /// pass and sampled as a cube. Created without data, which wgpu zero-initialises: black until the
 /// first rebuild.
 fn lut_image() -> Image {
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: LUT_SIZE,
             height: LUT_SIZE,
@@ -94,42 +112,42 @@ fn init_lut_pipelines(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
 ) {
-    let base_layout = BindGroupLayoutDescriptor::new(
+    let base_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "sky_lut_base_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::COMPUTE,
             (
-                (0, storage_buffer_read_only_sized(false, None)),
-                (1, texture_2d(TextureSampleType::Float { filterable: true })),
-                (2, sampler(SamplerBindingType::Filtering)),
+                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None)),
+                (1, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
+                (2, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
                 (
                     3,
-                    texture_storage_2d_array(
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d_array(
                         TextureFormat::Rgba16Float,
                         StorageTextureAccess::WriteOnly,
                     ),
                 ),
-                (6, uniform_buffer::<Vec4>(false)),
+                (6, <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<Vec4>(false)),
             ),
         ),
     );
-    let prefilter_layout = BindGroupLayoutDescriptor::new(
+    let prefilter_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "sky_lut_prefilter_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::COMPUTE,
             (
                 (
                     3,
-                    texture_storage_2d_array(
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d_array(
                         TextureFormat::Rgba16Float,
                         StorageTextureAccess::WriteOnly,
                     ),
                 ),
                 (
                     4,
-                    texture_cube(TextureSampleType::Float { filterable: true }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cube(TextureSampleType::Float { filterable: true }),
                 ),
-                (5, sampler(SamplerBindingType::Filtering)),
+                (5, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
             ),
         ),
     );
@@ -139,7 +157,7 @@ fn init_lut_pipelines(
         (DOME_LANES.start / 4) as u32,
     )];
     let pipeline = |layout: &BindGroupLayoutDescriptor, entry: &'static str| {
-        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&cache, ComputePipelineDescriptor {
             label: Some(format!("sky_{entry}").into()),
             layout: vec![layout.clone()],
             shader: shader.clone(),
@@ -150,15 +168,19 @@ fn init_lut_pipelines(
     };
     let base = pipeline(&base_layout, "lut_base");
     let prefilter = pipeline(&prefilter_layout, "lut_prefilter");
-    let sampler = device.create_sampler(&SamplerDescriptor {
-        label: Some("sky_lut_sampler"),
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        address_mode_w: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &device,
+            &SamplerDescriptor {
+                label: Some("sky_lut_sampler"),
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                address_mode_w: AddressMode::ClampToEdge,
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..default()
+            },
+        );
     commands.insert_resource(LutPipelines {
         base_layout,
         prefilter_layout,
@@ -208,13 +230,25 @@ fn prepare_sky_lut(
     else {
         return;
     };
-    let (Some(cube), Some(cloud)) = (images.get(&lut.image), images.get(&clouds.image)) else {
+    let (Some(cube), Some(cloud)) = (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images, &lut.image,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images,
+            &clouds.image,
+        ),
+    ) else {
         return;
     };
-    if b.texture != Some(cube.texture.id()) {
+    if b.texture
+        != Some(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&cube.texture),
+        )
+    {
         b.storage = (0..LUT_MIPS)
             .map(|mip| {
-                cube.texture.create_view(&TextureViewDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&cube.texture, &TextureViewDescriptor {
                     label: Some("sky_lut_mip"),
                     dimension: Some(TextureViewDimension::D2Array),
                     base_mip_level: mip,
@@ -225,10 +259,10 @@ fn prepare_sky_lut(
                 })
             })
             .collect();
-        let layout = cache.get_bind_group_layout(&pipes.prefilter_layout);
+        let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, &pipes.prefilter_layout);
         b.prefilter = (1..LUT_MIPS)
             .map(|mip| {
-                let above = cube.texture.create_view(&TextureViewDescriptor {
+                let above = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&cube.texture, &TextureViewDescriptor {
                     label: Some("sky_lut_above"),
                     dimension: Some(TextureViewDimension::Cube),
                     base_mip_level: mip - 1,
@@ -237,10 +271,9 @@ fn prepare_sky_lut(
                     array_layer_count: Some(6),
                     ..default()
                 });
-                device.create_bind_group(
-                    "sky_lut_prefilter_bind",
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "sky_lut_prefilter_bind",
                     &layout,
-                    &BindGroupEntries::with_indices((
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                         (3, &b.storage[mip as usize]),
                         (4, &above),
                         (5, &pipes.sampler),
@@ -249,29 +282,50 @@ fn prepare_sky_lut(
             })
             .collect();
         debug!("sky_lut: {} mip views and the prefilter groups", LUT_MIPS);
-        b.texture = Some(cube.texture.id());
+        b.texture = Some(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&cube.texture),
+        );
         b.base_key = None;
     }
     let visible = Vec4::new(f32::from(u8::from(clouds.visible)), 0.0, 0.0, 0.0);
-    if b.params.get() != &visible || b.params.buffer().is_none() {
-        b.params.set(visible);
-        b.params.write_buffer(&device, &queue);
+    if <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_get(&b.params)
+        != &visible
+        || <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_buffer(
+            &b.params,
+        )
+        .is_none()
+    {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+            &mut b.params,
+            visible,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(
+            &mut b.params,
+            &device,
+            &queue,
+        );
     }
-    let (Some(params), Some(params_binding)) = (b.params.buffer(), b.params.binding()) else {
+    let (Some(params), Some(params_binding)) = (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_buffer(&b.params),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(
+            &b.params,
+        ),
+    ) else {
         return;
     };
     let key = (
-        lanes.0.id(),
-        cloud.texture_view.id(),
-        b.storage[0].id(),
-        params.id(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&lanes.0),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &cloud.texture_view,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(&b.storage[0]),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(params),
     );
     if b.base_key != Some(key) {
-        b.base = Some(device.create_bind_group(
-            "sky_lut_base_bind",
-            &cache.get_bind_group_layout(&pipes.base_layout),
-            &BindGroupEntries::with_indices((
-                (0, lanes.0.as_entire_binding()),
+        b.base = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "sky_lut_base_bind",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, &pipes.base_layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
+                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&lanes.0)),
                 (1, &cloud.texture_view),
                 (2, &pipes.sampler),
                 (3, &b.storage[0]),
@@ -296,19 +350,45 @@ pub(crate) fn dispatch_lut(pass: &mut ComputePass, world: &World) -> bool {
     let (true, Some(base), Some(base_pipeline), Some(prefilter_pipeline)) = (
         b.ready,
         b.base.as_ref(),
-        cache.get_compute_pipeline(pipes.base),
-        cache.get_compute_pipeline(pipes.prefilter),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipes.base),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipes.prefilter),
     ) else {
         return false;
     };
-    pass.set_pipeline(base_pipeline);
-    pass.set_bind_group(0, base, &[]);
-    pass.dispatch_workgroups(LUT_SIZE.div_ceil(8), LUT_SIZE.div_ceil(8), 6);
-    pass.set_pipeline(prefilter_pipeline);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+        &mut *pass,
+        base_pipeline,
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+        &mut *pass,
+        0,
+        base,
+        &[],
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(
+        &mut *pass,
+        LUT_SIZE.div_ceil(8),
+        LUT_SIZE.div_ceil(8),
+        6,
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+        &mut *pass,
+        prefilter_pipeline,
+    );
     for (mip, group) in (1..LUT_MIPS).zip(&b.prefilter) {
         let size = LUT_SIZE >> mip;
-        pass.set_bind_group(0, group, &[]);
-        pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 6);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+            &mut *pass,
+            0,
+            group,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(
+            &mut *pass,
+            size.div_ceil(8),
+            size.div_ceil(8),
+            6,
+        );
     }
     true
 }

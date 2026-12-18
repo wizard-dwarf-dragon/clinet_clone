@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bevy::camera::Camera;
 use bevy::prelude::*;
 use bevy::time::Real;
 

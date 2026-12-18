@@ -120,8 +120,10 @@ fn drive_pipeline_caps(
     // store's side effect needs (`liquid.wgsl`'s `@early_depth_test(force)`).
     // Assumed while the device is not up yet: Vulkan, Metal and DX12 all have it.
     let early_z = device.is_none_or(|d| {
-        d.features()
-            .contains(bevy::render::render_resource::WgpuFeatures::SHADER_EARLY_DEPTH_TEST)
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::features_contains(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_features(&d),
+            bevy::render::render_resource::WgpuFeatures::SHADER_EARLY_DEPTH_TEST,
+        )
     });
     let next = WaterPipelineCaps {
         view: dev.water.view != 0,

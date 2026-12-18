@@ -25,13 +25,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use benilla_assets::materials::LiquidMaterial;
 use benilla_world::liquid::LiquidSurface;
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::ViewVisibility;
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::camera::Camera;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::view::ViewTarget;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use crate::view::WorldCamera;
 
@@ -272,11 +279,9 @@ pub(crate) fn water_screen_rect(
     if benilla_assets::preview::on(benilla_assets::preview::TINT)
         && eye_liquid.submersion().is_water()
     {
-        if let Some(size) = cameras
-            .single()
-            .ok()
-            .and_then(|(camera, _)| camera.physical_target_size())
-        {
+        if let Some(size) = cameras.single().ok().and_then(|(camera, _)| {
+            renderer_feeder::RendererFeeder::camera_physical_target_size(camera)
+        }) {
             rect.set_if_neq(WaterScreenRect {
                 visible: true,
                 min: UVec2::ZERO,
@@ -286,15 +291,19 @@ pub(crate) fn water_screen_rect(
         }
     }
     let found = cameras.single().ok().and_then(|(camera, eye)| {
-        let size = camera.physical_target_size()?;
-        let clip_from_view = camera.clip_from_view();
+        let size = renderer_feeder::RendererFeeder::camera_physical_target_size(camera)?;
+        let clip_from_view = renderer_feeder::RendererFeeder::camera_clip_from_view(camera);
         // Bevy's infinite reverse-Z perspective, the world camera's, keeps the near plane in
         // `w_axis.z`.
         let near = clip_from_view.w_axis.z;
         let clip_from_world = clip_from_view * eye.to_matrix().inverse();
         let water: Vec<_> = surfaces
             .iter()
-            .filter(|(seen, ..)| seen.get())
+            .filter(|(seen, ..)| {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(
+                    **seen,
+                )
+            })
             // Magma and slime are opaque and read no depth: `kind.x` is the fullbright lane.
             .filter(|(.., m)| {
                 materials

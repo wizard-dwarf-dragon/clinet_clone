@@ -95,6 +95,7 @@ impl<K: Eq + Hash, V> SpatialCache<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::Image;
     use bevy::prelude::*;
 
     /// When the art is used and stamped.

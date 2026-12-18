@@ -5,7 +5,8 @@
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
-use bevy_egui::{egui, EguiContexts};
+use bevy_egui::egui;
+use bevy_egui::EguiContexts;
 
 use crate::creature_anim::{CastEvent, CastEventKind};
 use crate::debug_panel::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
@@ -155,22 +156,45 @@ pub(super) fn journal_ui(
     if !inspect.enabled || journal.records.is_empty() {
         return Ok(());
     }
-    let ctx = contexts.ctx_mut()?;
+    let ctx = <active_renderer::ActiveRenderer as ::renderer::Renderer>::egui_contexts_ctx_mut(
+        &mut contexts,
+    )?;
     let now = time.elapsed_secs_f64();
 
-    egui::Area::new(egui::Id::new("inspect_journal"))
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .corner_radius(5.0)
-                .fill(OVERLAY_FILL)
-                .show(ui, |ui| {
+    renderer_feeder::RendererFeeder::area_show(
+        renderer_feeder::RendererFeeder::area_anchor(
+            renderer_feeder::RendererFeeder::area_new(renderer_feeder::RendererFeeder::id_new(
+                "inspect_journal",
+            )),
+            egui::Align2::LEFT_TOP,
+            renderer_feeder::RendererFeeder::vec2(8.0, 8.0),
+        ),
+        ctx,
+        |ui| {
+            renderer_feeder::RendererFeeder::frame_show(
+                renderer_feeder::RendererFeeder::frame_fill(
+                    renderer_feeder::RendererFeeder::frame_corner_radius(
+                        renderer_feeder::RendererFeeder::frame_inner_margin(
+                            egui::Frame::NONE,
+                            renderer_feeder::RendererFeeder::margin_symmetric(8, 6),
+                        ),
+                        5.0,
+                    ),
+                    OVERLAY_FILL,
+                ),
+                ui,
+                |ui| {
                     overlay_text(ui);
-                    ui.label(
-                        egui::RichText::new("recent spells · click a row to copy")
-                            .small()
-                            .color(OVERLAY_TEXT_DIM),
+                    renderer_feeder::RendererFeeder::ui_label(
+                        &mut *ui,
+                        renderer_feeder::RendererFeeder::rich_text_color(
+                            renderer_feeder::RendererFeeder::rich_text_small(
+                                renderer_feeder::RendererFeeder::rich_text_new(
+                                    "recent spells · click a row to copy",
+                                ),
+                            ),
+                            OVERLAY_TEXT_DIM,
+                        ),
                     );
                     for (i, r) in journal.records.iter().rev().take(SHOWN).enumerate() {
                         let caster = if self_guid.0 == Some(r.caster) {
@@ -201,73 +225,73 @@ pub(super) fn journal_ui(
                             CastState::Went => egui::Color32::from_rgb(200, 220, 240),
                             CastState::Failed => egui::Color32::from_rgb(230, 140, 140),
                         };
-                        let response = ui
-                            .push_id(i, |ui| {
-                                egui::Frame::NONE
-                                    .inner_margin(egui::Margin::symmetric(4, 3))
-                                    .corner_radius(3.0)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.colored_label(
-                                                name_color,
-                                                egui::RichText::new(name).monospace(),
+                        let response = renderer_feeder::RendererFeeder::response_interact(&renderer_feeder::RendererFeeder::ui_push_id(&mut *ui, i, |ui| {
+                                renderer_feeder::RendererFeeder::frame_show(renderer_feeder::RendererFeeder::frame_corner_radius(renderer_feeder::RendererFeeder::frame_inner_margin(egui::Frame::NONE, renderer_feeder::RendererFeeder::margin_symmetric(4, 3)), 3.0), ui, |ui| {
+                                        renderer_feeder::RendererFeeder::ui_horizontal(&mut *ui, |ui| {
+                                            renderer_feeder::RendererFeeder::ui_colored_label(&mut *ui, name_color,
+                                                renderer_feeder::RendererFeeder::rich_text_monospace(renderer_feeder::RendererFeeder::rich_text_new(name)),
                                             );
-                                            ui.label(
-                                                egui::RichText::new(format!(
+                                            renderer_feeder::RendererFeeder::ui_label(&mut *ui, renderer_feeder::RendererFeeder::rich_text_color(renderer_feeder::RendererFeeder::rich_text_small(renderer_feeder::RendererFeeder::rich_text_new(format!(
                                                     "{} · {} · {state}",
                                                     r.spell_id,
                                                     age(now, r.at)
-                                                ))
-                                                .small()
-                                                .color(OVERLAY_TEXT_DIM),
+                                                ))), OVERLAY_TEXT_DIM),
                                             );
                                         });
-                                        ui.label(
-                                            egui::RichText::new(&detail)
-                                                .small()
-                                                .color(OVERLAY_TEXT_DIM),
+                                        renderer_feeder::RendererFeeder::ui_label(&mut *ui, renderer_feeder::RendererFeeder::rich_text_color(renderer_feeder::RendererFeeder::rich_text_small(renderer_feeder::RendererFeeder::rich_text_new(&detail)), OVERLAY_TEXT_DIM),
                                         );
                                     })
                             })
                             .inner
-                            .response
-                            .interact(egui::Sense::click());
-                        if response.hovered() {
-                            ui.painter().rect_filled(
+                            .response, renderer_feeder::RendererFeeder::sense_click());
+                        if renderer_feeder::RendererFeeder::response_hovered(&response) {
+                            renderer_feeder::RendererFeeder::painter_rect_filled(
+                                renderer_feeder::RendererFeeder::ui_painter(ui),
                                 response.rect,
                                 3.0,
                                 egui::Color32::from_white_alpha(6),
                             );
                         }
-                        if response.clicked() {
+                        if renderer_feeder::RendererFeeder::response_clicked(&response) {
                             let when = match age(now, r.at).as_str() {
                                 "now" => "just now".to_string(),
                                 a => format!("{a} ago"),
                             };
-                            ctx.copy_text(format!(
-                                "spell {} \"{name}\" · by {caster} · visual {} · {flight} · \
+                            renderer_feeder::RendererFeeder::context_copy_text(
+                                ctx,
+                                format!(
+                                    "spell {} \"{name}\" · by {caster} · visual {} · {flight} · \
                                  {state}{} · {when}",
-                                r.spell_id,
-                                r.visual,
-                                if r.impacts > 0 {
-                                    format!(", {} impact(s)", r.impacts)
-                                } else {
-                                    String::new()
-                                },
-                            ));
+                                    r.spell_id,
+                                    r.visual,
+                                    if r.impacts > 0 {
+                                        format!(", {} impact(s)", r.impacts)
+                                    } else {
+                                        String::new()
+                                    },
+                                ),
+                            );
                             *copied = Some((r.at, time.elapsed_secs()));
                         }
                         if copied.is_some_and(|(at, t)| {
                             at == r.at && time.elapsed_secs() - t < super::inspect::COPY_FLASH_SECS
                         }) {
-                            ui.label(
-                                egui::RichText::new("copied to clipboard")
-                                    .small()
-                                    .color(egui::Color32::from_rgb(140, 220, 140)),
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::rich_text_color(
+                                    renderer_feeder::RendererFeeder::rich_text_small(
+                                        renderer_feeder::RendererFeeder::rich_text_new(
+                                            "copied to clipboard",
+                                        ),
+                                    ),
+                                    egui::Color32::from_rgb(140, 220, 140),
+                                ),
                             );
                         }
                     }
-                });
-        });
+                },
+            );
+        },
+    );
     Ok(())
 }

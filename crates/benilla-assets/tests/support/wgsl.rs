@@ -8,10 +8,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use naga_oil::compose::{
-    get_preprocessor_data, ComposableModuleDescriptor, Composer, NagaModuleDescriptor,
-    ShaderDefValue, ShaderLanguage, ShaderType,
-};
+use naga_oil::compose::ComposableModuleDescriptor;
+use naga_oil::compose::Composer;
+use naga_oil::compose::NagaModuleDescriptor;
+use naga_oil::compose::ShaderDefValue;
+use naga_oil::compose::ShaderLanguage;
+use naga_oil::compose::ShaderType;
 
 /// The defs Bevy's mesh pipeline gives a liquid draw on the world camera, apart from the view key
 /// and the vertex layout: the `fs_defs` of `$WOW_PIPE_TRACE` (`pipe_warm`) over the
@@ -166,7 +168,11 @@ fn collect_modules(root: &Path, into: &mut HashMap<String, (PathBuf, String)>) {
             let Ok(source) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if let (Some(name), _, _) = get_preprocessor_data(&source) {
+            if let (Some(name), _, _) =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::get_preprocessor_data(
+                    &source,
+                )
+            {
                 into.entry(name).or_insert((path, source));
             }
         }
@@ -218,17 +224,22 @@ fn add_module(
     modules: &HashMap<String, (PathBuf, String)>,
     module: &str,
 ) -> Result<(), String> {
-    if composer.contains_module(module) {
+    if <active_renderer::ActiveRenderer as ::renderer::Renderer>::composer_contains_module(
+        composer, module,
+    ) {
         return Ok(());
     }
     let (path, source) = modules
         .get(module)
         .ok_or_else(|| format!("no source defines `{module}`"))?;
-    for import in get_preprocessor_data(source).1 {
+    for import in
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::get_preprocessor_data(source).1
+    {
         add_module(composer, modules, &import.import)?;
     }
-    composer
-        .add_composable_module(ComposableModuleDescriptor {
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::composer_add_composable_module(
+        &mut *composer,
+        ComposableModuleDescriptor {
             source,
             file_path: &path.to_string_lossy(),
             language: ShaderLanguage::Wgsl,
@@ -239,9 +250,10 @@ fn add_module(
                 .chain([STORAGE_BINDINGS])
                 .map(|(k, v)| (k.into(), v))
                 .collect(),
-        })
-        .map(|_| ())
-        .map_err(|e| format!("{module}: {e:?}"))
+        },
+    )
+    .map(|_| ())
+    .map_err(|e| format!("{module}: {e:?}"))
 }
 
 /// A composer holding every module `source` imports, or which import fails to compose.
@@ -250,8 +262,13 @@ pub fn composer_for(
     modules: &HashMap<String, (PathBuf, String)>,
 ) -> Result<Composer, String> {
     let mut composer =
-        Composer::non_validating().with_capabilities(naga::valid::Capabilities::all());
-    for import in get_preprocessor_data(source).1 {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::composer_with_capabilities(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::composer_non_validating(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::capabilities_all(),
+        );
+    for import in
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::get_preprocessor_data(source).1
+    {
         add_module(&mut composer, modules, &import.import)?;
     }
     Ok(composer)
@@ -264,24 +281,28 @@ pub fn compose(
     path: &Path,
     defs: HashMap<String, ShaderDefValue>,
 ) -> Result<naga::Module, String> {
-    composer
-        .make_naga_module(NagaModuleDescriptor {
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::composer_make_naga_module(
+        &mut *composer,
+        NagaModuleDescriptor {
             source,
             file_path: &path.to_string_lossy(),
             shader_type: ShaderType::Wgsl,
             shader_defs: defs,
             additional_imports: &[],
-        })
-        .map_err(|e| format!("compose: {e:?}"))
+        },
+    )
+    .map_err(|e| format!("compose: {e:?}"))
 }
 
 /// Validate a composed module with every check and capability.
 pub fn validate(module: &naga::Module) -> Result<(), String> {
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::validator_validate(
+        &mut <active_renderer::ActiveRenderer as ::renderer::Renderer>::validator_new(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::validation_flags_all(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::capabilities_all(),
+        ),
+        module,
     )
-    .validate(module)
     .map(|_| ())
     .map_err(|e| format!("validate: {e:?}"))
 }

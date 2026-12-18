@@ -6,13 +6,19 @@ use std::sync::{Arc, Mutex};
 
 use bevy::image::Image;
 use bevy::prelude::*;
+
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{
-    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
-};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::Origin3d;
+use bevy::render::render_resource::TexelCopyBufferLayout;
+use bevy::render::render_resource::TexelCopyTextureInfo;
+use bevy::render::render_resource::TextureAspect;
 use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
+use bevy::render::ExtractSchedule;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use bevy::window::PrimaryWindow;
 
 use benilla_assets::WorldAssets;
@@ -185,10 +191,16 @@ fn upload_glyph_cells(
     render_queue: Res<RenderQueue>,
 ) {
     uploads.0.retain(|u| {
-        let Some(gpu) = gpu_images.get(u.image) else {
+        let Some(gpu) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                &gpu_images,
+                u.image,
+            )
+        else {
             return true; // the texture is not up yet: retry next frame
         };
-        render_queue.write_texture(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_texture(
+            &render_queue,
             TexelCopyTextureInfo {
                 texture: &gpu.texture,
                 mip_level: 0,

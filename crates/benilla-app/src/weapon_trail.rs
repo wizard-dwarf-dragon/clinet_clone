@@ -33,7 +33,9 @@
 //! swing on a moving deck smears), no sheath gate and no handedness test (`0x608d60`); creatures
 //! trail too.
 
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::ecs::entity::EntityHashMap;
+use bevy::image::Image;
 use bevy::prelude::*;
 
 use benilla_world::particles::buffer::{EffectVertex, WorldEffectDraw};
@@ -318,7 +320,7 @@ fn draw_weapon_trails(
         };
         // The visibility gate is benilla's, not the reference's: a hidden prop has no blade on
         // screen. The swing keeps ageing so it does not resume mid-arc when shown.
-        if !vis.get() || strip.len() < 2 {
+        if !renderer_feeder::RendererFeeder::inherited_visibility_get(*vis) || strip.len() < 2 {
             continue;
         }
         let anchor = {

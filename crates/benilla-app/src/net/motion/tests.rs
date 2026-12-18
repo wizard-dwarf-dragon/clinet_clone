@@ -1012,6 +1012,7 @@ fn a_gameobject_without_a_usable_quaternion_falls_back_to_its_facing() {
 #[test]
 fn a_flag_still_remote_is_left_where_the_wire_put_it() {
     use avian3d::prelude::{Collider, RigidBody};
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
     use bevy::transform::TransformPlugin;
 

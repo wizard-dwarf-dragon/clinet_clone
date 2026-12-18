@@ -6,6 +6,9 @@
 //! rig and everything hanging off it alone.
 
 use benilla_protocol::EntityKind;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use crate::net::{NetEntity, ObjectStore};
@@ -301,8 +304,9 @@ fn repoint_part(
 fn idle_aabb(dm: &super::super::DisplayModel) -> Option<bevy::camera::primitives::Aabb> {
     let anims = dm.animations.as_ref()?;
     let clip = anims.first_seq.and_then(|i| anims.clips.get(i))?;
-    (clip.bounds_max.cmpgt(clip.bounds_min).all())
-        .then(|| bevy::camera::primitives::Aabb::from_min_max(clip.bounds_min, clip.bounds_max))
+    (clip.bounds_max.cmpgt(clip.bounds_min).all()).then(|| {
+        renderer_feeder::RendererFeeder::aabb_from_min_max(clip.bounds_min, clip.bounds_max)
+    })
 }
 
 #[cfg(test)]

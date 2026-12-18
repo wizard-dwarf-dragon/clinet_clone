@@ -31,10 +31,13 @@ use benilla_assets::materials::LiquidMaterial;
 use benilla_world::liquid::tiers::{LiquidTierGeometry, Patch, SurfaceTiers};
 use benilla_world::liquid::{LiquidSurface, MIRROR2_LANES, PROBE_LANES, PROBE_SLOT_MAX};
 use benilla_world::terrain_stream::ViewFocus;
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::ViewVisibility;
 use bevy::math::Affine3A;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 
 use super::hiz::WaterHizConsumers;
 use super::look::WaterLook;
@@ -296,8 +299,9 @@ pub(crate) fn drive_floor_readers(
             let (eye, frustum) = eye.single().ok()?;
             let eye_y = eye.translation().y;
             let in_view = |min: Vec3, max: Vec3| {
-                frustum.intersects_obb(
-                    &Aabb::from_min_max(min, max),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+                    frustum,
+                    &renderer_feeder::RendererFeeder::aabb_from_min_max(min, max),
                     &Affine3A::IDENTITY,
                     true,
                     true,
@@ -309,11 +313,10 @@ pub(crate) fn drive_floor_readers(
                 .iter()
                 .filter_map(|(entity, seen, summary, material)| {
                     let m = materials.get(&material.0)?;
-                    (seen.get() && m.extension.kind.x <= 0.5).then_some((
-                        entity,
-                        summary,
-                        m.extension.path.x >= 1.5,
-                    ))
+                    (<active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(
+                        *seen,
+                    ) && m.extension.kind.x <= 0.5)
+                        .then_some((entity, summary, m.extension.path.x >= 1.5))
                 })
                 .collect();
             Some(floor_surfaces(

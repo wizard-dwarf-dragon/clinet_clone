@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 use formats::{EnchantCatalog, ItemVisualCatalog, ITEM_VISUAL_SLOTS};
 

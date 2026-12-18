@@ -8,37 +8,70 @@
 use std::ops::Range;
 
 use bevy::asset::{AssetEvent, AssetId};
-use bevy::core_pipeline::core_3d::{Transparent3d, CORE_3D_DEPTH_FORMAT};
+use bevy::core_pipeline::core_3d::Transparent3d;
+use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::ecs::system::SystemParamItem;
-use bevy::image::BevyDefault as _;
-use bevy::mesh::VertexBufferLayout;
+use bevy::image::Image;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_phase::{
-    AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
-    RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases,
-};
-use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_2d, uniform_buffer,
-};
-use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, Buffer, BufferId, BufferUsages, ColorTargetState,
-    ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, DynamicUniformBuffer,
-    FragmentState, IndexFormat, MultisampleState, PipelineCache, PrimitiveState, RawBufferVec,
-    RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline,
-    SpecializedRenderPipelines, StencilState, TextureFormat, TextureSampleType, VertexFormat,
-    VertexState, VertexStepMode,
-};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::render_phase::DrawFunctions;
+use bevy::render::render_phase::PhaseItem;
+use bevy::render::render_phase::PhaseItemExtraIndex;
+use bevy::render::render_phase::RenderCommand;
+use bevy::render::render_phase::RenderCommandResult;
+use bevy::render::render_phase::SetItemPipeline;
+use bevy::render::render_phase::TrackedRenderPass;
+use bevy::render::render_phase::ViewSortedRenderPhases;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BlendComponent;
+use bevy::render::render_resource::BlendFactor;
+use bevy::render::render_resource::BlendOperation;
+use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DepthBiasState;
+use bevy::render::render_resource::DepthStencilState;
+use bevy::render::render_resource::DynamicUniformBuffer;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::IndexFormat;
+use bevy::render::render_resource::MultisampleState;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::PrimitiveState;
+use bevy::render::render_resource::RawBufferVec;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::StencilState;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::VertexFormat;
+use bevy::render::render_resource::VertexState;
+use bevy::render::render_resource::VertexStepMode;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{
-    ExtractedView, Msaa, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
-};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::view::ExtractedView;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewTarget;
+use bevy::render::view::ViewUniform;
+use bevy::render::view::ViewUniformOffset;
+use bevy::render::view::ViewUniforms;
+use bevy::render::Extract;
+use bevy::render::ExtractSchedule;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
 use bevy::shader::Shader;
 
 use crate::lighting::SharedLightBuffer;
@@ -100,8 +133,12 @@ struct EffectParams {
 impl Default for EffectMeta {
     fn default() -> Self {
         Self {
-            vertices: RawBufferVec::new(BufferUsages::VERTEX),
-            indices: RawBufferVec::new(BufferUsages::INDEX),
+            vertices: <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_new(
+                BufferUsages::VERTEX,
+            ),
+            indices: <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_new(
+                BufferUsages::INDEX,
+            ),
             draws: Vec::new(),
             merged: Vec::new(),
             view_bind_group: None,
@@ -138,10 +175,12 @@ impl EffectMeta {
                 crate::weather::RAIN_FOG_END,
             ),
         ];
-        self.params.clear();
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_clear(
+            &mut self.params,
+        );
         let mut offsets = [0u32; 6];
         for (i, fog) in fog_rows.iter().enumerate() {
-            offsets[i] = self.params.push(&EffectParams {
+            offsets[i] = <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_push(&mut self.params, &EffectParams {
                 fog: *fog,
                 clip: NO_CLIP,
             });
@@ -156,14 +195,14 @@ impl EffectMeta {
             if clip_rows.contains_key(&key) || clip_rows.len() >= MAX_CLIP_ROWS {
                 continue;
             }
-            let off = self.params.push(&EffectParams {
+            let off = <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_push(&mut self.params, &EffectParams {
                 fog: fog_rows[slot as usize],
                 clip,
             });
             clip_rows.insert(key, off);
         }
-        self.params.write_buffer(device, queue);
-        self.params_buffer = self.params.buffer().map(|b| b.id());
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_write_buffer(&mut self.params, device, queue);
+        self.params_buffer = <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_buffer(&self.params).map(<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id);
         clip_rows
     }
 }
@@ -186,28 +225,28 @@ pub struct EffectPipeline {
 }
 
 pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let view_layout = BindGroupLayoutDescriptor::new(
+    let view_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "effect_view_layout",
-        &BindGroupLayoutEntries::single(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_single(
             ShaderStages::VERTEX_FRAGMENT,
-            uniform_buffer::<ViewUniform>(true),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
         ),
     );
-    let image_layout = BindGroupLayoutDescriptor::new(
+    let image_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "effect_image_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
             (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
+                (0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true })),
+                (1, <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering)),
                 // The scene inputs' light blob (`benilla::scene`), at its shared number in this
                 // pass's group 1 (`SCENE_GROUP`); the effects read no light shadows.
                 (
                     benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
-                    storage_buffer_read_only_sized(false, None),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
                 ),
                 // The per-draw params row, by dynamic offset.
-                (3, uniform_buffer::<EffectParams>(true)),
+                (3, <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<EffectParams>(true)),
             ),
         ),
     );
@@ -238,7 +277,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
     type Key = EffectPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let vertex_layout = VertexBufferLayout::from_vertex_formats(
+        let vertex_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::vertex_buffer_layout_from_vertex_formats(
             VertexStepMode::Vertex,
             vec![
                 // position: camera-relative, absolute for decals
@@ -329,7 +368,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
                     format: if key.hdr {
                         ViewTarget::TEXTURE_FORMAT_HDR
                     } else {
-                        TextureFormat::bevy_default()
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_bevy_default::<TextureFormat>()
                     },
                     blend,
                     write_mask: ColorWrites::ALL,
@@ -378,7 +417,9 @@ fn extract_effects(
             AssetEvent::LoadedWithDependencies { .. } => {}
         }
     }
-    meta.vertices.clear();
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_clear(
+        &mut meta.vertices,
+    );
     meta.vertices.extend(quads.verts.iter().copied());
     meta.draws.clear();
     meta.draws.extend(quads.draws.iter().map(|d| ExtractedDraw {
@@ -429,22 +470,32 @@ fn queue_effects(
     if meta.draws.is_empty() {
         return;
     }
-    let draw_function = draw_functions.read().id::<DrawEffects>();
+    let draw_function =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::draw_functions_internal_id::<
+            _,
+            DrawEffects,
+        >(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::draw_functions_read(
+                &draw_functions,
+            ),
+        );
     for (view, msaa) in &views {
         // Views without a transparent phase (shadow, prepass) fall out here.
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
-        let rangefinder = view.rangefinder3d();
+        let rangefinder =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::extracted_view_rangefinder3d(
+                view,
+            );
         for (i, draw) in meta.draws.iter().enumerate() {
-            if view.retained_view_entity.main_entity != MainEntity::from(draw.cam) {
+            if view.retained_view_entity.main_entity != <active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_from_entity(draw.cam) {
                 continue;
             }
-            let pipeline = pipelines.specialize(
-                &pipeline_cache,
+            let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *pipelines, &pipeline_cache,
                 &effect_pipeline,
                 EffectPipelineKey {
-                    samples: msaa.samples(),
+                    samples: <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa),
                     hdr: view.hdr,
                     blend: draw.blend,
                     raster_bias: draw.raster_bias,
@@ -453,11 +504,11 @@ fn queue_effects(
                     no_depth_test: draw.no_depth_test,
                 },
             );
-            phase.add(Transparent3d {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::sorted_render_phase_add(&mut *phase, Transparent3d {
                 // The material path's metric: the sort point's view z plus the rung.
-                distance: rangefinder.distance(&draw.anchor) + draw.bias,
+                distance: <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_rangefinder3d_distance(&rangefinder, &draw.anchor) + draw.bias,
                 pipeline,
-                entity: (Entity::PLACEHOLDER, MainEntity::from(draw.main_entity)),
+                entity: (Entity::PLACEHOLDER, <active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_from_entity(draw.main_entity)),
                 draw_function,
                 // The draw index, until the prepare walk rewrites it to a merged draw and span.
                 batch_range: (i as u32)..(i as u32 + 1),
@@ -511,30 +562,48 @@ fn prepare_effects(
         if draw.cam_relative {
             continue;
         }
-        let Some(cam) = cams.get(&MainEntity::from(draw.cam)) else {
+        let Some(cam) = cams.get(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::main_entity_from_entity(
+                draw.cam,
+            ),
+        ) else {
             continue;
         };
         let offset = cam.to_array();
-        for v in &mut meta.vertices.values_mut()[draw.range.start as usize..draw.range.end as usize]
+        for v in &mut <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_values_mut(&mut meta.vertices)[draw.range.start as usize..draw.range.end as usize]
         {
             v.pos[0] -= offset[0];
             v.pos[1] -= offset[1];
             v.pos[2] -= offset[2];
         }
     }
-    meta.vertices.write_buffer(&device, &queue);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_write_buffer(
+        &mut meta.vertices,
+        &device,
+        &queue,
+    );
 
     // The merge walk, over each live view's sorted items, never the raw phase map (an unswept
     // entry carries a dead frame's indices): a run of items sharing a [`RunKey`] becomes one
     // merged draw, and its opener's `batch_range` is rewritten to `merged .. merged + run_len`.
-    let effect_fn = draw_functions.read().id::<DrawEffects>();
+    let effect_fn =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::draw_functions_internal_id::<
+            _,
+            DrawEffects,
+        >(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::draw_functions_read(
+                &draw_functions,
+            ),
+        );
     // `$WOW_EFFECT_TRACE`: each surface-decal item's phase index, sort distance and index
     // range, then the frame's totals.
     let trace = effect_trace();
     let mut trace_lines: Vec<String> = Vec::new();
     // Rebuilt every frame: the clip set is per-frame, and the runs key on the row offsets.
     let clip_rows = meta.build_params(&device, &queue);
-    meta.indices.clear();
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_clear(
+        &mut meta.indices,
+    );
     meta.merged.clear();
     let mut n_items = 0u32;
     let mut walked: Vec<bevy::render::view::RetainedViewEntity> = Vec::new();
@@ -571,24 +640,30 @@ fn prepare_effects(
                 continue;
             };
             n_items += 1;
-            let index_start = meta.indices.len() as u32;
+            let index_start =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_len(
+                    &meta.indices,
+                ) as u32;
             match draw.topology {
                 EffectTopology::Quads => {
                     let mut b = draw.range.start;
                     while b < draw.range.end {
                         for k in [b, b + 1, b + 2, b, b + 2, b + 3] {
-                            meta.indices.push(k);
+                            <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_push(&mut meta.indices, k);
                         }
                         b += 4;
                     }
                 }
                 EffectTopology::Tris => {
                     for k in draw.range.clone() {
-                        meta.indices.push(k);
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_push(&mut meta.indices, k);
                     }
                 }
             }
-            let index_end = meta.indices.len() as u32;
+            let index_end =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_len(
+                    &meta.indices,
+                ) as u32;
             if let (true, Some(lane)) = (trace, decal_lane(draw.bias)) {
                 trace_lines.push(format!(
                     "  item {i}: {lane} anchor {:.1?}, dist {:.1}, verts {}, indices \
@@ -609,7 +684,9 @@ fn prepare_effects(
             let key: RunKey = (
                 pipeline,
                 draw.texture,
-                draw.light.as_ref().map(|b| b.id()),
+                draw.light.as_ref().map(|b| {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(b)
+                }),
                 params_offset,
             );
             match &mut open {
@@ -645,12 +722,20 @@ fn prepare_effects(
             "effect trace: {} draws, {} merged, {} indices; shadow items:\n{}",
             meta.draws.len(),
             meta.merged.len(),
-            meta.indices.len(),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_len(
+                &meta.indices
+            ),
             trace_lines.join("\n")
         );
     }
-    if !meta.indices.is_empty() {
-        meta.indices.write_buffer(&device, &queue);
+    if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_is_empty(
+        &meta.indices,
+    ) {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_write_buffer(
+            &mut meta.indices,
+            &device,
+            &queue,
+        );
     }
 }
 
@@ -665,16 +750,23 @@ fn prepare_effect_bind_groups(
     mut meta: ResMut<EffectMeta>,
     mut bind_groups: ResMut<EffectBindGroups>,
 ) {
-    let Some(view_binding) = view_uniforms.uniforms.binding() else {
+    let Some(view_binding) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(
+            &view_uniforms.uniforms,
+        )
+    else {
         return;
     };
-    meta.view_bind_group = Some(device.create_bind_group(
-        "effect_view_bind_group",
-        &pipeline_cache.get_bind_group_layout(&pipeline.view_layout),
-        &BindGroupEntries::single(view_binding),
+    meta.view_bind_group = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "effect_view_bind_group",
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&pipeline_cache, &pipeline.view_layout),
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_single(view_binding),
     ));
     let Some(light) = light else { return };
-    let Some(params_binding) = meta.params.binding() else {
+    let Some(params_binding) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(
+            &meta.params,
+        )
+    else {
         return;
     };
     // The cached groups bind into the params buffer: a re-created one invalidates them all.
@@ -683,12 +775,22 @@ fn prepare_effect_bind_groups(
         bind_groups.params_buffer = meta.params_buffer;
     }
     for draw in &meta.draws {
-        let key = (draw.texture, draw.light.as_ref().map(|b| b.id()));
+        let key = (
+            draw.texture,
+            draw.light
+                .as_ref()
+                .map(<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id),
+        );
         if bind_groups.images.contains_key(&key) {
             continue;
         }
         // Not on the GPU yet: the draw is skipped this frame.
-        let Some(image) = gpu_images.get(draw.texture) else {
+        let Some(image) =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                &gpu_images,
+                draw.texture,
+            )
+        else {
             continue;
         };
         if effect_trace() {
@@ -700,15 +802,14 @@ fn prepare_effect_bind_groups(
         let light_buf = draw.light.as_ref().unwrap_or(&light.0);
         bind_groups.images.insert(
             key,
-            device.create_bind_group(
-                "effect_image_bind_group",
-                &pipeline_cache.get_bind_group_layout(&pipeline.image_layout),
-                &BindGroupEntries::with_indices((
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "effect_image_bind_group",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&pipeline_cache, &pipeline.image_layout),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
                     (0, &image.texture_view),
                     (1, &image.sampler),
                     (
                         benilla_assets::scene_inputs::SCENE_LIGHT_BINDING,
-                        light_buf.as_entire_binding(),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(light_buf),
                     ),
                     (3, params_binding.clone()),
                 )),
@@ -735,7 +836,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetEffectViewBindGroup<I
         let Some(view_bind_group) = meta.into_inner().view_bind_group.as_ref() else {
             return RenderCommandResult::Failure("effect view bind group not available");
         };
-        pass.set_bind_group(I, view_bind_group, &[view_uniform.offset]);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut *pass, I, view_bind_group, &[view_uniform.offset]);
         RenderCommandResult::Success
     }
 }
@@ -756,30 +857,52 @@ impl<P: PhaseItem> RenderCommand<P> for DrawEffectBatch {
     ) -> RenderCommandResult {
         let meta = meta.into_inner();
         // `batch_range.start` is the merged-draw index; its length is the renderer's advance.
-        let Some(draw) = meta.merged.get(item.batch_range().start as usize) else {
+        let Some(draw) = meta.merged.get(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::phase_item_batch_range(item)
+                .start as usize,
+        ) else {
             return RenderCommandResult::Skip;
         };
         // Image not on the GPU yet: withheld.
-        let key = (draw.texture, draw.light.as_ref().map(|b| b.id()));
+        let key = (
+            draw.texture,
+            draw.light
+                .as_ref()
+                .map(<active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id),
+        );
         let Some(image_bind_group) = bind_groups.into_inner().images.get(&key) else {
             return RenderCommandResult::Skip;
         };
-        let (Some(vertices), Some(indices)) = (meta.vertices.buffer(), meta.indices.buffer())
-        else {
+        let (Some(vertices), Some(indices)) = (
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_buffer(
+                &meta.vertices,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::raw_buffer_vec_buffer(
+                &meta.indices,
+            ),
+        ) else {
             return RenderCommandResult::Failure("effect lane buffers not available");
         };
-        pass.set_bind_group(1, image_bind_group, &[draw.params_offset]);
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut *pass, 1, image_bind_group, &[draw.params_offset]);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_vertex_buffer(&mut *pass, 0, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(vertices, ..));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_index_buffer(&mut *pass, <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_slice(indices, ..), IndexFormat::Uint32);
         // `$WOW_EFFECT_TRACE`: what `draw_indexed` actually ran.
         if effect_trace() {
             info!(
                 "effect draw: merged {} indices {:?}",
-                item.batch_range().start,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::phase_item_batch_range(
+                    item
+                )
+                .start,
                 draw.index_range
             );
         }
-        pass.draw_indexed(draw.index_range.clone(), 0, 0..1);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw_indexed(
+            &mut *pass,
+            draw.index_range.clone(),
+            0,
+            0..1,
+        );
         RenderCommandResult::Success
     }
 }
@@ -792,22 +915,27 @@ impl Plugin for EffectLanePlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
-            .init_resource::<EffectMeta>()
-            .init_resource::<EffectBindGroups>()
-            .init_resource::<SpecializedRenderPipelines<EffectPipeline>>()
-            .add_render_command::<Transparent3d, DrawEffects>()
-            .add_systems(RenderStartup, init_effect_pipeline)
-            .add_systems(ExtractSchedule, extract_effects)
-            .add_systems(
-                Render,
-                (
-                    queue_effects.in_set(RenderSystems::Queue),
-                    // After `PhaseSort`: the merge walk needs the final item order.
-                    prepare_effects.in_set(RenderSystems::PrepareResources),
-                    prepare_effect_bind_groups.in_set(RenderSystems::PrepareBindGroups),
-                ),
-            );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_command::<
+            _,
+            Transparent3d,
+            DrawEffects,
+        >(
+            &mut *render_app
+                .init_resource::<EffectMeta>()
+                .init_resource::<EffectBindGroups>()
+                .init_resource::<SpecializedRenderPipelines<EffectPipeline>>(),
+        )
+        .add_systems(RenderStartup, init_effect_pipeline)
+        .add_systems(ExtractSchedule, extract_effects)
+        .add_systems(
+            Render,
+            (
+                queue_effects.in_set(RenderSystems::Queue),
+                // After `PhaseSort`: the merge walk needs the final item order.
+                prepare_effects.in_set(RenderSystems::PrepareResources),
+                prepare_effect_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+            ),
+        );
     }
 }
 

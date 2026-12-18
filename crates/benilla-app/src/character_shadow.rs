@@ -7,6 +7,7 @@
 //! exists — remove either lane and the other is untouched.
 
 use bevy::ecs::entity::EntityHashSet;
+use bevy::mesh::Mesh;
 use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 

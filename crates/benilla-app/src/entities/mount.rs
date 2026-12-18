@@ -12,6 +12,7 @@
 //! nothing that rides the rider is rebuilt.
 
 use benilla_protocol::EntityKind;
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use crate::net::{NetEntity, ObjectStore};

@@ -7,6 +7,7 @@
 
 use avian3d::prelude::Collider;
 use benilla_assets::coords::wow_to_bevy;
+use bevy::image::Image;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use formats::GroundQuad;

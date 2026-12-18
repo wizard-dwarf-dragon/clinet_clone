@@ -87,6 +87,7 @@ pub(crate) fn drain_blip_overrides(
 }
 
 use bevy::ecs::system::NonSendMut;
+use bevy::image::Image;
 use bevy::math::Rect;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;

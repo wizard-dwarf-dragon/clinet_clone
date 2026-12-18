@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use formats::{

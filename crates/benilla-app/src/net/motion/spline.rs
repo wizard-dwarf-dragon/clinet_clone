@@ -948,6 +948,7 @@ mod under_floor {
     use avian3d::prelude::*;
     use benilla_protocol::EntityKind;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
 
     use super::{ground_clamp_creatures, GroundClamped};
@@ -1471,6 +1472,7 @@ mod server_moved_players {
     use benilla_assets::coords::wow_to_bevy;
     use benilla_protocol::EntityKind;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
 
     use super::{ground_clamp_creatures, ground_derived, CreatureSwimming, GroundClamped, Spline};
@@ -1803,6 +1805,7 @@ mod inside_a_hull {
     use avian3d::prelude::*;
     use benilla_protocol::EntityKind;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
 
     use super::{ground_clamp_creatures, GroundClamped, Spline};

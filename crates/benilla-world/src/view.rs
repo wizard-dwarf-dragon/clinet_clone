@@ -4,6 +4,7 @@
 //! the terrain residency window (`terrain_stream::window`), which derives its reach from it as the
 //! reference does.
 
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 /// The viewer's own body, as the world needs it: the eye point for the WMO interior probe, a wading
@@ -144,22 +145,21 @@ impl MsaaSetting {
 /// `Rgba16Float` target, `Depth32Float` depth, the swapchain), each a separate wgpu capability;
 /// Bevy passes a count on unchecked, and wgpu fails validation on one the device lacks.
 fn supported_sample_counts(adapter: &bevy::render::renderer::RenderAdapter) -> Vec<u32> {
-    use bevy::image::BevyDefault as _;
     use bevy::render::render_resource::TextureFormat;
 
     let formats = [
         TextureFormat::Rgba16Float,
         TextureFormat::Depth32Float,
-        TextureFormat::bevy_default(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_bevy_default::<
+            TextureFormat,
+        >(),
     ];
     MSAA_RANGE
         .clone()
         .filter(|&n| {
             formats.iter().all(|f| {
-                adapter
-                    .get_texture_format_features(*f)
-                    .flags
-                    .sample_count_supported(n)
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_feature_flags_sample_count_supported(&<active_renderer::ActiveRenderer as ::renderer::Renderer>::adapter_get_texture_format_features(adapter, *f)
+                    .flags, n)
             })
         })
         .collect()
@@ -198,12 +198,21 @@ impl MsaaFormats {
 /// Colour and depth bits for the dropdown's `MULTISAMPLING_FORMAT_STRING`, from the formats we
 /// render into; colour is the swapchain's, the mode the window presents in.
 fn dropdown_bit_depths() -> (u32, u32) {
-    use bevy::image::BevyDefault as _;
     use bevy::render::render_resource::TextureFormat;
 
-    let bits = |f: TextureFormat| f.block_copy_size(None).unwrap_or(4) * 8;
+    let bits = |f: TextureFormat| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_copy_size(
+            &f, None,
+        )
+        .unwrap_or(4)
+            * 8
+    };
     (
-        bits(TextureFormat::bevy_default()),
+        bits(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_bevy_default::<
+                TextureFormat,
+            >(),
+        ),
         bits(TextureFormat::Depth32Float),
     )
 }
@@ -394,6 +403,7 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::camera::PerspectiveProjection;
     use bevy::ecs::system::RunSystemOnce;
 
     /// `0x511bc0`'s near stamp reaches the projection, and an unchanged one stays unmarked.
@@ -405,10 +415,12 @@ mod tests {
             .world_mut()
             .spawn((
                 WorldCamera,
-                Projection::from(PerspectiveProjection {
-                    near: NEARCLIP_DEFAULT,
-                    ..default()
-                }),
+                renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+                    PerspectiveProjection {
+                        near: NEARCLIP_DEFAULT,
+                        ..default()
+                    },
+                ),
             ))
             .id();
         // A `nearclip 0.3` write, from a player or an addon's `ConsoleExec`.

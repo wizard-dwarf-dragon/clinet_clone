@@ -8,10 +8,17 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
-use bevy::render::renderer::{RenderDevice, RenderQueue};
-use bevy::render::{Render, RenderApp, RenderSystems};
+
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 use formats::LiquidKind;
 
 // MONKEY (flame flicker): the wobble's component + evaluator, folded into the packed colour below.
@@ -497,12 +504,17 @@ pub(super) fn register(app: &mut App) {
 /// Creates the shared light buffer, sized by [`light_blob_bytes`], from the main-world
 /// `RenderDevice`; the assets foundation builds it at startup.
 pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
-    SharedLightBuffer(device.create_buffer(&BufferDescriptor {
-        label: Some("wow_shared_light"),
-        size: light_blob_bytes(),
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    }))
+    SharedLightBuffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            device,
+            &BufferDescriptor {
+                label: Some("wow_shared_light"),
+                size: light_blob_bytes(),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        ),
+    )
 }
 
 /// The shared light buffer's full size: the per-frame blob ([`LIGHT_HEADER_ROWS`] rows and the
@@ -1191,7 +1203,12 @@ fn upload_light(
     let (Some(buffer), Some(data)) = (buffer, data) else {
         return;
     };
-    queue.write_buffer(&buffer.0, 0, bytemuck::bytes_of(&data.0));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
+        &buffer.0,
+        0,
+        bytemuck::bytes_of(&data.0),
+    );
 }
 
 /// The MonkeyFrame rows an off-world scene takes from the world ([`super::OffWorldRegion::SceneLaw`]):
@@ -1218,7 +1235,12 @@ fn upload_scene_law_mirrors(
     *last = Some(gate);
     let offset = (std::mem::offset_of!(LightStd430, monkey) + 16 * SCENE_LAW_ROWS.start()) as u64;
     for buffer in views.buffers(super::OffWorldRegion::SceneLaw) {
-        queue.write_buffer(buffer, offset, bytemuck::cast_slice(&rows));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &queue,
+            buffer,
+            offset,
+            bytemuck::cast_slice(&rows),
+        );
     }
 }
 

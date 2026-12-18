@@ -685,6 +685,7 @@ impl RemoteMotion {
 mod under_floor {
     use avian3d::prelude::*;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
     use bevy::prelude::*;
     use bevy::time::Real;
     use std::time::Duration;

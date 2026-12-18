@@ -1,8 +1,10 @@
 //! The create screen's live refresh: everything that follows the selection or the pointer once
 //! [`super::screen`] has spawned the tree.
 
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 
 use crate::challenges::Challenges;

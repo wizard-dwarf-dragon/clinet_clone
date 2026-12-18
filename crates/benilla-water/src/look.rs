@@ -11,6 +11,7 @@
 
 use std::sync::OnceLock;
 
+use bevy::camera::Camera;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
@@ -410,7 +411,7 @@ impl LookSources<'_, '_> {
             .camera
             .iter()
             .next()
-            .and_then(Camera::physical_target_size);
+            .and_then(renderer_feeder::RendererFeeder::camera_physical_target_size);
         let render_scale = target
             .zip(self.window.iter().next())
             .map_or(1.0, |(t, w)| t.x as f32 / w.physical_width().max(1) as f32);

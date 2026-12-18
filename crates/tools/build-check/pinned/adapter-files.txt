@@ -1,3 +1,0 @@
-crates/benilla-app files-using-an-adapter 7
-crates/benilla-water files-using-an-adapter 3
-crates/benilla-world files-using-an-adapter 6

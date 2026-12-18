@@ -3,10 +3,14 @@
 
 use benilla_assets::surface_bits;
 use bevy::asset::AssetId;
+use bevy::image::Image;
 use bevy::mesh::MeshTag;
 use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Buffer, Face};
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::Face;
 use formats::ModelBlend;
 use render_records::{Blend, FogColor, MaterialData};
 
@@ -125,7 +129,7 @@ pub fn model_material(
     instance: Option<Entity>,
 ) -> Handle<WowModelMaterial> {
     let key = MatKey {
-        light: light.id(),
+        light: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(light),
         texture: texture.as_ref().map(Handle::id),
         record: record_words(material),
         fade_variant,
@@ -271,7 +275,7 @@ pub fn zfill_material(
         ..Default::default()
     };
     let key = MatKey {
-        light: light.id(),
+        light: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(light),
         texture: texture.as_ref().map(Handle::id),
         record: record_words(&record),
         fade_variant: cutout,
@@ -570,7 +574,12 @@ type PartItem<'a> = (
 /// A batch on none of the world camera's layers is a booth's, with its own camera and scene and no
 /// world water; one on the unmirrored layer (a questgiver marker) is still the world's.
 fn booth_layered(layers: Option<&bevy::camera::visibility::RenderLayers>) -> bool {
-    layers.is_some_and(|l| !l.intersects(&crate::liquid::world_camera_layers()))
+    layers.is_some_and(|l| {
+        !renderer_feeder::RendererFeeder::render_layers_intersects(
+            l,
+            &crate::liquid::world_camera_layers(),
+        )
+    })
 }
 
 /// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
@@ -1097,14 +1106,18 @@ mod tests {
         assert!(!super::booth_layered(None), "an unlayered world batch");
         assert!(!super::booth_layered(Some(&RenderLayers::default())));
         assert!(
-            !super::booth_layered(Some(&RenderLayers::layer(UNMIRRORED_RENDER_LAYER))),
+            !super::booth_layered(Some(&renderer_feeder::RendererFeeder::render_layers_layer(
+                UNMIRRORED_RENDER_LAYER
+            ))),
             "off the mirror, still in the world"
         );
-        assert!(!super::booth_layered(Some(&RenderLayers::layer(
-            WATER_RENDER_LAYER
-        ))));
+        assert!(!super::booth_layered(Some(
+            &renderer_feeder::RendererFeeder::render_layers_layer(WATER_RENDER_LAYER)
+        )));
         assert!(
-            super::booth_layered(Some(&RenderLayers::layer(1))),
+            super::booth_layered(Some(&renderer_feeder::RendererFeeder::render_layers_layer(
+                1
+            ))),
             "a booth's own layer, which no world camera draws"
         );
     }

@@ -179,7 +179,11 @@ mod tests {
         let ibp = app
             .world_mut()
             .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY; 2]));
+            .add(
+                renderer_feeder::RendererFeeder::skinned_mesh_inverse_bindposes_from_vec(
+                    vec![Mat4::IDENTITY; 2],
+                ),
+            );
         let skin = {
             let mut palettes = app.world_mut().resource_mut::<RigPalettes>();
             RigSkin::allocate_bones(&mut palettes, 2, ibp).unwrap()

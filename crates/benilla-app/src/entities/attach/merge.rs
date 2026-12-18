@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::AssetId;
-use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use formats::{ModelBlend, RenderSubmesh};
 
@@ -191,7 +192,7 @@ impl MergedFormsCache {
             .collect();
         let merged = concat_geometry(&first.geometry, &rest);
         let stat = benilla_assets::submesh_to_static_mesh(&merged);
-        let aabb = stat.compute_aabb();
+        let aabb = renderer_feeder::RendererFeeder::mesh_compute_aabb(&stat);
         // Skinned only when every member skins and the joints survived the concatenation.
         let skinned = (group
             .members

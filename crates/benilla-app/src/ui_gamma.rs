@@ -9,26 +9,54 @@
 //! Bevy UI (the glue and loading screens) converts in its own shaders ([`use_gamma_ui_shaders`])
 //! and lands on this camera, which [`crate::ui_pass`] makes `IsDefaultUiCamera`.
 
-use bevy::core_pipeline::core_2d::graph::{Core2d, Node2d};
+use bevy::core_pipeline::core_2d::graph::Core2d;
+use bevy::core_pipeline::core_2d::graph::Node2d;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_graph::{
-    NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::SpecializedRenderPipeline;
+use bevy::render::render_resource::SpecializedRenderPipelines;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::view::ViewTarget;
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
 use bevy::ui_render::graph::NodeUi;
-use bevy::ui_render::ui_texture_slice_pipeline::{
-    init_ui_texture_slice_pipeline, UiTextureSlicePipeline,
-};
-use bevy::ui_render::{init_ui_pipeline, UiPipeline};
+use bevy::ui_render::init_ui_pipeline;
+use bevy::ui_render::ui_texture_slice_pipeline::init_ui_texture_slice_pipeline;
+use bevy::ui_render::ui_texture_slice_pipeline::UiTextureSlicePipeline;
+use bevy::ui_render::UiPipeline;
 
 use benilla_world::final_pass::FinalPassTarget;
 
@@ -107,7 +135,7 @@ impl SpecializedRenderPipeline for UiGammaPipeline {
         RenderPipelineDescriptor {
             label: Some("ui_gamma_decode".into()),
             layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: vec![],
@@ -139,7 +167,7 @@ fn prepare_view_pipelines(
 ) {
     for (entity, camera, target) in &views {
         let format = FinalPassTarget::format(&camera.output_mode, target);
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, format);
+        let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::specialized_render_pipelines_specialize(&mut *pipelines, &pipeline_cache, &pipeline, format);
         commands.entity(entity).insert(ViewUiGammaPipeline(id));
     }
 }
@@ -150,32 +178,40 @@ fn init_pipeline(
     fullscreen_shader: Res<FullscreenShader>,
     asset_server: Res<AssetServer>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "ui_gamma_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
                 // The exponent as a `vec4<f32>`: a uniform is 16-byte aligned, so no padding field.
-                uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
             ),
         ),
     );
     // Point sampling: this is a 1:1 full-screen resolve, never a resample.
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        min_filter: FilterMode::Nearest,
-        mag_filter: FilterMode::Nearest,
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        ..Default::default()
-    });
-    let ramp = render_device.create_buffer(&BufferDescriptor {
-        label: Some("ui_gamma_ramp"),
-        size: 16,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                min_filter: FilterMode::Nearest,
+                mag_filter: FilterMode::Nearest,
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                ..Default::default()
+            },
+        );
+    let ramp =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+            &render_device,
+            &BufferDescriptor {
+                label: Some("ui_gamma_ramp"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
     commands.insert_resource(UiGammaPipeline {
         layout,
         sampler,
@@ -205,34 +241,32 @@ impl ViewNode for UiGammaNode {
     ) -> Result<(), NodeRunError> {
         let pipelines = world.resource::<UiGammaPipeline>();
         let pipeline_cache = world.resource::<PipelineCache>();
-        let Some(decode) = pipeline_cache.get_render_pipeline(pipeline.0) else {
+        let Some(decode) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(pipeline_cache, pipeline.0) else {
             // Still compiling: the UI stays undecoded, over-bright, for a frame or two.
             return Ok(());
         };
         // This frame's exponent as `[g, 0, 0, 0]`; the shader reads `.x`.
-        world.resource::<RenderQueue>().write_buffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            world.resource::<RenderQueue>(),
             &pipelines.ramp,
             0,
             bytemuck::cast_slice(&[lane.gamma, 0.0, 0.0, 0.0]),
         );
         // The swapchain for the `Skip` player-UI camera, the ping-pong target for a `Write` one.
         let out = FinalPassTarget::resolve(camera, view_target);
-        let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout);
-        let bind = render_context.render_device().create_bind_group(
-            "ui_gamma_decode",
+        let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(pipeline_cache, &pipelines.layout);
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "ui_gamma_decode",
             &layout,
-            &BindGroupEntries::sequential((
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 out.source,
                 &pipelines.sampler,
-                pipelines.ramp.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&pipelines.ramp),
             )),
         );
         // The perf journal buckets this span's name into `gpu_ui`.
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         let scissor = out.scissor_rect();
-        let mut pass = render_context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                 label: Some("ui_gamma_decode"),
                 color_attachments: &[Some(out.destination)],
                 depth_stencil_attachment: None,
@@ -240,13 +274,28 @@ impl ViewNode for UiGammaNode {
                 occlusion_query_set: None,
             });
         if let Some((x, y, w, h)) = scissor {
-            pass.set_scissor_rect(x, y, w, h);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_scissor_rect(
+                &mut pass, x, y, w, h,
+            );
         }
-        let span = diagnostics.pass_span(&mut pass, "ui_gamma_decode");
-        pass.set_pipeline(decode);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "ui_gamma_decode");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, decode,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }
@@ -282,7 +331,7 @@ impl Plugin for UiGammaPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edge(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<UiGammaNode>>(&mut *render_app
             .init_resource::<SpecializedRenderPipelines<UiGammaPipeline>>()
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(
@@ -294,16 +343,14 @@ impl Plugin for UiGammaPlugin {
                 use_gamma_ui_shaders
                     .after(init_ui_pipeline)
                     .after(init_ui_texture_slice_pipeline),
-            )
-            .add_render_graph_node::<ViewNodeRunner<UiGammaNode>>(Core2d, UiGammaLabel)
+            ), Core2d, UiGammaLabel)
             // After the quads, before the output blit, which a `Skip` camera skips: the decode is
             // the output write.
-            .add_render_graph_edges(
-                Core2d,
+            , Core2d,
                 (Node2d::EndMainPass, UiGammaLabel, Node2d::Upscaling),
             )
             // And after Bevy UI, which writes gamma into the same target: upstream orders `UiPass`
             // only against `EndMainPass` and `Upscaling`, leaving it unordered against the decode.
-            .add_render_graph_edge(Core2d, NodeUi::UiPass, UiGammaLabel);
+            , Core2d, NodeUi::UiPass, UiGammaLabel);
     }
 }

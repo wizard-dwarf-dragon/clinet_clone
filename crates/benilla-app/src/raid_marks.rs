@@ -15,7 +15,11 @@
 //! because blended sorting looks the same.
 //! The reference's third gate (`0x605f30() == 0`) is untraced and not applied.
 
-use bevy::camera::visibility::RenderLayers;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
@@ -53,14 +57,16 @@ struct RaidMarkBillboard;
 /// The marker quad (`0x6c709a`) for one wire icon: the LUT, the atlas cell, the index list.
 fn mark_mesh(icon: u32) -> Mesh {
     use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::{Indices, PrimitiveTopology};
+    use bevy::mesh::Indices;
+    use bevy::mesh::PrimitiveTopology;
 
     let (u0, v0) = ((icon & 3) as f32 * 0.25, (icon >> 2) as f32 * 0.25);
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
         Mesh::ATTRIBUTE_POSITION,
         vec![
             [-0.5, 1.0, 0.0],
@@ -69,7 +75,8 @@ fn mark_mesh(icon: u32) -> Mesh {
             [-0.5, 0.0, 0.0],
         ],
     );
-    mesh.insert_attribute(
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
         Mesh::ATTRIBUTE_UV_0,
         vec![
             [u0, v0],
@@ -78,8 +85,15 @@ fn mark_mesh(icon: u32) -> Mesh {
             [u0, v0 + 0.25],
         ],
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    mesh.insert_indices(Indices::U32(vec![0, 1, 3, 3, 1, 2]));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        vec![[0.0, 0.0, 1.0]; 4],
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(
+        &mut mesh,
+        Indices::U32(vec![0, 1, 3, 3, 1, 2]),
+    );
     mesh
 }
 
@@ -197,7 +211,9 @@ fn drive_raid_marks(
                 RaidMarkBillboard,
                 // The overhead names' layer, for the same reason: a mark over a head is a label on
                 // the viewer's screen, and the water's mirror was drawing it into the lake.
-                RenderLayers::layer(benilla_world::liquid::UNMIRRORED_RENDER_LAYER),
+                renderer_feeder::RendererFeeder::render_layers_layer(
+                    benilla_world::liquid::UNMIRRORED_RENDER_LAYER,
+                ),
             ))
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
@@ -276,9 +292,8 @@ mod tests {
     #[test]
     fn mark_mesh_matches_the_lut_and_atlas_laws() {
         let mesh = mark_mesh(0);
-        let pos = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .and_then(|a| a.as_float3())
+        let pos = renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| renderer_feeder::RendererFeeder::vertex_attribute_values_as_float3(a))
             .unwrap()
             .to_vec();
         assert_eq!(
@@ -293,10 +308,13 @@ mod tests {
         );
         let cell = |icon: u32| {
             let mesh = mark_mesh(icon);
-            let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
-                bevy::mesh::VertexAttributeValues::Float32x2(v) => v.clone(),
-                other => panic!("uv attribute shape: {other:?}"),
-            };
+            let uvs =
+                match renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_UV_0)
+                    .unwrap()
+                {
+                    bevy::mesh::VertexAttributeValues::Float32x2(v) => v.clone(),
+                    other => panic!("uv attribute shape: {other:?}"),
+                };
             uvs[0] // the TL corner names the cell
         };
         assert_eq!(cell(0), [0.0, 0.0], "star: col 0, row 0");

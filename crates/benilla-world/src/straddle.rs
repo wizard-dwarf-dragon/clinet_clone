@@ -17,12 +17,18 @@
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::renderer::RenderQueue;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use benilla_assets::materials::WowModelMaterial;
 
@@ -424,7 +430,8 @@ fn upload_water_clips(
         return;
     }
     *last = Some(clips.generation);
-    queue.write_buffer(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
         &shared.0,
         region_offset(),
         bytemuck::cast_slice(clips.slots.as_slice()),

@@ -20,9 +20,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use bevy::diagnostic::DiagnosticsStore;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
-use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
+use bevy::render::renderer::RenderAdapterInfo;
+use bevy::render::renderer::RenderDevice;
 use bevy::time::Real;
 
 use super::clock::{main_thread_cpu_secs, process_cpu_secs};
@@ -292,8 +294,10 @@ fn preamble(adapter: Option<&RenderAdapterInfo>, device: Option<&RenderDevice>) 
     // to time a pass, and this run must have armed the spans ([`gpu_spans_wanted`]). "off" is the
     // second one missing -- a journal switched on mid-session, whose GPU split joins next launch.
     let spans = device.map_or("?", |d| {
-        let f = d.features();
-        if !f.contains(
+        let f =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_features(d);
+        if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::features_contains(
+            f,
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
         ) {
             "no"

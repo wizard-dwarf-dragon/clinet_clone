@@ -54,6 +54,9 @@
 
 use std::hash::{Hash, Hasher};
 
+use bevy::camera::Camera;
+use bevy::camera::Projection;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 
@@ -721,8 +724,7 @@ fn update_torch_shadows(
     let cam = cam_gt.translation();
     // MODERN (lighting, step B2): the screen the face sizes are fitted to.
     let screen = ScreenFit {
-        height: camera
-            .physical_viewport_size()
+        height: renderer_feeder::RendererFeeder::camera_physical_viewport_size(camera)
             .map_or(1080.0, |s| s.y as f32),
         tan_half_fov: match projection {
             Projection::Perspective(p) => (p.fov * 0.5).tan(),

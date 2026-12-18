@@ -2,9 +2,15 @@
 
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
-use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::reflect::TypePath;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 use serde::{Deserialize, Serialize};
 
 use formats::{blp_bytes_to_native_chain, blp_to_rgba};
@@ -103,7 +109,7 @@ pub(crate) fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image 
     }
     // `new_uninit`: `Image::new` would clone mip 0 only to feed a length assert meant for
     // uncompressed formats.
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: chain.width,
             height: chain.height,
@@ -126,7 +132,7 @@ pub(crate) fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image 
 
 /// Emissive billboard: sRGB, so an unlit pass returns the authored gamma bytes to screen.
 pub(crate) fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -156,7 +162,7 @@ pub(crate) fn map_tile_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 }
 
 pub(crate) fn effect_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -185,7 +191,7 @@ pub(crate) fn point_sprite_image(upload: UploadChain) -> Image {
     for mip in &chain.mips {
         data.extend_from_slice(mip);
     }
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: chain.width,
             height: chain.height,
@@ -209,7 +215,7 @@ pub(crate) fn point_sprite_image(upload: UploadChain) -> Image {
 }
 
 fn cursor_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    Image::new(
+    renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,

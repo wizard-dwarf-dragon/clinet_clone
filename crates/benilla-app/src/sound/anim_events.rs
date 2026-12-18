@@ -16,6 +16,7 @@
 //! fidgets are routed by [`super::creature`], `$AH*` and `$CSS` by [`super::combat`]; any other
 //! tag is trace-logged.
 
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 
 use crate::creature_anim::{held_strike_sound, AnimSoundEvent, CastHold, SpellVisuals};

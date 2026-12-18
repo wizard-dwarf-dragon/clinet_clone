@@ -18,8 +18,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::camera::visibility::NoAutoAabb;
+use bevy::camera::visibility::ViewVisibility;
+use bevy::camera::visibility::Visibility;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
@@ -555,8 +561,8 @@ pub(crate) fn log_blob_vis(
             h.x,
             h.y,
             h.z,
-            inh.get(),
-            view.get(),
+            renderer_feeder::RendererFeeder::inherited_visibility_get(*inh),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*view),
         );
     }
 }
@@ -595,7 +601,7 @@ fn spawn_blob(
         Transform::from_translation(center),
         ModelPart { kind, blend },
         MeshTag(tag),
-        Aabb::from_min_max(mn, mx),
+        renderer_feeder::RendererFeeder::aabb_from_min_max(mn, mx),
         NoAutoAabb,
         // The draw's own identity; the members answer the pick.
         WorldObject {
@@ -838,7 +844,10 @@ mod tests {
         let mesh3d = app.world().get::<Mesh3d>(blob).unwrap().0.clone();
         let meshes = app.world().resource::<Assets<Mesh>>();
         let mesh = meshes.get(&mesh3d).unwrap();
-        assert!(mesh.attribute(ATTRIBUTE_WOW_FADE_SPHERE).is_some());
+        assert!(
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_WOW_FADE_SPHERE)
+                .is_some()
+        );
     }
 
     #[test]
@@ -874,8 +883,13 @@ mod tests {
         let mesh3d = app.world().get::<Mesh3d>(blob).unwrap().0.clone();
         let meshes = app.world().resource::<Assets<Mesh>>();
         let mesh = meshes.get(&mesh3d).unwrap();
-        let spheres = mesh.attribute(ATTRIBUTE_WOW_FADE_SPHERE).unwrap();
-        assert_eq!(spheres.len(), 3);
+        let spheres =
+            renderer_feeder::RendererFeeder::mesh_attribute(mesh, ATTRIBUTE_WOW_FADE_SPHERE)
+                .unwrap();
+        assert_eq!(
+            renderer_feeder::RendererFeeder::vertex_attribute_values_len(spheres),
+            3
+        );
     }
 
     #[test]
@@ -955,12 +969,15 @@ mod tests {
         // Both placements' fade spheres, 3 + 3 vertices.
         let mesh3d = app.world().get::<Mesh3d>(after[0]).unwrap().0.clone();
         let meshes = app.world().resource::<Assets<Mesh>>();
-        let spheres = meshes
-            .get(&mesh3d)
-            .unwrap()
-            .attribute(ATTRIBUTE_WOW_FADE_SPHERE)
-            .unwrap();
-        assert_eq!(spheres.len(), 6);
+        let spheres = renderer_feeder::RendererFeeder::mesh_attribute(
+            meshes.get(&mesh3d).unwrap(),
+            ATTRIBUTE_WOW_FADE_SPHERE,
+        )
+        .unwrap();
+        assert_eq!(
+            renderer_feeder::RendererFeeder::vertex_attribute_values_len(spheres),
+            6
+        );
     }
 
     /// Two fragments at the vertex cap cannot shrink, so the originals stay.

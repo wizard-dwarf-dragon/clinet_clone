@@ -24,24 +24,50 @@
 
 use crate::video::VideoConfig;
 use benilla_world::view::WorldCamera;
-use bevy::{
-    core_pipeline::{core_3d::graph::Core3d, core_3d::graph::Node3d, FullscreenShader},
-    ecs::query::QueryItem,
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::RenderContext,
-        renderer::{RenderDevice, RenderQueue},
-        view::ViewTarget,
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::ComputePassDescriptor;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::view::ViewTarget;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::{ecs::query::QueryItem, prelude::*};
 
 pub(super) struct ExposurePlugin;
 
@@ -70,28 +96,25 @@ impl Plugin for ExposurePlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("exposure.wgsl"),
                 "post/exposure.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<ExposureNode>>(&mut *render_app
             .insert_resource(ExposureShader(shader))
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(
                 Render,
                 prepare_buffers.in_set(RenderSystems::PrepareResources),
-            )
-            .add_render_graph_node::<ViewNodeRunner<ExposureNode>>(Core3d, ExposureLabel)
+            ), Core3d, ExposureLabel)
             // Ahead of everything in `post/` and of FFXGlow: the glow's blur chain is built from
             // the scene, so metering after it would light the room and leave its glow unexposed.
-            .add_render_graph_edges(
-                Core3d,
+            , Core3d,
                 (
                     Node3d::StartMainPassPostProcessing,
                     ExposureLabel,
@@ -154,37 +177,41 @@ fn init_pipeline(
     shader: Res<ExposureShader>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    let meter_layout = BindGroupLayoutDescriptor::new(
+    let meter_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_exposure_meter_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::COMPUTE,
             (
                 // `textureLoad`, so the sample type is unfilterable and no sampler is bound.
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                storage_buffer_sized(false, std::num::NonZeroU64::new(HISTOGRAM_BYTES)),
-                uniform_buffer_sized(false, std::num::NonZeroU64::new(PARAMS_BYTES)),
-                storage_buffer_sized(false, std::num::NonZeroU64::new(STATE_BYTES)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_sized(false, std::num::NonZeroU64::new(HISTOGRAM_BYTES)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, std::num::NonZeroU64::new(PARAMS_BYTES)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_sized(false, std::num::NonZeroU64::new(STATE_BYTES)),
             ),
         ),
     );
-    let apply_layout = BindGroupLayoutDescriptor::new(
+    let apply_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_exposure_apply_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                storage_buffer_read_only_sized(false, std::num::NonZeroU64::new(STATE_BYTES)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, std::num::NonZeroU64::new(STATE_BYTES)),
             ),
         ),
     );
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        ..default()
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                ..default()
+            },
+        );
     let compute = |label: &'static str, entry: &'static str| ComputePipelineDescriptor {
         label: Some(label.into()),
         layout: vec![meter_layout.clone()],
@@ -197,14 +224,12 @@ fn init_pipeline(
         zero_initialize_workgroup_memory: false,
     };
     commands.insert_resource(ExposurePipelines {
-        histogram: pipeline_cache
-            .queue_compute_pipeline(compute("post_exposure_histogram", "cs_histogram")),
-        resolve: pipeline_cache
-            .queue_compute_pipeline(compute("post_exposure_resolve", "cs_resolve")),
-        apply: pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+        histogram: <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&pipeline_cache, compute("post_exposure_histogram", "cs_histogram")),
+        resolve: <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&pipeline_cache, compute("post_exposure_resolve", "cs_resolve")),
+        apply: <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
             label: Some("post_exposure_apply".into()),
             layout: vec![apply_layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
+            vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen),
             fragment: Some(FragmentState {
                 shader: shader.0.clone(),
                 shader_defs: vec![],
@@ -256,7 +281,7 @@ fn prepare_buffers(
             Some(existing) if existing.groups == groups => None,
             _ => {
                 let make = |label: &'static str, size: u64, usage: BufferUsages| {
-                    render_device.create_buffer(&BufferDescriptor {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(&render_device, &BufferDescriptor {
                         label: Some(label),
                         size,
                         usage,
@@ -293,7 +318,12 @@ fn prepare_buffers(
             |b| b,
         );
         if snap {
-            queue.write_buffer(&target.state, 0, bytemuck::cast_slice(&[0.0f32; 4]));
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                &queue,
+                &target.state,
+                0,
+                bytemuck::cast_slice(&[0.0f32; 4]),
+            );
         }
         let params: [f32; 8] = [
             view.ceiling,
@@ -305,9 +335,19 @@ fn prepare_buffers(
             0.0,
             0.0,
         ];
-        queue.write_buffer(&target.params, 0, bytemuck::cast_slice(&params));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &queue,
+            &target.params,
+            0,
+            bytemuck::cast_slice(&params),
+        );
         if snap {
-            queue.write_buffer(&target.histogram, 0, &[0u8; HISTOGRAM_BYTES as usize]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                &queue,
+                &target.histogram,
+                0,
+                &[0u8; HISTOGRAM_BYTES as usize],
+            );
         }
         if let Some(buffers) = buffers {
             commands.entity(entity).insert(buffers);
@@ -335,52 +375,55 @@ impl ViewNode for ExposureNode {
         let pipelines = world.resource::<ExposurePipelines>();
         let cache = world.resource::<PipelineCache>();
         let (Some(histogram), Some(resolve), Some(apply)) = (
-            cache.get_compute_pipeline(pipelines.histogram),
-            cache.get_compute_pipeline(pipelines.resolve),
-            cache.get_render_pipeline(pipelines.apply),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipelines.histogram),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipelines.resolve),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.apply),
         ) else {
             return Ok(());
         };
-        let device = render_context.render_device().clone();
-        let meter_bind = device.create_bind_group(
-            "post_exposure_meter",
-            &cache.get_bind_group_layout(&pipelines.meter_layout),
-            &BindGroupEntries::sequential((
-                target.main_texture_view(),
-                buffers.histogram.as_entire_binding(),
-                buffers.params.as_entire_binding(),
-                buffers.state.as_entire_binding(),
+        let device = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context).clone();
+        let meter_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "post_exposure_meter",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipelines.meter_layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(target),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&buffers.histogram),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&buffers.params),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&buffers.state),
             )),
         );
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         {
             let mut pass =
-                render_context
-                    .command_encoder()
-                    .begin_compute_pass(&ComputePassDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_compute_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &ComputePassDescriptor {
                         label: Some("post_exposure_meter"),
                         timestamp_writes: None,
                     });
-            pass.set_bind_group(0, &meter_bind, &[]);
-            pass.set_pipeline(histogram);
-            pass.dispatch_workgroups(buffers.groups.x, buffers.groups.y, 1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+                &mut pass,
+                0,
+                &meter_bind,
+                &[],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+                &mut pass, histogram,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(&mut pass, buffers.groups.x, buffers.groups.y, 1);
             // One group of 256, one thread per bin: the reduce, the smooth and the clear.
-            pass.set_pipeline(resolve);
-            pass.dispatch_workgroups(1, 1, 1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+                &mut pass, resolve,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(&mut pass, 1, 1, 1);
         }
-        let output = target.post_process_write();
-        let apply_bind = device.create_bind_group(
-            "post_exposure_apply",
-            &cache.get_bind_group_layout(&pipelines.apply_layout),
-            &BindGroupEntries::sequential((
+        let output = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let apply_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "post_exposure_apply",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipelines.apply_layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 output.source,
                 &pipelines.sampler,
-                buffers.state.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&buffers.state),
             )),
         );
-        let mut pass = render_context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                 label: Some("post_exposure_apply"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: output.destination,
@@ -392,11 +435,24 @@ impl ViewNode for ExposureNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "post_exposure_apply");
-        pass.set_pipeline(apply);
-        pass.set_bind_group(0, &apply_bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_exposure_apply");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, apply,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &apply_bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

@@ -6,6 +6,7 @@
 use benilla_assets::{ModelAnimations, ModelSkeleton, PoseSource};
 use bevy::animation::animatable::Animatable;
 use bevy::app::AnimationSystems;
+use bevy::camera::visibility::Visibility;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;

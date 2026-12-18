@@ -27,7 +27,9 @@ impl VisChainOnly for EntityCommands<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::camera::visibility::{InheritedVisibility, Visibility};
+    use bevy::camera::visibility::InheritedVisibility;
+    use bevy::camera::visibility::ViewVisibility;
+    use bevy::camera::visibility::Visibility;
     use bevy::prelude::*;
 
     #[test]

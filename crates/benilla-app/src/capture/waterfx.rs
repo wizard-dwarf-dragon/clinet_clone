@@ -10,6 +10,10 @@
 //! which `formats --example water_here` prints; `WOW_MAP` picks the map), the only rig that
 //! shows bank clipping and sorting against neighbouring water chunks.
 
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
@@ -87,7 +91,15 @@ pub(crate) fn spawn(
     // A flat backdrop 0.15 yd under the surface, so the additive foam reads against a stable tone.
     commands.spawn((
         WaterFxDummy,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(120.0, 120.0).build())),
+        Mesh3d(
+            meshes.add(renderer_feeder::RendererFeeder::plane_mesh_builder_build(
+                &renderer_feeder::RendererFeeder::plane_mesh_builder_size(
+                    renderer_feeder::RendererFeeder::plane3d_mesh(&Plane3d::default()),
+                    120.0,
+                    120.0,
+                ),
+            )),
+        ),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.16, 0.22, 0.26),
             unlit: true,

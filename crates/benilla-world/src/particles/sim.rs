@@ -1,8 +1,14 @@
 use avian3d::prelude::SpatialQuery;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
+use bevy::camera::primitives::Frustum;
+use bevy::camera::primitives::Sphere as CullSphere;
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
 use bevy::camera::Projection;
+use bevy::image::Image;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;
@@ -185,7 +191,7 @@ impl Owners<'_, '_> {
 
     /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
     fn hidden(&self, owner: Entity) -> bool {
-        matches!(self.visibility.get(owner), Ok(v) if !v.get())
+        matches!(self.visibility.get(owner), Ok(v) if !renderer_feeder::RendererFeeder::inherited_visibility_get(*v))
     }
 }
 
@@ -459,8 +465,17 @@ pub(super) fn simulate_particles(
         // The camera the quads face, the LOD measures from and the draw targets: a booth-layered
         // emitter's booth camera, else the world camera.
         let booth = layers
-            .filter(|l| !l.intersects(&RenderLayers::default()))
-            .and_then(|l| booth_cams.iter().find(|(_, _, cl, ..)| cl.intersects(l)));
+            .filter(|l| {
+                !renderer_feeder::RendererFeeder::render_layers_intersects(
+                    l,
+                    &RenderLayers::default(),
+                )
+            })
+            .and_then(|l| {
+                booth_cams.iter().find(|(_, _, cl, ..)| {
+                    renderer_feeder::RendererFeeder::render_layers_intersects(cl, l)
+                })
+            });
         let is_booth = booth.is_some();
         // A frozen scene holds pool and age, pushes no quads, and hides model instances once.
         if scene_frozen(
@@ -504,8 +519,7 @@ pub(super) fn simulate_particles(
                 cam_fwd,
                 farclip,
                 // Lateral planes only: the depth bound is the farclip term.
-                frustum.intersects_sphere(
-                    &CullSphere {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &CullSphere {
                         center: f.center.into(),
                         radius: f.radius,
                     },

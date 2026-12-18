@@ -1,6 +1,7 @@
 //! The select screen's live refresh after [`super::screen`] spawns the tree: row texts, the
 //! locked row highlight, the realm banner, the selected name, button states and the glue booth.
 
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;

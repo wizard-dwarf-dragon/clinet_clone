@@ -26,19 +26,28 @@
 //! corruption seen during the first experiment. Only the private-layer proxy casts.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::entity::EntityHashSet;
-use bevy::light::{
-    CascadeShadowConfigBuilder, DirectionalLight, DirectionalLightShadowMap, NotShadowReceiver,
-    ShadowFilteringMethod,
-};
-use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::pbr::{Material, MaterialPipeline, MaterialPlugin, MeshMaterial3d};
+use bevy::light::CascadeShadowConfigBuilder;
+use bevy::light::DirectionalLight;
+use bevy::light::DirectionalLightShadowMap;
+use bevy::light::NotShadowReceiver;
+use bevy::light::ShadowFilteringMethod;
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::Material;
+use bevy::pbr::MaterialPipeline;
+use bevy::pbr::MaterialPlugin;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
 use bevy::shader::ShaderRef;
 use bevy_adapter::SceneLight;
 
@@ -490,7 +499,10 @@ fn manage_rig(
             let Some(marker) = marker else { continue };
             if marker.had_layers {
                 if let Some(mut layers) = layers {
-                    *layers = layers.clone().without(PLAYER_SHADOW_LAYER);
+                    *layers = renderer_feeder::RendererFeeder::render_layers_without(
+                        layers.clone(),
+                        PLAYER_SHADOW_LAYER,
+                    );
                 }
             } else {
                 commands.entity(entity).remove::<RenderLayers>();
@@ -526,16 +538,15 @@ fn manage_rig(
                     shadow_normal_bias: 0.8,
                     ..default()
                 },
-                CascadeShadowConfigBuilder {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::cascade_shadow_config_builder_build(&CascadeShadowConfigBuilder {
                     num_cascades: 1,
                     minimum_distance: 0.1,
                     maximum_distance: distance,
                     ..default()
-                }
-                .build(),
+                }),
                 Transform::IDENTITY,
                 Visibility::Visible,
-                RenderLayers::layer(PLAYER_SHADOW_LAYER),
+                renderer_feeder::RendererFeeder::render_layers_layer(PLAYER_SHADOW_LAYER),
                 ShadowSun,
             ))
             .id();
@@ -548,13 +559,12 @@ fn manage_rig(
     if rig.cascade_distance != Some(distance) {
         if let Some(sun) = rig.sun {
             commands.entity(sun).insert(
-                CascadeShadowConfigBuilder {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::cascade_shadow_config_builder_build(&CascadeShadowConfigBuilder {
                     num_cascades: 1,
                     minimum_distance: 0.1,
                     maximum_distance: distance,
                     ..default()
-                }
-                .build(),
+                }),
             );
         }
         rig.cascade_distance = Some(distance);
@@ -563,16 +573,25 @@ fn manage_rig(
     for (entity, layers, marker) in &mut cameras {
         if marker.is_some() {
             if let Some(mut layers) = layers {
-                *layers = layers.clone().with(PLAYER_SHADOW_LAYER);
+                *layers = renderer_feeder::RendererFeeder::render_layers_with(
+                    layers.clone(),
+                    PLAYER_SHADOW_LAYER,
+                );
             }
         } else if let Some(mut layers) = layers {
-            *layers = layers.clone().with(PLAYER_SHADOW_LAYER);
+            *layers = renderer_feeder::RendererFeeder::render_layers_with(
+                layers.clone(),
+                PLAYER_SHADOW_LAYER,
+            );
             commands
                 .entity(entity)
                 .insert(ShadowCameraLayer { had_layers: true });
         } else {
             commands.entity(entity).insert((
-                RenderLayers::default().with(PLAYER_SHADOW_LAYER),
+                renderer_feeder::RendererFeeder::render_layers_with(
+                    RenderLayers::default(),
+                    PLAYER_SHADOW_LAYER,
+                ),
                 ShadowCameraLayer { had_layers: false },
             ));
         }
@@ -636,7 +655,7 @@ pub(crate) fn spawn_solid_caster(
             MeshMaterial3d(material),
             Transform::IDENTITY,
             Visibility::Visible,
-            RenderLayers::layer(PLAYER_SHADOW_LAYER),
+            renderer_feeder::RendererFeeder::render_layers_layer(PLAYER_SHADOW_LAYER),
             NoFrustumCulling,
             NotShadowReceiver,
             ShadowCaster,
@@ -662,11 +681,14 @@ pub(crate) fn append_triangles(
 /// Take a caster mesh's own buffers so a rebuild reuses their allocations. The mesh is left
 /// attribute-less until [`restore_mesh_buffers`] puts them back.
 pub(crate) fn take_mesh_buffers(mesh: &mut Mesh) -> (Vec<[f32; 3]>, Vec<u32>) {
-    let mut positions = match mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION) {
+    let mut positions = match renderer_feeder::RendererFeeder::mesh_remove_attribute(
+        &mut *mesh,
+        Mesh::ATTRIBUTE_POSITION,
+    ) {
         Some(bevy::mesh::VertexAttributeValues::Float32x3(values)) => values,
         _ => Vec::new(),
     };
-    let mut indices = match mesh.remove_indices() {
+    let mut indices = match renderer_feeder::RendererFeeder::mesh_remove_indices(&mut *mesh) {
         Some(Indices::U32(values)) => values,
         _ => Vec::new(),
     };
@@ -676,17 +698,25 @@ pub(crate) fn take_mesh_buffers(mesh: &mut Mesh) -> (Vec<[f32; 3]>, Vec<u32>) {
 }
 
 pub(crate) fn restore_mesh_buffers(mesh: &mut Mesh, positions: Vec<[f32; 3]>, indices: Vec<u32>) {
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut *mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut *mesh, Indices::U32(indices));
 }
 
 pub(crate) fn empty_shadow_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_indices(Indices::U32(Vec::new()));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        Vec::<[f32; 3]>::new(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(Vec::new()));
     mesh
 }
 
@@ -694,13 +724,21 @@ pub(crate) fn empty_shadow_mesh() -> Mesh {
 /// alpha-tested prepass fragment samples the leaf sheet at these UVs. The mesh MUST declare UV_0
 /// (even empty) so Bevy's prepass specializer sets `VERTEX_UVS_A` and the fragment's `in.uv` exists.
 pub(crate) fn empty_cutout_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
-    mesh.insert_indices(Indices::U32(Vec::new()));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        Vec::<[f32; 3]>::new(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_UV_0,
+        Vec::<[f32; 2]>::new(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(Vec::new()));
     mesh
 }
 

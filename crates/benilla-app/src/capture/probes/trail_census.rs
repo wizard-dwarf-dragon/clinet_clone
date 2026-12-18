@@ -12,6 +12,7 @@
 //! the lift's travel shows whether the spread grows. How to run it: `docs/upstream/CONTRIBUTING.md`,
 //! "Running it unattended".
 
+use bevy::camera::visibility::ViewVisibility;
 use bevy::prelude::*;
 
 use super::ProbeClock;
@@ -111,7 +112,7 @@ fn fire_trail_census(
                  world_dy={:5.2} world_ext={:5.2} deck_ext={:5.2}",
                 trail.bone(),
                 trail.edge_lifetime(),
-                vis.map_or('-', |v| if v.get() { '1' } else { '0' }),
+                vis.map_or('-', |v| if <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*v) { '1' } else { '0' }),
                 w_ext.y,
                 w_ext.max_element(),
                 d_ext.max_element(),

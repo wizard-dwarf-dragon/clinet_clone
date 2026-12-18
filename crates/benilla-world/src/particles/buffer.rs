@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use bevy::asset::AssetId;
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 use formats::{ModelBlend, ParticleBlend};

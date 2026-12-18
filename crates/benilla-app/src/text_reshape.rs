@@ -40,6 +40,7 @@ fn reshape_emptied_text_roots(
 #[cfg(test)]
 pub(crate) mod harness {
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::image::Image;
     use bevy::image::TextureAtlasLayout;
     use bevy::prelude::*;
     use bevy::text::{
@@ -167,6 +168,7 @@ pub(crate) mod harness {
 mod tests {
     use super::harness::{resize_frame, shape, text_app};
     use bevy::prelude::*;
+
     use bevy::text::ComputedTextBlock;
 
     /// The root's text plus one `TextSpan`, the shape of every coloured string.

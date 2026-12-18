@@ -48,32 +48,62 @@
 //! sky.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::camera::Camera;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::binding_types::{
-    texture_2d, texture_depth_2d, texture_depth_2d_multisampled, texture_storage_2d, uniform_buffer,
-};
-use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, StorageTextureAccess, Texture, TextureAspect, TextureDimension,
-    TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, TextureViewId, UniformBuffer,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::BufferId;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::ComputePassDescriptor;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::Texture;
+use bevy::render::render_resource::TextureAspect;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureId;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
+use bevy::render::render_resource::TextureViewId;
+use bevy::render::render_resource::UniformBuffer;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::view::ExtractedView;
+use bevy::render::view::Msaa;
+use bevy::render::view::ViewDepthTexture;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
 use bevy::shader::ShaderDefVal;
 
 use super::world_view::{
@@ -165,7 +195,7 @@ fn mip_count(size: UVec2) -> u32 {
 /// never needed the farthest at all. Apart, the nearest is read as before and the farthest only on
 /// the steps where the ray is behind a tile's nearest surface.
 fn hiz_image(size: UVec2, mips: u32) -> Image {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: size.x.max(1),
             height: size.y.max(1),
@@ -201,7 +231,7 @@ fn hiz_image(size: UVec2, mips: u32) -> Image {
 /// behind every pixel, written by the seed inside the water's rectangle. Created without data, which
 /// wgpu zero-initialises, and 0 reads as unknown. `COPY_SRC` for `WOW_DEPTH`, which reads it back.
 fn lin_image(size: UVec2) -> Image {
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: size.x.max(1),
             height: size.y.max(1),
@@ -225,7 +255,7 @@ fn drive_hiz(
     let Ok(camera) = cameras.single() else {
         return;
     };
-    let Some(px) = camera.physical_target_size() else {
+    let Some(px) = renderer_feeder::RendererFeeder::camera_physical_target_size(camera) else {
         return;
     };
     // **Previous power of two, deliberately.** Every level is then exactly half the one above, so
@@ -356,7 +386,7 @@ impl HizPipelines {
     /// unrolls.
     fn queue_seed(&mut self, cache: &PipelineCache, samples: u32) {
         let multisampled = samples > 1;
-        let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(cache, ComputePipelineDescriptor {
             label: Some("hiz_seed".into()),
             layout: vec![if multisampled {
                 self.seed_ms_layout.clone()
@@ -409,13 +439,16 @@ struct SeedKey {
 
 /// One single-level 2D view of a pyramid, for a reduce target or a storage write.
 fn level_view(texture: &Texture, level: u32) -> TextureView {
-    texture.create_view(&TextureViewDescriptor {
-        label: Some("hiz_level"),
-        dimension: Some(TextureViewDimension::D2),
-        base_mip_level: level,
-        mip_level_count: Some(1),
-        ..default()
-    })
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(
+        texture,
+        &TextureViewDescriptor {
+            label: Some("hiz_level"),
+            dimension: Some(TextureViewDimension::D2),
+            base_mip_level: level,
+            mip_level_count: Some(1),
+            ..default()
+        },
+    )
 }
 
 /// Render world, after the parameters: (re)build the pyramid's level views and reduce bind groups,
@@ -436,13 +469,22 @@ fn prepare_hiz_bindings(
         return;
     };
     let (Some(near), Some(far), Some(lin)) = (
-        images.get(&hiz.image),
-        images.get(&hiz.far),
-        images.get(&hiz.lin),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images, &hiz.image,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images, &hiz.far,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images, &hiz.lin,
+        ),
     ) else {
         return;
     };
-    let pyramid = (near.texture.id(), far.texture.id());
+    let pyramid = (
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&near.texture),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&far.texture),
+    );
     if bindings.pyramid != Some(pyramid) {
         let levels: Vec<_> = (0..near.mip_level_count.min(far.mip_level_count))
             .map(|level| {
@@ -452,14 +494,13 @@ fn prepare_hiz_bindings(
                 )
             })
             .collect();
-        let layout = cache.get_bind_group_layout(&pipes.reduce_layout);
+        let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, &pipes.reduce_layout);
         let reduce: Vec<_> = levels
             .windows(2)
             .map(|above| {
-                device.create_bind_group(
-                    "hiz_reduce_bind",
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "hiz_reduce_bind",
                     &layout,
-                    &BindGroupEntries::with_indices(((1, &above[0].0), (3, &above[0].1))),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices(((1, &above[0].0), (3, &above[0].1))),
                 )
             })
             .collect();
@@ -476,43 +517,59 @@ fn prepare_hiz_bindings(
     }
     // The view's own depth, bindable once `depth` has asked for it; its sample count picks the
     // seed's layout.
-    let Some(depth) = views
-        .single()
-        .ok()
-        .filter(|d| d.texture.usage().contains(TextureUsages::TEXTURE_BINDING))
-    else {
+    let Some(depth) = views.single().ok().filter(|d| {
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(&d.texture),
+            TextureUsages::TEXTURE_BINDING,
+        )
+    }) else {
         return;
     };
     let (Some(buffer), Some(params_binding), Some(level0)) = (
-        params.uniform.buffer(),
-        params.uniform.binding(),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_buffer(
+            &params.uniform,
+        ),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(
+            &params.uniform,
+        ),
         bindings.levels.first(),
     ) else {
         return;
     };
     let key = SeedKey {
-        source: depth.texture.id(),
+        source: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+            &depth.texture,
+        ),
         pyramid,
-        lin: lin.texture_view.id(),
-        params: buffer.id(),
+        lin: <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+            &lin.texture_view,
+        ),
+        params: <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(buffer),
     };
     if bindings.seed_key == Some(key) {
         return;
     }
-    let source_view = depth.texture.create_view(&TextureViewDescriptor {
-        label: Some("hiz_view_depth"),
-        aspect: TextureAspect::DepthOnly,
-        ..default()
-    });
-    let (layout, source) = if depth.texture.sample_count() > 1 {
-        (&pipes.seed_ms_layout, 1)
-    } else {
-        (&pipes.seed_layout, 0)
-    };
-    let seed = device.create_bind_group(
-        "hiz_seed_bind",
-        &cache.get_bind_group_layout(layout),
-        &BindGroupEntries::with_indices((
+    let source_view =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(
+            &depth.texture,
+            &TextureViewDescriptor {
+                label: Some("hiz_view_depth"),
+                aspect: TextureAspect::DepthOnly,
+                ..default()
+            },
+        );
+    let (layout, source) =
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+            &depth.texture,
+        ) > 1
+        {
+            (&pipes.seed_ms_layout, 1)
+        } else {
+            (&pipes.seed_layout, 0)
+        };
+    let seed = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "hiz_seed_bind",
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, layout),
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
             (source, &source_view),
             (2, &level0.0),
             (3, &level0.1),
@@ -535,44 +592,50 @@ fn init_hiz_pipelines(
     // reads binding 0, the multisampled one binding 1. No sampler at all: every read is a
     // `textureLoad`, every write a `textureStore`.
     let seed_entries = |source| {
-        BindGroupLayoutEntries::with_indices(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::COMPUTE,
             (
                 source,
                 (
                     2,
-                    texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 ),
                 (
                     3,
-                    texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 ),
                 (
                     4,
-                    texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 ),
-                (5, uniform_buffer::<SeedParams>(false)),
+                (5, <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<SeedParams>(false)),
             ),
         )
     };
     let seed_layout =
-        BindGroupLayoutDescriptor::new("hiz_seed_layout", &seed_entries((0, texture_depth_2d())));
-    let seed_ms_layout = BindGroupLayoutDescriptor::new(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
+            "hiz_seed_layout",
+            &seed_entries((
+                0,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d(),
+            )),
+        );
+    let seed_ms_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "hiz_seed_ms_layout",
-        &seed_entries((1, texture_depth_2d_multisampled())),
+        &seed_entries((1, <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d_multisampled())),
     );
-    let reduce_layout = BindGroupLayoutDescriptor::new(
+    let reduce_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "hiz_reduce_layout",
-        &BindGroupLayoutEntries::with_indices(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
             ShaderStages::FRAGMENT,
             (
                 (
                     1,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
                 (
                     3,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
             ),
         ),
@@ -585,10 +648,10 @@ fn init_hiz_pipelines(
             write_mask: ColorWrites::RED,
         })
     };
-    let reduce = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let reduce = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
         label: Some("hiz_reduce".into()),
         layout: vec![reduce_layout.clone()],
-        vertex: fullscreen_shader.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen_shader),
         fragment: Some(FragmentState {
             shader: asset_server.load("embedded://benilla_water/shaders/hiz_reduce.wgsl"),
             shader_defs: vec![],
@@ -636,8 +699,14 @@ fn prepare_hiz_seed(
     let (Some(mut pipes), Ok((view, camera, msaa))) = (pipes, views.single()) else {
         return;
     };
-    if pipes.seed(msaa.samples()).is_none() {
-        pipes.queue_seed(&cache, msaa.samples());
+    if pipes
+        .seed(<active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa))
+        .is_none()
+    {
+        pipes.queue_seed(
+            &cache,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(msaa),
+        );
     }
     let (Some(src), true) = (camera.physical_target_size, hiz.is_some()) else {
         return;
@@ -663,17 +732,24 @@ fn prepare_hiz_seed(
         rect_tiles(lin_min, lin_max, src, dst)
     };
     let orthographic = view.clip_from_view.w_axis.w != 0.0;
-    params.uniform.set(SeedParams {
-        src_size: src,
-        dst_size: dst,
-        lin_min,
-        lin_max,
-        tile_origin,
-        write_hiz: if pyramid { SEED_WRITE_HIZ } else { 0 }
-            | if orthographic { SEED_ORTHOGRAPHIC } else { 0 },
-        near: view.clip_from_view.w_axis.z,
-    });
-    params.uniform.write_buffer(&device, &queue);
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_set(
+        &mut params.uniform,
+        SeedParams {
+            src_size: src,
+            dst_size: dst,
+            lin_min,
+            lin_max,
+            tile_origin,
+            write_hiz: if pyramid { SEED_WRITE_HIZ } else { 0 }
+                | if orthographic { SEED_ORTHOGRAPHIC } else { 0 },
+            near: view.clip_from_view.w_axis.z,
+        },
+    );
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_write_buffer(
+        &mut params.uniform,
+        &device,
+        &queue,
+    );
     params.tiles = tiles;
     params.pyramid = pyramid;
     params.ready = true;
@@ -695,7 +771,7 @@ impl Node for WaterHizNode {
             return Ok(());
         };
         if !(linear_depth_wanted(world)
-            && serves_world_view(world, graph.view_entity(), Visit::Pyramid))
+            && serves_world_view(world, <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph), Visit::Pyramid))
         {
             return Ok(());
         }
@@ -714,27 +790,36 @@ impl Node for WaterHizNode {
             return Ok(());
         };
         let (Some(gpu), Some(gpu_far), Some(gpu_lin)) = (
-            images.get(&hiz.image),
-            images.get(&hiz.far),
-            images.get(&hiz.lin),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images, &hiz.image,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images, &hiz.far,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images, &hiz.lin,
+            ),
         ) else {
             return Ok(());
         };
         // **The view's own depth, complete after the opaque pass** — see the module doc. Not
         // bindable yet on the frame the style arms: that frame is skipped.
         let Some(view_depth) = world
-            .get::<ViewDepthTexture>(graph.view_entity())
-            .filter(|d| d.texture.usage().contains(TextureUsages::TEXTURE_BINDING))
+            .get::<ViewDepthTexture>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph))
+            .filter(|d| <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usages_contains(&<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_usage(&d.texture), TextureUsages::TEXTURE_BINDING))
         else {
             return Ok(());
         };
-        let samples = view_depth.texture.sample_count();
+        let samples =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(
+                &view_depth.texture,
+            );
         let seed_pipeline = pipes
             .seed(samples)
-            .and_then(|id| cache.get_compute_pipeline(id));
+            .and_then(|id| <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, id));
         // The reduce chain only when the pyramid is built; a seed without it would leave mip 0
         // ahead of the levels below it.
-        let reduce_pipeline = cache.get_render_pipeline(pipes.reduce);
+        let reduce_pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipes.reduce);
         let (Some(seed_pipeline), true) =
             (seed_pipeline, !params.pyramid || reduce_pipeline.is_some())
         else {
@@ -743,8 +828,12 @@ impl Node for WaterHizNode {
         // **Sizes as the parameters say, or skip the frame**: a resize reaches the view's depth,
         // the parameters and the rebuilt images on different frames, and the seed's integer
         // footprint is exact only for the sizes it was given.
-        let p = params.uniform.get();
-        let depth_size = view_depth.texture.size();
+        let p = <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_get(
+            &params.uniform,
+        );
+        let depth_size = <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_size(
+            &view_depth.texture,
+        );
         let src = UVec2::new(depth_size.width, depth_size.height);
         if src != p.src_size
             || UVec2::new(gpu.size.width, gpu.size.height) != p.dst_size
@@ -755,9 +844,23 @@ impl Node for WaterHizNode {
         // **Bound as built, or skip the frame**: the seed's group must bind this frame's view
         // depth, pyramids and linear depth, and the levels these pyramids.
         let built = bindings.seed_key.is_some_and(|k| {
-            k.source == view_depth.texture.id()
-                && k.pyramid == (gpu.texture.id(), gpu_far.texture.id())
-                && k.lin == gpu_lin.texture_view.id()
+            k.source
+                == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                    &view_depth.texture,
+                )
+                && k.pyramid
+                    == (
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                            &gpu.texture,
+                        ),
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                            &gpu_far.texture,
+                        ),
+                    )
+                && k.lin
+                    == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+                        &gpu_lin.texture_view,
+                    )
         });
         let Some(seed_bind) = bindings.seed.as_ref().filter(|_| built) else {
             return Ok(());
@@ -765,23 +868,29 @@ impl Node for WaterHizNode {
 
         // `render/water_hiz_seed` and `render/water_hiz_reduce` (one per level, summed) on Vulkan
         // and DX12: the perf journal's `gpu_water`.
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
 
         // The linear depth, and mip 0 of both pyramids when they are built: one compute pass over
         // the pyramid's texels, or over the rectangle's alone.
         {
             let mut pass =
-                render_context
-                    .command_encoder()
-                    .begin_compute_pass(&ComputePassDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_compute_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &ComputePassDescriptor {
                         label: Some("hiz_seed"),
                         timestamp_writes: None,
                     });
-            let timed = diagnostics.pass_span(&mut pass, "water_hiz_seed");
-            pass.set_pipeline(seed_pipeline);
-            pass.set_bind_group(0, seed_bind, &[]);
-            pass.dispatch_workgroups(params.tiles.x.div_ceil(8), params.tiles.y.div_ceil(8), 1);
-            timed.end(&mut pass);
+            let timed = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_compute_pass(&diagnostics, &mut pass, "water_hiz_seed");
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+                &mut pass,
+                seed_pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+                &mut pass,
+                0,
+                seed_bind,
+                &[],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(&mut pass, params.tiles.x.div_ceil(8), params.tiles.y.div_ceil(8), 1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_compute_pass(timed, &mut pass);
         }
 
         let Some(reduce_pipeline) = reduce_pipeline.filter(|_| params.pyramid) else {
@@ -797,18 +906,22 @@ impl Node for WaterHizNode {
                     ops: Operations::default(),
                 })
             };
-            let mut p = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+            let mut p = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
                 label: Some("hiz_level"),
                 color_attachments: &[attach(&views.0), attach(&views.1)],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let timed = diagnostics.pass_span(&mut p, "water_hiz_reduce");
-            p.set_render_pipeline(reduce_pipeline);
-            p.set_bind_group(0, bind, &[]);
-            p.draw(0..3, 0..1);
-            timed.end(&mut p);
+            let timed = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut p, "water_hiz_reduce");
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut p, reduce_pipeline);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut p, 0, bind, &[]);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(
+                &mut p,
+                0..3,
+                0..1,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(timed, &mut p);
         }
         Ok(())
     }
@@ -851,7 +964,7 @@ pub(super) fn register(app: &mut App) {
         return;
     };
 
-    render_app
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, WaterHizNode>(&mut *render_app
         .init_resource::<HizSeedParams>()
         .init_resource::<HizBindings>()
         .add_systems(bevy::render::RenderStartup, init_hiz_pipelines)
@@ -861,12 +974,10 @@ pub(super) fn register(app: &mut App) {
                 prepare_hiz_seed.in_set(RenderSystems::PrepareResources),
                 prepare_hiz_bindings.in_set(RenderSystems::PrepareBindGroups),
             ),
-        )
-        .add_render_graph_node::<WaterHizNode>(Core3d, WaterHizLabel)
+        ), Core3d, WaterHizLabel)
         // After the opaque world has written the view's depth, before the water is drawn — the
         // same window `scene_color` snapshots the colour in.
-        .add_render_graph_edges(Core3d, (Node3d::MainTransmissivePass, WaterHizLabel))
-        .add_render_graph_edges(Core3d, (WaterHizLabel, Node3d::MainTransparentPass));
+        , Core3d, (Node3d::MainTransmissivePass, WaterHizLabel)), Core3d, (WaterHizLabel, Node3d::MainTransparentPass));
 }
 
 #[cfg(test)]

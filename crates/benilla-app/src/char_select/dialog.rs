@@ -6,6 +6,8 @@ use benilla_ui::widget::EditBoxState;
 use bevy::input::keyboard::KeyboardInput;
 
 use crate::textinput::{self, HostClipboard};
+use bevy::camera::visibility::Visibility;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 
 use crate::glue::art::{tc_rect, GlueArt, GOLD};

@@ -20,6 +20,7 @@
 //!
 //! Armed only while the window reports no cursor, so a person's pointer always wins.
 
+use bevy::camera::Camera;
 use bevy::prelude::*;
 use bevy::window::Window;
 
@@ -127,9 +128,12 @@ impl LockedAim {
     ) -> Option<Vec2> {
         let (part, local) = self.held?;
         let gt = transform_of(part)?;
-        camera
-            .world_to_viewport(cam_tf, gt.transform_point(local))
-            .ok()
+        renderer_feeder::RendererFeeder::camera_world_to_viewport(
+            camera,
+            cam_tf,
+            gt.transform_point(local),
+        )
+        .ok()
     }
 
     /// Holds the first hit and never another. The caller gates on the mode, which keeps this

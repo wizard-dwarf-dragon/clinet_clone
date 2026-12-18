@@ -13,6 +13,7 @@
 //! the opaque guard), which never appear in the records.
 
 use bevy::prelude::*;
+use bevy::shader::Shader;
 use render_records::{
     Blend, EmissionBloom, EmissionMask, FogColor, MaterialData, UvSource, VertexColors, Wind,
 };
@@ -133,13 +134,12 @@ pub fn wgsl() -> String {
 
 /// Register the generated module so `#import benilla::surface_bits` resolves.
 pub fn register(app: &mut App) {
-    let handle = app
-        .world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .add(Shader::from_wgsl(
+    let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
             wgsl(),
             "benilla_assets/generated/surface_bits.wgsl",
-        ));
+        ),
+    );
     // A library the shaders import, alive for the whole run (as `load_shader_library!` does).
     std::mem::forget(handle);
 }

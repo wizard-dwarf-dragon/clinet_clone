@@ -60,7 +60,8 @@ trait SameBuffer {
 
 impl SameBuffer for Buffer {
     fn same(&self, other: &Self) -> bool {
-        self.id() == other.id()
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(self)
+            == <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(other)
     }
 }
 

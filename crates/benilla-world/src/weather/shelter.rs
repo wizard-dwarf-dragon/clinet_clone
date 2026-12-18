@@ -37,9 +37,12 @@ use std::sync::Arc;
 
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::renderer::RenderQueue;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use crate::lighting::{MonkeyFrame, SharedLightBuffer};
 use crate::view::WorldCamera;
@@ -506,7 +509,8 @@ fn upload_shelter(
     };
     if last.1 != data.header {
         last.1 = data.header;
-        queue.write_buffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            &queue,
             &buffer.0,
             region_offset(),
             bytemuck::cast_slice(&data.header),
@@ -522,7 +526,8 @@ fn upload_shelter(
     };
     last.0 = data.generation;
     let words = &data.cells[lo * GRID..hi * GRID];
-    queue.write_buffer(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+        &queue,
         &buffer.0,
         region_offset() + (HEADER_ROWS * 16 + lo * GRID * 4) as u64,
         bytemuck::cast_slice(words),

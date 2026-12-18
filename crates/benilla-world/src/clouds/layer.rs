@@ -7,18 +7,29 @@
 //! Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::Visibility;
 use bevy::camera::Projection;
 use bevy::image::Image;
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-};
+use bevy::mesh::Indices;
+use bevy::mesh::Mesh;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::PrimitiveTopology;
+use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MaterialExtension;
+use bevy::pbr::MaterialExtensionKey;
+use bevy::pbr::MaterialExtensionPipeline;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
-use bevy::render::render_resource::{
-    AsBindGroup, Buffer, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    TextureDimension, TextureFormat,
-};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
 use bevy::shader::ShaderRef;
 
 use crate::dev_state::DebugState;
@@ -30,28 +41,35 @@ use super::kernel::COLS;
 /// The cloud dome material: the kernel's colored texels, blended premultiplied in gamma.
 pub type CloudMaterial = ExtendedMaterial<StandardMaterial, CloudExt>;
 
-/// The colored cloud texture. The color math is CPU-side as in the reference, so the texels are
-/// raw gamma bytes in a non-sRGB texture.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-#[bind_group_data(CloudFxKey)]
-pub struct CloudExt {
-    /// The colored tile, alpha the coverage, re-uploaded each regen (`0x58ac70`).
-    #[texture(100)]
-    #[sampler(101)]
-    pub(crate) texels: Handle<Image>,
-    /// MONKEY (sky): `x` the sky tier (detail at 2), `y` reserved (0; the clock is
-    /// [`Self::clock`]), `zw` the unit direction toward the glow body on the sheet
-    /// ([`update_cloud_fx`]).
-    #[uniform(102)]
-    pub(crate) fx: Vec4,
-    /// MONKEY (sky): the Light.dbc cloud sun colour (`rgb`, gamma) and the march strength (`w`).
-    #[uniform(102)]
-    pub(crate) lit: Vec4,
-    /// MONKEY (polish): the shared sky clock ([`crate::sky_fx::SkyClockBuffer`]), outside the
-    /// uniform so the drift never rewrites the material.
-    #[storage(103, read_only, buffer)]
-    pub(crate) clock: Buffer,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod cloud_ext {
+    use super::*;
+
+    /// The colored cloud texture. The color math is CPU-side as in the reference, so the texels are
+    /// raw gamma bytes in a non-sRGB texture.
+    #[derive(Asset, AsBindGroup, Clone, TypePath)]
+    #[bind_group_data(CloudFxKey)]
+    pub struct CloudExt {
+        /// The colored tile, alpha the coverage, re-uploaded each regen (`0x58ac70`).
+        #[texture(100)]
+        #[sampler(101)]
+        pub(crate) texels: Handle<Image>,
+        /// MONKEY (sky): `x` the sky tier (detail at 2), `y` reserved (0; the clock is
+        /// [`Self::clock`]), `zw` the unit direction toward the glow body on the sheet
+        /// ([`update_cloud_fx`]).
+        #[uniform(102)]
+        pub(crate) fx: Vec4,
+        /// MONKEY (sky): the Light.dbc cloud sun colour (`rgb`, gamma) and the march strength (`w`).
+        #[uniform(102)]
+        pub(crate) lit: Vec4,
+        /// MONKEY (polish): the shared sky clock ([`crate::sky_fx::SkyClockBuffer`]), outside the
+        /// uniform so the drift never rewrites the material.
+        #[storage(103, read_only, buffer)]
+        pub(crate) clock: Buffer,
+    }
 }
+pub use cloud_ext::CloudExt;
 
 /// MONKEY (sky): the pipeline key: High compiles `SKY_FX_CLOUDS` into `cloud.wgsl`; the Standard
 /// tier draws the kernel's texels with nothing added.
@@ -163,15 +181,27 @@ fn cloud_dome_mesh() -> Mesh {
             indices.extend_from_slice(&[a, b, c, c, b, d]);
         }
     }
-    let mut mesh = Mesh::new(
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_NORMAL,
+        normals,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(&mut mesh, Mesh::ATTRIBUTE_UV_0, uvs);
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_COLOR,
+        colors,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(indices));
     mesh
 }
 
@@ -185,7 +215,7 @@ pub(super) fn setup_cloud_layer(
     let Some(clock) = clock else {
         return;
     };
-    let image = images.add(Image::new(
+    let image = images.add(renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width: COLS as u32,
             height: COLS as u32,
@@ -354,16 +384,19 @@ mod tests {
     #[test]
     fn dome_matches_the_reference_build() {
         let mesh = cloud_dome_mesh();
-        assert_eq!(mesh.count_vertices(), 192);
-        let Some(Indices::U32(idx)) = mesh.indices() else {
+        assert_eq!(
+            renderer_feeder::RendererFeeder::mesh_count_vertices(&mesh),
+            192
+        );
+        let Some(Indices::U32(idx)) = renderer_feeder::RendererFeeder::mesh_indices(&mesh) else {
             panic!("u32 indices")
         };
         assert_eq!(idx.len(), 11 * AZ_STEPS * 6); // 11 strips × 32 tris
-        let pos = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let pos = renderer_feeder::RendererFeeder::vertex_attribute_values_as_float3(
+            renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_POSITION)
+                .unwrap(),
+        )
+        .unwrap();
         // Unit radius everywhere; the pole points straight up and the rim sits at y = 0.
         for p in pos {
             let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
@@ -379,18 +412,18 @@ mod tests {
     #[test]
     fn the_cloud_law_inverts_the_dome() {
         let mesh = cloud_dome_mesh();
-        let pos = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let pos = renderer_feeder::RendererFeeder::vertex_attribute_values_as_float3(
+            renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_POSITION)
+                .unwrap(),
+        )
+        .unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
-            mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_UV_0)
         else {
             panic!("uv0");
         };
         let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            renderer_feeder::RendererFeeder::mesh_attribute(&mesh, Mesh::ATTRIBUTE_COLOR)
         else {
             panic!("colors");
         };

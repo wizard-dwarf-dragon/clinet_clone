@@ -5,6 +5,11 @@
 use avian3d::prelude::RigidBody;
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use benilla_assets::WorldAssets;
@@ -597,7 +602,10 @@ pub(super) fn attach_entity_visuals(
             let idle_aabb = dm.and_then(|m| m.animations.as_ref()).and_then(|a| {
                 let clip = a.first_seq.and_then(|i| a.clips.get(i))?;
                 (clip.bounds_max.cmpgt(clip.bounds_min).all()).then(|| {
-                    bevy::camera::primitives::Aabb::from_min_max(clip.bounds_min, clip.bounds_max)
+                    renderer_feeder::RendererFeeder::aabb_from_min_max(
+                        clip.bounds_min,
+                        clip.bounds_max,
+                    )
                 })
             });
             // The body's election bound: in a sealed WMO room the reference submits no outdoor
@@ -608,7 +616,9 @@ pub(super) fn attach_entity_visuals(
                 .and_then(|m| m.animations.as_ref())
                 .and_then(|a| a.idle_clip())
                 .filter(|c| c.bounds_max.cmpgt(c.bounds_min).all())
-                .map(|c| bevy::camera::primitives::Aabb::from_min_max(c.bounds_min, c.bounds_max))
+                .map(|c| {
+                    renderer_feeder::RendererFeeder::aabb_from_min_max(c.bounds_min, c.bounds_max)
+                })
                 .or_else(|| union_aabb(model.unwrap_or_default().iter().filter_map(|p| p.aabb)));
             if let Some(aabb) = election_bound {
                 commands.entity(entity).try_insert(super::ModelBound(aabb));
@@ -882,12 +892,15 @@ fn union_aabb(
 ) -> Option<bevy::camera::primitives::Aabb> {
     let mut boxes = boxes;
     let first = boxes.next()?;
-    let (mut min, mut max) = (first.min(), first.max());
+    let (mut min, mut max) = (
+        renderer_feeder::RendererFeeder::aabb_min(&first),
+        renderer_feeder::RendererFeeder::aabb_max(&first),
+    );
     for b in boxes {
-        min = min.min(b.min());
-        max = max.max(b.max());
+        min = min.min(renderer_feeder::RendererFeeder::aabb_min(&b));
+        max = max.max(renderer_feeder::RendererFeeder::aabb_max(&b));
     }
-    Some(bevy::camera::primitives::Aabb::from_min_max(
+    Some(renderer_feeder::RendererFeeder::aabb_from_min_max(
         Vec3::from(min),
         Vec3::from(max),
     ))
@@ -924,9 +937,11 @@ mod tests {
                 spine_bone: None,
                 head_bone: None,
             },
-            inverse_bindposes: Some(
-                ibps.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])),
-            ),
+            inverse_bindposes: Some(ibps.add(
+                renderer_feeder::RendererFeeder::skinned_mesh_inverse_bindposes_from_vec(vec![
+                    Mat4::IDENTITY,
+                ]),
+            )),
             ..super::super::display::empty_shell()
         }
     }

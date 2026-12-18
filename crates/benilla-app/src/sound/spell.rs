@@ -5,6 +5,7 @@
 //! reaped by [`SpellKitSound::StopHold`] as the reference kills the effect's sound at `0x614150`.
 
 use bevy::ecs::entity::EntityHashMap;
+use bevy::prelude::Camera3d;
 use bevy::prelude::*;
 
 use crate::creature_anim::SpellKitSound;

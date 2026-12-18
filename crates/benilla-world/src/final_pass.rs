@@ -7,12 +7,14 @@
 //! the first draw of that camera's main pass. A `Skip` camera whose final pass never ran presents
 //! a target nothing wrote, which is why `$WOW_NO_FFX` keeps the combine.
 
-use bevy::camera::{CameraOutputMode, Viewport};
+use bevy::camera::CameraOutputMode;
+use bevy::camera::Viewport;
 use bevy::color::LinearRgba;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::render_resource::{
-    Operations, RenderPassColorAttachment, TextureFormat, TextureView,
-};
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureView;
 use bevy::render::view::ViewTarget;
 
 /// One final pass's source and destination for one view: [`Self::format`] at prepare for the
@@ -30,8 +32,8 @@ impl<'a> FinalPassTarget<'a> {
     /// The format the final pass renders in, which its pipeline is specialised on.
     pub fn format(output_mode: &CameraOutputMode, target: &ViewTarget) -> TextureFormat {
         match output_mode {
-            CameraOutputMode::Skip => target.out_texture_view_format(),
-            CameraOutputMode::Write { .. } => target.main_texture_format(),
+            CameraOutputMode::Skip => <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_out_texture_view_format(target),
+            CameraOutputMode::Write { .. } => <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_format(target),
         }
     }
 
@@ -40,12 +42,12 @@ impl<'a> FinalPassTarget<'a> {
     pub fn resolve(camera: &'a ExtractedCamera, target: &'a ViewTarget) -> Self {
         match camera.output_mode {
             CameraOutputMode::Skip => Self {
-                source: target.main_texture_view(),
-                destination: target.out_texture_color_attachment(Some(LinearRgba::NONE)),
+                source: <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(target),
+                destination: <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_out_texture_color_attachment(target, Some(LinearRgba::NONE)),
                 scissor: camera.viewport.as_ref(),
             },
             CameraOutputMode::Write { .. } => {
-                let post = target.post_process_write();
+                let post = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
                 Self {
                     source: post.source,
                     destination: RenderPassColorAttachment {

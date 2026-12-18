@@ -25,7 +25,8 @@ use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
-use bevy::render::{RenderApp, RenderStartup};
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
 
 /// Install the handler on the render device once it exists.
 pub(crate) struct GpuErrorPlugin;
@@ -52,9 +53,11 @@ fn install_handler(device: Res<RenderDevice>) {
         return;
     }
     let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Seen::default()));
-    device
-        .wgpu_device()
-        .on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::device_on_uncaptured_error(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_wgpu_device(
+            &device,
+        ),
+        Arc::new(move |err: wgpu::Error| {
             // The whole chain, not the `Display` head: wgpu's `Display` prints only the
             // `description`, which for a validation error is often the bare words "Validation
             // Error". The pipeline label and the shader location that did not line up are in the
@@ -77,7 +80,8 @@ fn install_handler(device: Res<RenderDevice>) {
                     );
                 }
             }
-        }));
+        }),
+    );
     info!("gpu: wgpu errors are logged, not fatal (WOW_WGPU_FATAL=1 to restore the panic)");
 }
 

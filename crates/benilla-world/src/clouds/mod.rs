@@ -4,6 +4,7 @@
 //! Capture mode freezes the field's clock and rebuilds only when the density changes, so captures
 //! stay byte-identical whatever the frame timing.
 
+use bevy::image::Image;
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 

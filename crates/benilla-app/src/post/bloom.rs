@@ -3,27 +3,55 @@
 
 use crate::video::VideoConfig;
 use benilla_world::{ffx_glow::FfxGlowLabel, view::WorldCamera};
-use bevy::{
-    core_pipeline::{
-        core_3d::graph::{Core3d, Node3d},
-        FullscreenShader,
-    },
-    ecs::query::QueryItem,
-    prelude::*,
-    render::{
-        camera::ExtractedCamera,
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::{CachedTexture, TextureCache},
-        view::ViewTarget,
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureView;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::CachedTexture;
+use bevy::render::texture::TextureCache;
+use bevy::render::view::ViewTarget;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::{ecs::query::QueryItem, prelude::*};
+use wgpu::TextureDescriptor;
 
 pub(super) struct BloomPlugin;
 
@@ -39,26 +67,22 @@ impl Plugin for BloomPlugin {
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("bloom.wgsl"),
                 "post/bloom.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<BloomNode>>(&mut *render_app
             .insert_resource(BloomShader(shader))
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(
                 Render,
                 prepare_textures.in_set(RenderSystems::PrepareResources),
-            )
-            .add_render_graph_node::<ViewNodeRunner<BloomNode>>(Core3d, BloomLabel)
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d, BloomLabel), Core3d,
                 (
                     Node3d::StartMainPassPostProcessing,
                     BloomLabel,
@@ -108,29 +132,34 @@ fn init_pipeline(
     shader: Res<BloomShader>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_bloom_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer_sized(false, std::num::NonZeroU64::new(16)),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_sized(false, std::num::NonZeroU64::new(16)),
             ),
         ),
     );
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        ..default()
-    });
-    let pipeline = |label: &'static str, entry: &'static str| RenderPipelineDescriptor {
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &render_device,
+            &SamplerDescriptor {
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                ..default()
+            },
+        );
+    let pipeline = |label: &'static str, entry: &'static str| {
+        RenderPipelineDescriptor {
         label: Some(label.into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen),
         fragment: Some(FragmentState {
             shader: shader.0.clone(),
             shader_defs: vec![],
@@ -142,13 +171,14 @@ fn init_pipeline(
             })],
         }),
         ..default()
+    }
     };
     let extract =
-        pipeline_cache.queue_render_pipeline(pipeline("post_bloom_extract", "fs_extract"));
-    let blur_h = pipeline_cache.queue_render_pipeline(pipeline("post_bloom_blur_h", "fs_blur_h"));
-    let blur_v = pipeline_cache.queue_render_pipeline(pipeline("post_bloom_blur_v", "fs_blur_v"));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("post_bloom_extract", "fs_extract"));
+    let blur_h = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("post_bloom_blur_h", "fs_blur_h"));
+    let blur_v = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("post_bloom_blur_v", "fs_blur_v"));
     let combine =
-        pipeline_cache.queue_render_pipeline(pipeline("post_bloom_combine", "fs_combine"));
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, pipeline("post_bloom_combine", "fs_combine"));
     commands.insert_resource(BloomPipelines {
         layout,
         sampler,
@@ -177,14 +207,15 @@ fn prepare_textures(
     pipelines: Res<BloomPipelines>,
     views: Query<(Entity, &ExtractedCamera, &BloomView, Option<&BloomTextures>)>,
 ) {
-    let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout);
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&pipeline_cache, &pipelines.layout);
     for (entity, camera, view, old) in &views {
         let Some(size) = camera.physical_viewport_size else {
             continue;
         };
         let divisor = if view.tier == 1 { 4 } else { 2 };
         let mut texture = |label: &'static str, width: u32, height: u32| {
-            cache.get(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_cache_get(
+                &mut cache,
                 &render_device,
                 TextureDescriptor {
                     label: Some(label),
@@ -206,26 +237,37 @@ fn prepare_textures(
         let b = texture("post_bloom_b", size.x / divisor, size.y / divisor);
         if old.is_some_and(|old| {
             old.tier == view.tier
-                && old.a.texture.id() == a.texture.id()
-                && old.b.texture.id() == b.texture.id()
+                && <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                    &old.a.texture,
+                ) == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                    &a.texture,
+                )
+                && <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                    &old.b.texture,
+                ) == <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(
+                    &b.texture,
+                )
         }) {
             continue;
         }
-        let uniform = render_device.create_buffer(&BufferDescriptor {
-            label: Some("post_bloom_uniform"),
-            size: 16,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer(
+                &render_device,
+                &BufferDescriptor {
+                    label: Some("post_bloom_uniform"),
+                    size: 16,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
         let bind = |label, source: &TextureView, auxiliary: &TextureView| {
-            render_device.create_bind_group(
-                label,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&render_device, label,
                 &layout,
-                &BindGroupEntries::sequential((
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                     source,
                     &pipelines.sampler,
                     auxiliary,
-                    uniform.as_entire_binding(),
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&uniform),
                 )),
             )
         };
@@ -262,34 +304,34 @@ impl ViewNode for BloomNode {
         let pipelines = world.resource::<BloomPipelines>();
         let cache = world.resource::<PipelineCache>();
         let (Some(extract), Some(blur_h), Some(blur_v), Some(combine)) = (
-            cache.get_render_pipeline(pipelines.extract),
-            cache.get_render_pipeline(pipelines.blur_h),
-            cache.get_render_pipeline(pipelines.blur_v),
-            cache.get_render_pipeline(pipelines.combine),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.extract),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.blur_h),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.blur_v),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipelines.combine),
         ) else {
             return Ok(());
         };
         let gain = if view.tier == 1 { 0.55 } else { 0.78 };
         let params = [view.tier as f32, gain, 0.0, 0.0];
-        world.resource::<RenderQueue>().write_buffer(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+            world.resource::<RenderQueue>(),
             &textures.uniform,
             0,
             bytemuck::cast_slice(&params),
         );
-        let device = render_context.render_device().clone();
-        let layout = cache.get_bind_group_layout(&pipelines.layout);
-        let source = target.main_texture_view();
-        let extract_bind = device.create_bind_group(
-            "post_bloom_extract",
+        let device = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context).clone();
+        let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipelines.layout);
+        let source = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(target);
+        let extract_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "post_bloom_extract",
             &layout,
-            &BindGroupEntries::sequential((
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 source,
                 &pipelines.sampler,
                 &textures.b.default_view,
-                textures.uniform.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.uniform),
             )),
         );
-        let diagnostics = render_context.diagnostic_recorder();
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         for (label, pipeline, bind, destination) in [
             (
                 "post_bloom_extract",
@@ -311,9 +353,7 @@ impl ViewNode for BloomNode {
             ),
         ] {
             let mut pass =
-                render_context
-                    .command_encoder()
-                    .begin_render_pass(&RenderPassDescriptor {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                         label: Some(label),
                         color_attachments: &[Some(RenderPassColorAttachment {
                             view: destination,
@@ -325,26 +365,34 @@ impl ViewNode for BloomNode {
                         timestamp_writes: None,
                         occlusion_query_set: None,
                     });
-            let span = diagnostics.pass_span(&mut pass, label);
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind, &[]);
-            pass.draw(0..3, 0..1);
-            span.end(&mut pass);
+            let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, label);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+                &mut pass, pipeline,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+                &mut pass,
+                0,
+                bind,
+                &[],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+                &mut pass,
+                0..3,
+                0..1,
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(span, &mut pass);
         }
-        let output = target.post_process_write();
-        let combine_bind = device.create_bind_group(
-            "post_bloom_combine",
+        let output = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let combine_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "post_bloom_combine",
             &layout,
-            &BindGroupEntries::sequential((
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 output.source,
                 &pipelines.sampler,
                 &textures.a.default_view,
-                textures.uniform.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&textures.uniform),
             )),
         );
-        let mut pass = render_context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &RenderPassDescriptor {
                 label: Some("post_bloom_combine"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: output.destination,
@@ -356,11 +404,24 @@ impl ViewNode for BloomNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "post_bloom_combine");
-        pass.set_pipeline(combine);
-        pass.set_bind_group(0, &combine_bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_bloom_combine");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, combine,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &combine_bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

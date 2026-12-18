@@ -2,6 +2,7 @@
 //! world WoW space ([`WaterChunkInfo`]), and swimming, wading, foam, the ambient loops and the
 //! camera's submersion verdict ask it through [`liquid_at`] and its siblings.
 
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use crate::view::WorldCamera;

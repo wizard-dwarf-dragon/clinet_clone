@@ -15,6 +15,11 @@ default = ["dev"]
 dev = ["formats/dev"]
 
 [dependencies]
+# Rendering calls: the interface, the feeder, and the renderer the game runs on.
+renderer = { workspace = true }
+renderer-feeder = { workspace = true }
+active-renderer = { workspace = true }
+wgpu = { workspace = true }
 anyhow.workspace = true
 bevy.workspace = true
 formats = { workspace = true }
@@ -33,5 +38,6 @@ serde = { version = "1", features = ["derive"] }
 # is compiled into the dependency graph.
 # The composite's CPU mirror (`src/liquid_composite.rs`) models a half-float blender.
 half = "2.7"
+active-renderer = { workspace = true, features = ["shader-check"] }
 naga = { version = "27", features = ["wgsl-in"] }
 naga_oil = { version = "0.20", default-features = false, features = ["test_shader"] }

@@ -36,27 +36,46 @@
 //! water is not a thing to chase.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::camera::Camera;
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
+use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::binding_types::texture_2d;
-use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureViewId,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::BindGroup;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::LoadOp;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::StoreOp;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureViewId;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::ViewTarget;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use super::world_view::{
     serves_world_view, water_on_screen, Visit, WaterScreenRect, WaterWorldView,
@@ -130,7 +149,7 @@ impl WaterSnapshotScope {
 /// A 10-bit image the size of the view, drawn into by the snapshot's blit. `ImageSampler::Default`
 /// (linear, clamp) is the one the material's `scene_samp` and the LUT's mip reads use.
 fn snapshot_image(size: UVec2) -> Image {
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: size.x.max(1),
             height: size.y.max(1),
@@ -155,8 +174,7 @@ fn drive_scene_color(
     let Ok(camera) = cameras.single() else {
         return;
     };
-    let want = camera
-        .physical_target_size()
+    let want = renderer_feeder::RendererFeeder::camera_physical_target_size(camera)
         .map_or(snap.size, |s| (s / SNAPSHOT_SCALE).max(UVec2::splat(64)));
     if want != snap.size {
         snap.image = images.add(snapshot_image(want));
@@ -193,17 +211,17 @@ fn init_snapshot_pipeline(
     asset_server: Res<AssetServer>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "water_snapshot_layout",
-        &BindGroupLayoutEntries::single(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_single(
             ShaderStages::FRAGMENT,
-            texture_2d(TextureSampleType::Float { filterable: false }),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: false }),
         ),
     );
-    let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let id = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&pipeline_cache, RenderPipelineDescriptor {
         label: Some("water_snapshot".into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen_shader.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen_shader),
         fragment: Some(FragmentState {
             shader: asset_server.load("embedded://benilla_water/shaders/scene_snapshot.wgsl"),
             shader_defs: vec![],
@@ -241,17 +259,25 @@ fn prepare_snapshot_bindings(
         *bindings = SnapshotBindings::default();
         return;
     };
-    let main = target.main_texture_view();
-    if bindings.key == Some(main.id()) {
+    let main =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(
+            target,
+        );
+    if bindings.key
+        == Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(main))
+    {
         return;
     }
-    bindings.group = Some(device.create_bind_group(
-        "water_snapshot_bind",
-        &cache.get_bind_group_layout(&pipe.layout),
-        &BindGroupEntries::single(main),
+    bindings.group = Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "water_snapshot_bind",
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(&cache, &pipe.layout),
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_single(main),
     ));
-    bindings.key = Some(main.id());
-    debug!("scene colour: the blit's bind group for {:?}", main.id());
+    bindings.key =
+        Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(main));
+    debug!(
+        "scene colour: the blit's bind group for {:?}",
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(main)
+    );
 }
 
 /// The blit itself: one fullscreen draw per frame water is on screen, scissored to the water's
@@ -272,23 +298,35 @@ impl Node for WaterSceneColorNode {
             return Ok(());
         };
         if !(water_on_screen(world)
-            && serves_world_view(world, graph.view_entity(), Visit::Snapshot))
+            && serves_world_view(world, <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph), Visit::Snapshot))
         {
             return Ok(());
         }
         let Some(gpu) = world
             .get_resource::<RenderAssets<GpuImage>>()
-            .and_then(|images| images.get(&snap.image))
+            .and_then(|images| {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    images,
+                    &snap.image,
+                )
+            })
         else {
             return Ok(()); // the image has not reached the render world yet
         };
-        let Some(target) = world.get::<ViewTarget>(graph.view_entity()) else {
+        let Some(target) = world.get::<ViewTarget>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph)) else {
             return Ok(());
         };
         // A frame where the view has resized but the rebuilt image has not yet arrived: the blit
         // would load texels the snapshot does not have.
-        let main = target.main_texture();
-        if main.width() != gpu.size.width || main.height() != gpu.size.height {
+        let main =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture(
+                target,
+            );
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_width(main)
+            != gpu.size.width
+            || <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_height(main)
+                != gpu.size.height
+        {
             return Ok(());
         }
         let (Some(pipe), Some(cache)) = (
@@ -297,20 +335,26 @@ impl Node for WaterSceneColorNode {
         ) else {
             return Ok(());
         };
-        let Some(pipeline) = cache.get_render_pipeline(pipe.id) else {
+        let Some(pipeline) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, pipe.id) else {
             return Ok(()); // still compiling
         };
         // The prepared group when it binds this frame's main texture, else one made here.
-        let main_view = target.main_texture_view();
+        let main_view = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_main_texture_view(target);
         let prepared = world
             .get_resource::<SnapshotBindings>()
-            .filter(|b| b.key == Some(main_view.id()))
+            .filter(|b| {
+                b.key
+                    == Some(
+                        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_view_id(
+                            main_view,
+                        ),
+                    )
+            })
             .and_then(|b| b.group.clone());
         let group = prepared.unwrap_or_else(|| {
-            render_context.render_device().create_bind_group(
-                "water_snapshot_bind",
-                &cache.get_bind_group_layout(&pipe.layout),
-                &BindGroupEntries::single(main_view),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context), "water_snapshot_bind",
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipe.layout),
+                &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_single(main_view),
             )
         });
         let size = UVec2::new(gpu.size.width, gpu.size.height);
@@ -325,8 +369,8 @@ impl Node for WaterSceneColorNode {
             return Ok(());
         }
         // `render/water_snapshot` on Vulkan and DX12: the perf journal's `gpu_water`.
-        let diagnostics = render_context.diagnostic_recorder();
-        let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_begin_tracked_render_pass(&mut *render_context, RenderPassDescriptor {
             label: Some("water_snapshot"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: &gpu.texture_view,
@@ -342,14 +386,18 @@ impl Node for WaterSceneColorNode {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        let timed = diagnostics.pass_span(&mut pass, "water_snapshot");
+        let timed = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut pass, "water_snapshot");
         if let Some((x, y, w, h)) = scissor {
-            pass.set_scissor_rect(x, y, w, h);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_scissor_rect(&mut pass, x, y, w, h);
         }
-        pass.set_render_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
-        timed.end(&mut pass);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_render_pipeline(&mut pass, pipeline);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_bind_group(&mut pass, 0, &group, &[]);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(timed, &mut pass);
         Ok(())
     }
 }
@@ -378,22 +426,28 @@ pub(super) fn register(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
-        .init_resource::<SnapshotBindings>()
-        .add_systems(bevy::render::RenderStartup, init_snapshot_pipeline)
-        .add_systems(
-            Render,
-            prepare_snapshot_bindings.in_set(RenderSystems::PrepareBindGroups),
-        )
-        .add_render_graph_node::<WaterSceneColorNode>(Core3d, WaterSceneColorLabel)
-        .add_render_graph_edges(
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<
+            _,
+            WaterSceneColorNode,
+        >(
+            &mut *render_app
+                .init_resource::<SnapshotBindings>()
+                .add_systems(bevy::render::RenderStartup, init_snapshot_pipeline)
+                .add_systems(
+                    Render,
+                    prepare_snapshot_bindings.in_set(RenderSystems::PrepareBindGroups),
+                ),
             Core3d,
-            (
-                Node3d::MainTransmissivePass,
-                WaterSceneColorLabel,
-                Node3d::MainTransparentPass,
-            ),
-        );
+            WaterSceneColorLabel,
+        ),
+        Core3d,
+        (
+            Node3d::MainTransmissivePass,
+            WaterSceneColorLabel,
+            Node3d::MainTransparentPass,
+        ),
+    );
 }
 
 #[cfg(test)]

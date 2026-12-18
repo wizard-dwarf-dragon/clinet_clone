@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bevy::image::Image;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Buffer, Face};
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::Face;
 
 use crate::materials::{TorchBinds, WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF};
 use crate::SpatialCache;

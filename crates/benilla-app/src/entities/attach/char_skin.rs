@@ -2,6 +2,7 @@
 //! ([`WornEquip`]) and its per-appearance materials ([`build_char_skin_materials`]).
 
 use benilla_protocol::EntityKind;
+use bevy::image::Image;
 use bevy::prelude::*;
 use formats::{CharSkinSlot, ModelBlend};
 

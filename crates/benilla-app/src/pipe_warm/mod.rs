@@ -15,9 +15,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Projection;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::prelude::Camera3d;
+use bevy::prelude::Gizmos;
 use bevy::prelude::*;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::render_resource::CachedPipelineState;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::PipelineDescriptor;
+use bevy::render::view::Msaa;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
@@ -119,13 +130,19 @@ fn watch_pipelines(
     let covered = watch.0.covered.load(Ordering::Relaxed);
     // Early-out when nothing is new and everything had settled; queued pipelines settle later
     // without `total` moving. `size_hint().0` is exact for the slice iterator behind it.
-    let total = cache.pipelines().size_hint().0;
+    let total =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_pipelines(&cache)
+            .size_hint()
+            .0;
     if total == *seen && *settled_seen == total {
         return;
     }
     let mut total = 0usize;
     let mut settled = 0usize;
-    for (id, pipe) in cache.pipelines().enumerate() {
+    for (id, pipe) in
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_pipelines(&cache)
+            .enumerate()
+    {
         total += 1;
         if matches!(
             pipe.state,
@@ -649,7 +666,8 @@ fn run_warm_pass(
     }
     // Gizmos are immediate-mode, so each frame draws one tiny line in the default config group,
     // the bowstring's, to compile the `LineGizmo` pipeline.
-    gizmos.line(
+    renderer_feeder::RendererFeeder::gizmo_buffer_line(
+        &mut *gizmos,
         Vec3::new(0.0, 0.0, -0.5),
         Vec3::new(0.001, 0.0, -0.5),
         Color::WHITE,
@@ -788,7 +806,9 @@ fn view_class(projection: Option<&Projection>, msaa: Option<&Msaa>, hdr: bool) -
             Some(Projection::Orthographic(_)) => "Orthographic",
             Some(Projection::Custom(_)) | None => "Custom",
         },
-        samples: msaa.copied().unwrap_or_default().samples(),
+        samples: <active_renderer::ActiveRenderer as ::renderer::Renderer>::msaa_samples(
+            &msaa.copied().unwrap_or_default(),
+        ),
         hdr,
     }
 }
@@ -954,7 +974,8 @@ fn warm_effect_lane(
 #[cfg(test)]
 mod census_tests {
     use super::{view_class, ViewClass};
-    use bevy::camera::{OrthographicProjection, PerspectiveProjection, Projection};
+    use bevy::camera::PerspectiveProjection;
+    use bevy::camera::Projection;
     use bevy::render::view::Msaa;
 
     fn perspective() -> Projection {
@@ -962,7 +983,9 @@ mod census_tests {
     }
 
     fn orthographic() -> Projection {
-        Projection::Orthographic(OrthographicProjection::default_3d())
+        Projection::Orthographic(
+            renderer_feeder::RendererFeeder::orthographic_projection_default_3d(),
+        )
     }
 
     /// A warm set with no orthographic arm: the world camera's Perspective and the two

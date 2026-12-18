@@ -12,7 +12,8 @@ use benilla_assets::{
     WmoModel,
 };
 use bevy::asset::AssetId;
-use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use formats::RenderSubmesh;
 
@@ -230,7 +231,7 @@ fn build_entry<B: Batch>(
                 Some((slot, _)) => fill_slot(slot, geo, meshes),
                 None => {
                     let mesh = submesh_to_static_mesh(geo);
-                    let aabb = mesh.compute_aabb();
+                    let aabb = renderer_feeder::RendererFeeder::mesh_compute_aabb(&mesh);
                     e.stat.push((meshes.add(mesh), aabb));
                     true
                 }
@@ -250,7 +251,7 @@ fn build_entry<B: Batch>(
             let geo = submeshes[e.stat.len()].geo();
             *verts += geo.positions.len() / SLOT_SHARE;
             // The bound the mesh would report, off the positions the mesh would carry.
-            let aabb = Aabb::enclosing(submesh_positions(geo));
+            let aabb = renderer_feeder::RendererFeeder::aabb_enclosing(submesh_positions(geo));
             e.stat.push((meshes.reserve_handle(), aabb));
         }
         e.done |= WANT_SLOTS;
@@ -377,7 +378,10 @@ mod tests {
         assert_eq!(e.done, WANT_SLOTS, "a bare slot is not a static form");
         for ((_, aabb), sub) in e.stat.iter().zip(&subs) {
             assert!(aabb.is_some());
-            assert_eq!(*aabb, submesh_to_static_mesh(sub).compute_aabb());
+            assert_eq!(
+                *aabb,
+                renderer_feeder::RendererFeeder::mesh_compute_aabb(&submesh_to_static_mesh(sub))
+            );
         }
     }
 

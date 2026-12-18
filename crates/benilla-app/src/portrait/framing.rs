@@ -6,7 +6,10 @@
 //!   rig (`0x505890`). [`pane_frame_at`] is the same through any raw index, which `SetCamera`
 //!   moves: index 0, the portrait camera, is the bust a 3D-portrait addon asks for.
 
-use bevy::camera::{CameraProjection, PerspectiveProjection, Projection, SubCameraView};
+use bevy::camera::CameraProjection;
+use bevy::camera::PerspectiveProjection;
+use bevy::camera::Projection;
+use bevy::camera::SubCameraView;
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
@@ -158,7 +161,8 @@ impl CameraProjection for WowPortraitProjection {
     }
 
     fn get_clip_from_view_for_sub(&self, _sub_view: &SubCameraView) -> Mat4 {
-        self.get_clip_from_view() // the booth never renders sub-camera views
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(self)
+        // the booth never renders sub-camera views
     }
 
     fn update(&mut self, _width: f32, _height: f32) {} // target-size independent, as in the client
@@ -265,7 +269,7 @@ pub(super) fn frame(a: &PortraitAnchors) -> (Transform, Projection) {
         let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
         return (
             Transform::from_translation(cam.eye).looking_at(cam.target, up),
-            Projection::custom(WowPortraitProjection {
+            renderer_feeder::RendererFeeder::projection_custom(WowPortraitProjection {
                 fov: cam.fov,
                 near: cam.near,
                 far: cam.far,
@@ -289,12 +293,14 @@ pub(super) fn frame(a: &PortraitAnchors) -> (Transform, Projection) {
     let offset = Quat::from_rotation_y(PORTRAIT_YAW) * Vec3::new(0.0, 0.0, -dist);
     (
         Transform::from_translation(target + offset).looking_at(target, Vec3::Y),
-        Projection::from(PerspectiveProjection {
-            fov: PORTRAIT_FOV,
-            near: 0.02,
-            far: 100.0,
-            ..default()
-        }),
+        renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            PerspectiveProjection {
+                fov: PORTRAIT_FOV,
+                near: 0.02,
+                far: 100.0,
+                ..default()
+            },
+        ),
     )
 }
 
@@ -346,7 +352,7 @@ pub(super) fn pane_frame_at(
     let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
     (
         Transform::from_translation(cam.eye).looking_at(cam.target, up),
-        Projection::custom(pane_projection(&cam, aspect)),
+        renderer_feeder::RendererFeeder::projection_custom(pane_projection(&cam, aspect)),
     )
 }
 
@@ -411,7 +417,9 @@ mod tests {
 
     /// Perspective-divided clip-space XY of a model-local point through a rig.
     fn ndc(transform: &Transform, proj: &WowPortraitProjection, p: Vec3) -> Vec2 {
-        let clip = proj.get_clip_from_view() * transform.to_matrix().inverse() * p.extend(1.0);
+        let clip = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(proj)
+            * transform.to_matrix().inverse()
+            * p.extend(1.0);
         Vec2::new(clip.x / clip.w, clip.y / clip.w)
     }
 
@@ -477,8 +485,8 @@ mod tests {
             );
             assert_eq!(want.aspect, aspect);
             assert_eq!(
-                projection.get_clip_from_view(),
-                want.get_clip_from_view(),
+                renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&*projection),
+                renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&want),
                 "the rig's projection is not the record's"
             );
         }
@@ -594,8 +602,10 @@ mod tests {
             assert_eq!(fixed.fov, PANE_FIXED_FOV);
             assert!((fixed.near - 1.0 / 36.0).abs() < 1e-6 && fixed.far == 5000.0);
             assert_eq!(
-                projection.get_clip_from_view(),
-                pane_projection(&fixed, 318.0 / 224.0).get_clip_from_view()
+                renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&*projection),
+                renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                    &pane_projection(&fixed, 318.0 / 224.0)
+                )
             );
             eyes.push(transform.translation);
         }
@@ -943,7 +953,7 @@ mod tests {
             far: 27.778,
             aspect: PORTRAIT_ASPECT,
         };
-        let m = proj.get_clip_from_view();
+        let m = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&proj);
         assert!(
             (m.x_axis.x - OBSERVED_M11).abs() < 1e-4,
             "m00 {} is not the client's {OBSERVED_M11}",
@@ -960,7 +970,10 @@ mod tests {
             ..proj
         };
         assert!(
-            tight.get_clip_from_view().y_axis.y > OBSERVED_M11 * 1.15,
+            renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&tight)
+                .y_axis
+                .y
+                > OBSERVED_M11 * 1.15,
             "the 4/3 crop should be visibly tighter than the client's"
         );
     }

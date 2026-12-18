@@ -10,10 +10,22 @@
 //! the bake is never sampled. Alpha-tested straight to the screen, those gaps read as black lines.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget, ScalingMode};
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
+use bevy::camera::OrthographicProjection;
+use bevy::camera::Projection;
+use bevy::camera::RenderTarget;
+use bevy::camera::ScalingMode;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
+use bevy::prelude::Camera2d;
+use bevy::prelude::Mesh2d;
+use bevy::prelude::MeshMaterial2d;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
 
 use crate::portrait::MINIMAP_COMPOSITE_LAYER;
 use crate::ui_pass::UiQuadMaterial;
@@ -73,7 +85,7 @@ pub(super) fn setup_composite(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: RT_SIZE,
             height: RT_SIZE,
@@ -99,7 +111,7 @@ pub(super) fn setup_composite(
             // No MSAA, like the reference's plain RGBA8 target: multisampling an alpha-tested edge
             // gives partial coverage over the black clear, the grey seam this target removes.
             bevy::render::view::Msaa::Off,
-            RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
+            renderer_feeder::RendererFeeder::render_layers_layer(MINIMAP_COMPOSITE_LAYER),
             RenderTarget::Image(image.clone().into()),
             Camera {
                 // The reference's clear: colour only, opaque black (`0x4ec8ef`, mask 1). Anything
@@ -117,7 +129,7 @@ pub(super) fn setup_composite(
                     #[allow(clippy::cast_precision_loss)]
                     height: RT_SIZE as f32,
                 },
-                ..OrthographicProjection::default_2d()
+                ..renderer_feeder::RendererFeeder::orthographic_projection_default_2d()
             }),
         ))
         .id();
@@ -190,7 +202,9 @@ pub(super) fn drive_composite(
                         Mesh2d(rig.quad.clone()),
                         MeshMaterial2d(material),
                         transform,
-                        RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
+                        renderer_feeder::RendererFeeder::render_layers_layer(
+                            MINIMAP_COMPOSITE_LAYER,
+                        ),
                     ))
                     .id();
                 rig.pool.push(e);

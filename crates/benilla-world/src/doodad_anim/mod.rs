@@ -9,6 +9,7 @@
 
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::app::AnimationSystems;
+use bevy::camera::visibility::Visibility;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 
@@ -355,8 +356,7 @@ fn gate_doodad_anim(
                     cam_tf.translation(),
                     Vec3::from(cam_tf.forward()),
                     farclip,
-                    frustum.intersects_sphere(
-                        &bevy::camera::primitives::Sphere {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_sphere(frustum, &bevy::camera::primitives::Sphere {
                             center: fade.center.into(),
                             radius: fade.radius,
                         },
@@ -955,13 +955,18 @@ mod tests {
         // Looking straight at both hosts, 20 yd out and well inside the wall.
         let seat =
             Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
-        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
-            far: 5000.0,
-            ..default()
-        });
-        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
+        let projection = renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            bevy::camera::PerspectiveProjection {
+                far: 5000.0,
+                ..default()
+            },
         );
+        let frustum =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+                &(renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                    &*projection,
+                ) * GlobalTransform::from(seat).affine().inverse()),
+            );
         app.world_mut().spawn((
             crate::view::WorldCamera,
             GlobalTransform::from(seat),
@@ -1032,13 +1037,18 @@ mod tests {
         // never follows `Transform`, as on the real snap frame.
         let far =
             Transform::from_xyz(1000.0, 0.0, 0.0).looking_at(Vec3::new(2000.0, 0.0, 0.0), Vec3::Y);
-        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
-            far: 5000.0,
-            ..default()
-        });
-        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(projection.get_clip_from_view() * GlobalTransform::from(far).affine().inverse()),
+        let projection = renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+            bevy::camera::PerspectiveProjection {
+                far: 5000.0,
+                ..default()
+            },
         );
+        let frustum =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+                &(renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                    &*projection,
+                ) * GlobalTransform::from(far).affine().inverse()),
+            );
         let cam = app
             .world_mut()
             .spawn((
@@ -1090,14 +1100,17 @@ mod tests {
 
         // The snap: the seat writes the local next to the host, facing it; the global stays stale.
         let near = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
-        let near_frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
-                far: 5000.0,
-                ..default()
-            })
-            .get_clip_from_view()
-                * GlobalTransform::from(near).affine().inverse()),
-        );
+        let near_frustum =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+                &(renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                    &*renderer_feeder::RendererFeeder::projection_from_perspective_projection(
+                        bevy::camera::PerspectiveProjection {
+                            far: 5000.0,
+                            ..default()
+                        },
+                    ),
+                ) * GlobalTransform::from(near).affine().inverse()),
+            );
         {
             let mut e = app.world_mut().entity_mut(cam);
             *e.get_mut::<Transform>().unwrap() = near;

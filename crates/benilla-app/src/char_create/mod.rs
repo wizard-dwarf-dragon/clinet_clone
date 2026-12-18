@@ -13,6 +13,7 @@ use benilla_ui::widget::EditBoxState;
 use bevy::input::keyboard::KeyboardInput;
 
 use crate::textinput::{self, HostClipboard};
+use bevy::camera::visibility::Visibility;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::ButtonState;
 use bevy::prelude::*;
@@ -236,10 +237,14 @@ fn debug_shot(
     if time.elapsed_secs() - start < 5.0 {
         return;
     }
-    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+
     commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(out.clone()));
+        .spawn(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_primary_window(),
+        )
+        .observe(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::save_to_disk(out.clone()),
+        );
     info!("char create: shot instrument writing {out}");
     *done = true;
 }

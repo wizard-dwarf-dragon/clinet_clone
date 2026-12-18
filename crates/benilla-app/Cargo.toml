@@ -18,12 +18,20 @@ dev = [
     "benilla-world/dev",
     "benilla-water/dev",
     "dep:bevy_egui",
+    "renderer-feeder/egui",
+    "active-renderer/egui",
 ]
 tracy = ["bevy/trace_tracy"]
 # Writes every system's per-run span to `trace-<ts>.json` in the cwd.
 trace_chrome = ["bevy/trace_chrome"]
 
 [dependencies]
+# Rendering calls: the interface, the feeder, and the renderer the game runs on.
+renderer = { workspace = true }
+renderer-feeder = { workspace = true }
+active-renderer = { workspace = true }
+wgpu = { workspace = true }
+bevy_egui = { version = "0.39", optional = true }
 anyhow.workspace = true
 # The EditBox clipboard, on the main thread as NSPasteboard requires; bevy_egui's 3.x.
 arboard = "3"
@@ -33,9 +41,7 @@ benilla-ui = { workspace = true }
 # The chunk cache's key: a load hashes 70 MiB of addon Lua, so the hash has to be the cheap part.
 ahash = "0.8.12"
 bevy.workspace = true
-wgpu.workspace = true
 winit.workspace = true
-bevy_egui = { version = "0.39", optional = true }
 bytemuck = { version = "1", features = ["derive"] }
 # `f16` decode for the `WOW_BOOTH_DUMP` dump of the `Rgba16Float` booth targets.
 half = "2"

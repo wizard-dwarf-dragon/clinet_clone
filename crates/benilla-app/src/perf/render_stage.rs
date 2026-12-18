@@ -29,8 +29,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use bevy::camera::Camera;
 use bevy::prelude::*;
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderSystems;
 
 /// The stages, in the order [`bevy::render::RenderPlugin`] chains them, named for the report.
 const STAGES: [&str; 9] = [

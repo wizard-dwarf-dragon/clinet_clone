@@ -17,7 +17,10 @@ use std::collections::HashMap;
 
 use benilla_assets::bone_target_id;
 use bevy::animation::AnimatedBy;
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::entity::EntityHashMap;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
@@ -1123,7 +1126,7 @@ mod tests {
         );
         app.world_mut().entity_mut(unit).insert((
             crate::entities::VisualAttached,
-            crate::entities::ModelBound(bevy::camera::primitives::Aabb::from_min_max(
+            crate::entities::ModelBound(renderer_feeder::RendererFeeder::aabb_from_min_max(
                 Vec3::new(-2.246, -3.833, -2.504),
                 Vec3::new(1.292, 2.727, 2.059),
             )),

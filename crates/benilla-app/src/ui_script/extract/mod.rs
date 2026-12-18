@@ -2,6 +2,7 @@
 //! [`UiScript::extract`]'s output into [`UiQuads`]. The held payload's icon is the hardware cursor
 //! ([`crate::cursor`]); a capture, which cannot show that cursor, draws [`cursor_icon_quad`].
 
+use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -2057,6 +2058,7 @@ mod cursor_quad_tests {
 /// A ScrollFrame clip through the real UI pass systems in a headless `App`, y flip included.
 #[cfg(test)]
 mod clip_plumb_tests {
+    use bevy::image::Image;
     use bevy::math::Rect;
     use bevy::prelude::*;
     use bevy::window::PrimaryWindow;
@@ -2422,6 +2424,7 @@ mod align_tests {
 /// writes included.
 #[cfg(test)]
 mod extract_gate_tests {
+    use bevy::image::Image;
     use bevy::prelude::*;
     use bevy::window::PrimaryWindow;
 

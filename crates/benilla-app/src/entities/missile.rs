@@ -45,6 +45,7 @@
 //! ends on arrival.
 
 use bevy::animation::transition::AnimationTransitions;
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 

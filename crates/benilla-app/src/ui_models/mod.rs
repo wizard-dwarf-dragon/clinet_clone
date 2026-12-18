@@ -12,12 +12,24 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
-use bevy::camera::{OrthographicProjection, Projection, RenderTarget, ScalingMode};
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::camera::Camera;
+use bevy::camera::ClearColorConfig;
+use bevy::camera::OrthographicProjection;
+use bevy::camera::Projection;
+use bevy::camera::RenderTarget;
+use bevy::camera::ScalingMode;
+use bevy::image::Image;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
-use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{m2_url, quantize, M2Model, WorldAssets};
@@ -470,7 +482,7 @@ fn setup_tiles(
     queue: Res<RenderQueue>,
     mut off_world: ResMut<benilla_world::lighting::OffWorldLightBuffers>,
 ) {
-    let layer = RenderLayers::layer(UI_MODELS_LAYER);
+    let layer = renderer_feeder::RendererFeeder::render_layers_layer(UI_MODELS_LAYER);
     let mut rig = TileRig {
         layer: layer.clone(),
         lights: Vec::new(),
@@ -498,7 +510,7 @@ fn setup_tiles(
                 width: ATLAS_MIN as f32,
                 height: ATLAS_MIN as f32,
             },
-            ..OrthographicProjection::default_3d()
+            ..renderer_feeder::RendererFeeder::orthographic_projection_default_3d()
         }),
         Transform::from_xyz(0.0, 0.0, 1000.0),
         layer.clone(),
@@ -519,7 +531,7 @@ fn setup_tiles(
                 ..default()
             },
             benilla_world::ffx_glow::FfxGlow::UI_PANE,
-            RenderLayers::layer(UI_MODEL_CAM_LAYER_BASE + slot),
+            renderer_feeder::RendererFeeder::render_layers_layer(UI_MODEL_CAM_LAYER_BASE + slot),
             TilePerspectiveCamera { slot },
         ));
     }
@@ -534,7 +546,8 @@ pub(crate) fn spawn_warm_tile_cam(
     commands: &mut Commands,
     images: &mut Assets<Image>,
 ) -> (Entity, RenderLayers) {
-    let layer = RenderLayers::layer(crate::portrait::WARM_ORTHO_LAYER);
+    let layer =
+        renderer_feeder::RendererFeeder::render_layers_layer(crate::portrait::WARM_ORTHO_LAYER);
     // The atlas's minimum size, like the camera it warms; size reaches no pipeline key.
     let image = images.add(new_target_image_sized(ATLAS_MIN, ATLAS_MIN));
     let cam = commands
@@ -555,7 +568,7 @@ pub(crate) fn spawn_warm_tile_cam(
                     width: ATLAS_MIN as f32,
                     height: ATLAS_MIN as f32,
                 },
-                ..OrthographicProjection::default_3d()
+                ..renderer_feeder::RendererFeeder::orthographic_projection_default_3d()
             }),
             layer.clone(),
         ))
@@ -939,7 +952,7 @@ fn sync_tiles(
                         width: atlas_size.x as f32,
                         height: atlas_size.y as f32,
                     },
-                    ..OrthographicProjection::default_3d()
+                    ..renderer_feeder::RendererFeeder::orthographic_projection_default_3d()
                 });
                 // The camera looks down `−Z` at the atlas plane, centred; a tile at world
                 // `(x, y)` lands at texel `(x, H − y)`.
@@ -1016,12 +1029,13 @@ fn sync_tiles(
                     physical_size: cell.size,
                     depth: 0.0..1.0,
                 });
-                *proj = Projection::custom(leg.projection.clone());
+                *proj = renderer_feeder::RendererFeeder::projection_custom(leg.projection.clone());
                 *ctf = leg.camera;
             }
             if trace_on() {
-                use bevy::camera::CameraProjection;
-                let m = leg.projection.get_clip_from_view();
+                let m = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                    &leg.projection,
+                );
                 let eye = leg.camera.translation;
                 let fwd = leg.camera.forward().as_vec3();
                 leg_trace = format!(
@@ -1301,7 +1315,9 @@ fn reap_tile_variants(
 /// perspective one, or every perspective camera would draw every other pane's model.
 fn tile_layer(rig: &TileRig, cam_slot: Option<usize>) -> RenderLayers {
     match cam_slot {
-        Some(slot) => RenderLayers::layer(UI_MODEL_CAM_LAYER_BASE + slot),
+        Some(slot) => {
+            renderer_feeder::RendererFeeder::render_layers_layer(UI_MODEL_CAM_LAYER_BASE + slot)
+        }
         None => rig.layer.clone(),
     }
 }
@@ -1329,7 +1345,7 @@ fn dump_atlas(
         return; // no atlas yet: wait for the first tile
     };
     *done = true;
-    use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
+    use bevy::render::view::screenshot::ScreenshotCaptured;
     info!(
         "WOW_TILE_DUMP: shooting the {}x{} tile atlas ({} cell(s)) -> {path}",
         bridge.atlas_size.x,
@@ -1338,13 +1354,13 @@ fn dump_atlas(
     );
     let out = std::path::PathBuf::from(path.clone());
     commands
-        .spawn(Screenshot::image(atlas))
+        .spawn(<active_renderer::ActiveRenderer as ::renderer::Renderer>::screenshot_image(atlas))
         .observe(move |shot: On<ScreenshotCaptured>| {
             let Some(img) = crate::portrait::test_bake::encode_target_readback(&shot.image) else {
                 warn!("WOW_TILE_DUMP: unexpected target format, nothing saved");
                 return;
             };
-            match img.try_into_dynamic() {
+            match renderer_feeder::RendererFeeder::image_try_into_dynamic(img) {
                 Ok(dyn_img) => match dyn_img.save(&out) {
                     Ok(()) => info!("WOW_TILE_DUMP: saved {}", out.display()),
                     Err(e) => warn!("WOW_TILE_DUMP: save failed: {e}"),
@@ -2094,8 +2110,6 @@ mod tests {
     /// fallback camera's `fov = 0.5`.
     #[test]
     fn the_perspective_projection_is_the_clients_diagonal_fov_matrix() {
-        use bevy::camera::CameraProjection;
-
         // The fallback camera's worked line: `fov = 0.5` at the pet pane's 318×224.
         let cam = benilla_assets::PortraitCamera {
             eye: Vec3::new(0.0, 0.0, 5.0),
@@ -2107,7 +2121,9 @@ mod tests {
         };
         let aspect: f32 = 318.0 / 224.0;
         assert!((aspect - 1.419_642_9).abs() < 1e-6);
-        let m = pane_projection(&cam, aspect).get_clip_from_view();
+        let m = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+            &pane_projection(&cam, aspect),
+        );
         let t = 1.0 / m.y_axis.y;
         assert!((t - 0.144_97).abs() < 1e-5, "t = {t}");
         assert!(
@@ -2128,8 +2144,6 @@ mod tests {
     /// point's clip-space `x/w` and `y/w` do not move with scale or offset.
     #[test]
     fn scale_and_position_cancel_on_the_perspective_leg() {
-        use bevy::camera::CameraProjection;
-
         let cam = human_male_cam1();
         let aspect: f32 = 318.0 / 224.0;
         // Points spread over a character-sized body, in model space.
@@ -2141,7 +2155,9 @@ mod tests {
         ];
         let ndc = |req: &TileRequest| -> Vec<Vec2> {
             let leg = perspective_rig(&cam, req, aspect);
-            let clip = leg.projection.get_clip_from_view() * leg.camera.to_matrix().inverse();
+            let clip = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                &leg.projection,
+            ) * leg.camera.to_matrix().inverse();
             probes
                 .iter()
                 .map(|p| {
@@ -2189,8 +2205,6 @@ mod tests {
     /// a facing does show.
     #[test]
     fn facing_cancels_on_the_perspective_leg_too() {
-        use bevy::camera::CameraProjection;
-
         let cam = human_male_cam1();
         let aspect: f32 = 318.0 / 224.0;
         let probes = [
@@ -2201,7 +2215,9 @@ mod tests {
         let ndc = |facing: f32| -> Vec<Vec2> {
             let req = persp_req(UVec2::new(318, 224), 1.0, Vec3::ZERO, facing);
             let leg = perspective_rig(&cam, &req, aspect);
-            let clip = leg.projection.get_clip_from_view() * leg.camera.to_matrix().inverse();
+            let clip = renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(
+                &leg.projection,
+            ) * leg.camera.to_matrix().inverse();
             probes
                 .iter()
                 .map(|p| {

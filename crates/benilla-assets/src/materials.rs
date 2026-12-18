@@ -5,19 +5,34 @@
 //! resolve against the host binary's `AssetPlugin::file_path` and render nothing elsewhere.
 
 use bevy::image::Image;
+use bevy::mesh::Mesh;
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-    MeshPipelineKey,
-};
+use bevy::pbr::ExtendedMaterial;
+use bevy::pbr::MaterialExtension;
+use bevy::pbr::MaterialExtensionKey;
+use bevy::pbr::MaterialExtensionPipeline;
+use bevy::pbr::MeshPipelineKey;
+use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation,
-    BlendState, Buffer, BufferBindingType, ColorWrites, CompareFunction, DownlevelFlags,
-    RenderPipelineDescriptor, ShaderStages, SpecializedMeshPipelineError, StorageTextureAccess,
-    WgpuLimits,
-};
-use bevy::shader::{load_shader_library, Shader, ShaderRef};
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::BindGroupLayoutEntry;
+use bevy::render::render_resource::BindingType;
+use bevy::render::render_resource::BlendComponent;
+use bevy::render::render_resource::BlendFactor;
+use bevy::render::render_resource::BlendOperation;
+use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferBindingType;
+use bevy::render::render_resource::CompareFunction;
+use bevy::render::render_resource::DownlevelFlags;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::SpecializedMeshPipelineError;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::WgpuLimits;
+use bevy::shader::load_shader_library;
+use bevy::shader::Shader;
+use bevy::shader::ShaderRef;
 use render_records::MaterialData;
 
 /// Compile the WGSL files into the binary and register them under
@@ -195,48 +210,55 @@ pub struct ModelLanes {
     pub emission: Vec4,
 }
 
-crate::scene_material! { full:
-/// The model material's extension: the Bevy adapter's translation of a general `MaterialData`
-/// (render-records, step M3). Every uniform packs into binding 100, one buffer entry, to stay
-/// under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
-/// `ModelParams` in `wow_model.wgsl` must match the field order.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-#[bind_group_data(WowModelKey)]
-pub struct WowModelExt {
-    /// `x` = the surface bits ([`crate::surface_bits`]), `y` = the fog colour
-    /// ([`render_records::FogColor`] as a number), `z` = the second layer
-    /// ([`render_records::SecondLayer`] as a number), `w` = the coplanar layer.
-    #[uniform(100)]
-    pub surface: UVec4,
-    /// `xy` = the distance fade's plateau end and zero (yd); ground cover only.
-    #[uniform(100)]
-    pub distance_fade: Vec4,
-    /// `xy` = the texture offset at t = 0, the seed the UV-scroll row is added to.
-    #[uniform(100)]
-    pub uv_offset: Vec4,
-    /// `rgb` = the colour tint at t = 0, the seed the tint row is added to.
-    #[uniform(100)]
-    pub color_tint: Vec4,
-    /// `rgb` = the night glow (gamma, /255).
-    #[uniform(100)]
-    pub emission: Vec4,
-    /// Rows of the shared light buffer's `matanim` region, `0` = identity: `x` = UV scroll, `y` =
-    /// tint, `z` = the texture-transform affine, `w` = the UI tile's cell clip.
-    #[uniform(100)]
-    pub anim_rows: UVec4,
-    /// MONKEY (skybox): the second layer's `matanim` rows: `x` = translation, `y` = affine.
-    #[uniform(100)]
-    pub second_layer_rows: UVec4,
-    /// GFX (normal maps): the tangent-space normal map (green-down PNG), sampled with the base
-    /// colour sampler; `None` = the fallback image and no `NORMAL_MAP` bit, so the shader skips it.
-    #[texture(96)]
-    pub normal_texture: Option<Handle<Image>>,
-    /// MONKEY (skybox): the second layer's texture; `None` (the fallback image) unless `surface.z > 0`.
-    #[texture(94)]
-    #[sampler(95)]
-    pub stage1_texture: Option<Handle<Image>>,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod wow_model_ext {
+    use super::*;
+
+    crate::scene_material! { full:
+    /// The model material's extension: the Bevy adapter's translation of a general `MaterialData`
+    /// (render-records, step M3). Every uniform packs into binding 100, one buffer entry, to stay
+    /// under Metal's 16-buffer vertex-stage cap (Bevy 0.18 ignores `visibility` on uniforms);
+    /// `ModelParams` in `wow_model.wgsl` must match the field order.
+    #[derive(Asset, AsBindGroup, Clone, TypePath)]
+    #[bind_group_data(WowModelKey)]
+    pub struct WowModelExt {
+        /// `x` = the surface bits ([`crate::surface_bits`]), `y` = the fog colour
+        /// ([`render_records::FogColor`] as a number), `z` = the second layer
+        /// ([`render_records::SecondLayer`] as a number), `w` = the coplanar layer.
+        #[uniform(100)]
+        pub surface: UVec4,
+        /// `xy` = the distance fade's plateau end and zero (yd); ground cover only.
+        #[uniform(100)]
+        pub distance_fade: Vec4,
+        /// `xy` = the texture offset at t = 0, the seed the UV-scroll row is added to.
+        #[uniform(100)]
+        pub uv_offset: Vec4,
+        /// `rgb` = the colour tint at t = 0, the seed the tint row is added to.
+        #[uniform(100)]
+        pub color_tint: Vec4,
+        /// `rgb` = the night glow (gamma, /255).
+        #[uniform(100)]
+        pub emission: Vec4,
+        /// Rows of the shared light buffer's `matanim` region, `0` = identity: `x` = UV scroll, `y` =
+        /// tint, `z` = the texture-transform affine, `w` = the UI tile's cell clip.
+        #[uniform(100)]
+        pub anim_rows: UVec4,
+        /// MONKEY (skybox): the second layer's `matanim` rows: `x` = translation, `y` = affine.
+        #[uniform(100)]
+        pub second_layer_rows: UVec4,
+        /// GFX (normal maps): the tangent-space normal map (green-down PNG), sampled with the base
+        /// colour sampler; `None` = the fallback image and no `NORMAL_MAP` bit, so the shader skips it.
+        #[texture(96)]
+        pub normal_texture: Option<Handle<Image>>,
+        /// MONKEY (skybox): the second layer's texture; `None` (the fallback image) unless `surface.z > 0`.
+        #[texture(94)]
+        #[sampler(95)]
+        pub stage1_texture: Option<Handle<Image>>,
+    }
+    }
 }
-}
+pub use wow_model_ext::WowModelExt;
 
 /// MONKEY (torch shadows Phase 3A): the two torch-receiver bindings every [`WowModelExt`] shares —
 /// threaded into the material builders beside the shared light `Buffer`, and stored on
@@ -279,7 +301,7 @@ impl MaterialExtension for WowModelExt {
         crate::scene_inputs::set_material_scene_group(descriptor);
         // `WOW_RIG_SKIN` skins from the shared buffer's palette. The base layout lacks our joint
         // attributes: rebuild it with Bevy's conditionals (mesh.rs, locations 0-5) plus 10/11.
-        if layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, crate::ATTRIBUTE_WOW_JOINT_INDEX) {
             descriptor.vertex.shader_defs.push("WOW_RIG_SKIN".into());
             // The FRAGMENT stage keys on the same def: a skinned unit takes the whole-unit
             // ground-point shadow sample (one fetch at its rig origin) instead of the
@@ -296,17 +318,17 @@ impl MaterialExtension for WowModelExt {
                 (Mesh::ATTRIBUTE_TANGENT, 4),
                 (Mesh::ATTRIBUTE_COLOR, 5),
             ] {
-                if layout.0.contains(attr) {
-                    attrs.push(attr.at_shader_location(loc));
+                if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, attr) {
+                    attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&attr, loc));
                 }
             }
-            attrs.push(crate::ATTRIBUTE_WOW_JOINT_INDEX.at_shader_location(10));
-            attrs.push(crate::ATTRIBUTE_WOW_JOINT_WEIGHT.at_shader_location(11));
-            descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+            attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&crate::ATTRIBUTE_WOW_JOINT_INDEX, 10));
+            attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&crate::ATTRIBUTE_WOW_JOINT_WEIGHT, 11));
+            descriptor.vertex.buffers = vec![<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_get_layout(&layout.0, &attrs)?];
         }
         // A merged blob computes the doodad fade per vertex from its fade sphere; same rebuild,
         // and merged blobs never skin.
-        if layout.0.contains(crate::ATTRIBUTE_WOW_FADE_SPHERE) {
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, crate::ATTRIBUTE_WOW_FADE_SPHERE) {
             descriptor.vertex.shader_defs.push("WOW_MERGED_FADE".into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_MERGED_FADE".into());
@@ -320,12 +342,12 @@ impl MaterialExtension for WowModelExt {
                 (Mesh::ATTRIBUTE_TANGENT, 4),
                 (Mesh::ATTRIBUTE_COLOR, 5),
             ] {
-                if layout.0.contains(attr) {
-                    attrs.push(attr.at_shader_location(loc));
+                if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, attr) {
+                    attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&attr, loc));
                 }
             }
-            attrs.push(crate::ATTRIBUTE_WOW_FADE_SPHERE.at_shader_location(12));
-            descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+            attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&crate::ATTRIBUTE_WOW_FADE_SPHERE, 12));
+            descriptor.vertex.buffers = vec![<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_get_layout(&layout.0, &attrs)?];
         }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.depth_write_enabled = !key.bind_group_data.no_depth_write;
@@ -405,7 +427,7 @@ impl MaterialExtension for WowModelExt {
             if let Some(frag) = descriptor.fragment.as_mut() {
                 if let Some(target) = frag.targets.get_mut(0).and_then(|t| t.as_mut()) {
                     target.blend = None;
-                    target.write_mask = ColorWrites::empty();
+                    target.write_mask = <active_renderer::ActiveRenderer as ::renderer::Renderer>::color_writes_empty();
                 }
             }
             if let Some(ds) = descriptor.depth_stencil.as_mut() {
@@ -413,10 +435,10 @@ impl MaterialExtension for WowModelExt {
             }
         }
         // The waterline clip (`benilla_world::straddle`) keys on the blend pass: no new pipelines.
-        if key
-            .mesh_key
-            .intersection(MeshPipelineKey::BLEND_RESERVED_BITS)
-            == MeshPipelineKey::BLEND_ALPHA
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_pipeline_key_intersection(
+            key.mesh_key,
+            MeshPipelineKey::BLEND_RESERVED_BITS,
+        ) == MeshPipelineKey::BLEND_ALPHA
         {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_WATER_CLIP".into());
@@ -655,7 +677,10 @@ impl StageCount {
     ) -> Self {
         let mut c = Self::default();
         for e in entries {
-            if !e.visibility.contains(stage) {
+            if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_stages_contains(
+                &e.visibility,
+                stage,
+            ) {
                 continue;
             }
             let n = e.count.map_or(1, |n| n.get());
@@ -728,9 +753,14 @@ impl StageCount {
             .filter(|&(_, count, limit)| count > limit)
             .map(|(name, count, limit)| format!("{count} against {name} {limit}"))
             .collect();
-        if stage.contains(ShaderStages::FRAGMENT)
-            && self.writable_storage > 0
-            && !downlevel.contains(DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+        if <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_stages_contains(
+            &stage,
+            ShaderStages::FRAGMENT,
+        ) && self.writable_storage > 0
+            && !<active_renderer::ActiveRenderer as ::renderer::Renderer>::downlevel_flags_contains(
+                &downlevel,
+                DownlevelFlags::FRAGMENT_WRITABLE_STORAGE,
+            )
         {
             out.push(format!(
                 "{} writable storage bindings without FRAGMENT_WRITABLE_STORAGE",
@@ -741,115 +771,122 @@ impl StageCount {
     }
 }
 
-crate::scene_material! { light:
-/// Liquid inputs: the animated frames and the per-material lanes; all light comes off the shared
-/// global light. The `Vec4` uniforms pack into binding 102, in the WGSL struct's field order.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-#[bind_group_data(LiquidKey)]
-pub struct LiquidExt {
-    /// The kind's animated frames (`lake_a`/`fast_a`/`ocean_h`), stacked as `2d_array` layers
-    /// (`Rgba8Unorm`, repeat-sampled). RGB near-black; alpha = the ripple/wave → transparency.
-    #[texture(100, dimension = "2d_array", visibility(fragment))]
-    #[sampler(101, visibility(fragment))]
-    pub frames: Handle<Image>,
-    /// The stylised look's generated ripple map (`benilla_world::liquid::ripple`): R/G a tiling
-    /// slope field, B its height. The vertex stage reads its height for the surface height.
-    #[texture(103, visibility(vertex, fragment))]
-    #[sampler(104, visibility(vertex, fragment))]
-    pub ripples: Handle<Image>,
-    /// The first planar mirror's capture (`benilla_world::liquid::reflect`), alpha as coverage.
-    #[texture(105, visibility(fragment))]
-    #[sampler(106, visibility(fragment))]
-    pub reflection: Handle<Image>,
-    /// The second planar mirror's capture, for a second water height in view; read through the
-    /// first one's sampler.
-    #[texture(110, visibility(fragment))]
-    pub reflection2: Handle<Image>,
-    /// The stylised look's live wave field (`benilla_world::liquid::ripple_sim`): R/G slope, B its
-    /// height, A foam; the vertex stage reads the height for the surface height.
-    #[texture(108, visibility(vertex, fragment))]
-    #[sampler(109, visibility(vertex, fragment))]
-    pub wake: Handle<Image>,
-    /// The opaque scene before transparents, in 10 bits (`benilla_water::scene_color`): the colour
-    /// behind the water, the refracted bed, the floor march's occluder and the reflection's hit.
-    #[texture(111, visibility(fragment))]
-    #[sampler(112, visibility(fragment))]
-    pub scene_color: Handle<Image>,
-    /// The cubemap reflection probes (`benilla_world::liquid::probe`), one cube per array slice.
-    #[texture(113, dimension = "cube_array", visibility(fragment))]
-    #[sampler(114, visibility(fragment))]
-    pub probe: Handle<Image>,
-    /// The march's nearest-depth pyramid (`benilla_world::liquid::hiz`), read by `textureLoad`.
-    #[texture(115, sample_type = "float", filterable = false, visibility(fragment))]
-    pub hiz: Handle<Image>,
-    /// The farthest-depth twin of [`Self::hiz`], which lets the march pass behind a tile.
-    #[texture(117, sample_type = "float", filterable = false, visibility(fragment))]
-    pub hiz_far: Handle<Image>,
-    /// The opaque world's linear depth behind each pixel (`benilla_water`'s `hiz`), view Z in yards,
-    /// 0 where nothing was drawn: what the stylised lane measures its water column against. Written
-    /// inside the water's screen rectangle alone; a texel outside it holds what an earlier frame
-    /// wrote there, or 0 where none has since the image was made (at boot or a resize). Read by
-    /// `textureLoad`, and only under `WATER_SCENE_DEPTH`.
-    #[texture(116, sample_type = "float", filterable = false, visibility(fragment))]
-    pub scene_depth: Handle<Image>,
-    /// The sky floor's occlusion over the mirror planes (`benilla_water`'s `water_compute`), a
-    /// quarter of the view's resolution: the open sky, the body's sky and sun visibility, and
-    /// whether the march reached a verdict. Read bilinearly through [`Self::scene_color`]'s sampler.
-    #[texture(120, visibility(fragment))]
-    pub water_occl: Handle<Image>,
-    /// The sky floor (`benilla_water`'s `sky_lut`): the dome and its clouds, linear and unlit, a
-    /// 64² cube whose mips are blurred for rougher water. Read through [`Self::scene_color`]'s
-    /// sampler.
-    #[texture(119, dimension = "cube", visibility(fragment))]
-    pub sky_lut: Handle<Image>,
-    /// The occluder's radiance times the shut share of the sky, linear, and `rho_c` in alpha; the
-    /// size of [`Self::water_occl`].
-    #[texture(121, visibility(fragment))]
-    pub floor_occ: Handle<Image>,
-    /// The first planar mirror's roughness chain (`benilla_water`'s mirror chain): the capture at
-    /// half its size through five levels, premultiplied by coverage, for the preview's rough
-    /// reflections. Read through [`Self::reflection`]'s sampler; a 1x1 placeholder reads as none.
-    #[texture(123, visibility(fragment))]
-    pub reflection_chain: Handle<Image>,
-    /// The second planar mirror's chain, as [`Self::reflection_chain`].
-    #[texture(124, visibility(fragment))]
-    pub reflection_chain2: Handle<Image>,
-    /// The reflection's per-frame parameters (`benilla_world::liquid::reflect`), a buffer so the
-    /// per-frame write does not rebuild every liquid material's bind group. The vertex stage reads
-    /// the preview's rows for the surface height.
-    #[storage(107, read_only, buffer, visibility(vertex, fragment))]
-    pub reflect_buf: Buffer,
-    /// The preview glow's accumulator (`WATER_GLOW_STORE`): the water's highlight excess per
-    /// quarter-resolution texel, 16.16 fixed point, which FFXGlow's water downsample reads.
-    #[storage(118, buffer, visibility(fragment))]
-    pub glow_acc: Buffer,
-    /// Which lanes of the shared light this surface reads:
-    /// - `x` = fullbright (magma, slime): the sheet is the opaque body.
-    /// - `y` = ocean: rows 15/16 (`Light.dbc` IntBand 14/15), else rows 13/14 (IntBand 16/17).
-    /// - `z` = a WMO interior group's liquid, fogged with the interior block (rows 18/19): the
-    ///   reference gates its fog (`0x6b6323`-`0x6b6342`) on the same `[0xca7f00]` as the group's
-    ///   geometry (`0x6b51d9`/`0x6b51ea`).
-    /// - `w` = the sun-sheen shininess (`lighting::WATER_SHININESS`).
-    #[uniform(102)]
-    pub kind: Vec4,
-    /// `x` = the renderer (`liquid::surface::LiquidPath`): `0` ADT MCLQ, `1` WMO exterior, `2` WMO
-    /// interior.
-    /// `y` reserved (0). `z` = magma rather than slime. `w` = the water pipeline's variant bits
-    /// (`benilla_world::liquid::WaterPipelineCaps::bits`, [`LiquidKey`]).
-    #[uniform(102)]
-    pub path: Vec4,
-    /// `x` = the frame sheet's mean alpha, `y` = frame count, `z` = scroll flag, `w` = clock enable.
-    #[uniform(102)]
-    pub anim: Vec4,
-    /// `rgb` multiplies the magma/slime body before fog; `w` is the palette's green ratio floor
-    /// (0 = none), and a NEGATIVE `w` says the frame array is one still sheet of the surface's
-    /// own, flowed in the shader (Ironforge's pools, in the forge pour's texture). White on
-    /// everything 1.12 draws its own way — see `benilla_world::liquid::surface::MagmaTone`, the
-    /// one deliberate departure from the shipped palette.
-    #[uniform(102)]
-    pub tint: Vec4,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod liquid_ext {
+    use super::*;
+
+    crate::scene_material! { light:
+    /// Liquid inputs: the animated frames and the per-material lanes; all light comes off the shared
+    /// global light. The `Vec4` uniforms pack into binding 102, in the WGSL struct's field order.
+    #[derive(Asset, AsBindGroup, Clone, TypePath)]
+    #[bind_group_data(LiquidKey)]
+    pub struct LiquidExt {
+        /// The kind's animated frames (`lake_a`/`fast_a`/`ocean_h`), stacked as `2d_array` layers
+        /// (`Rgba8Unorm`, repeat-sampled). RGB near-black; alpha = the ripple/wave → transparency.
+        #[texture(100, dimension = "2d_array", visibility(fragment))]
+        #[sampler(101, visibility(fragment))]
+        pub frames: Handle<Image>,
+        /// The stylised look's generated ripple map (`benilla_world::liquid::ripple`): R/G a tiling
+        /// slope field, B its height. The vertex stage reads its height for the surface height.
+        #[texture(103, visibility(vertex, fragment))]
+        #[sampler(104, visibility(vertex, fragment))]
+        pub ripples: Handle<Image>,
+        /// The first planar mirror's capture (`benilla_world::liquid::reflect`), alpha as coverage.
+        #[texture(105, visibility(fragment))]
+        #[sampler(106, visibility(fragment))]
+        pub reflection: Handle<Image>,
+        /// The second planar mirror's capture, for a second water height in view; read through the
+        /// first one's sampler.
+        #[texture(110, visibility(fragment))]
+        pub reflection2: Handle<Image>,
+        /// The stylised look's live wave field (`benilla_world::liquid::ripple_sim`): R/G slope, B its
+        /// height, A foam; the vertex stage reads the height for the surface height.
+        #[texture(108, visibility(vertex, fragment))]
+        #[sampler(109, visibility(vertex, fragment))]
+        pub wake: Handle<Image>,
+        /// The opaque scene before transparents, in 10 bits (`benilla_water::scene_color`): the colour
+        /// behind the water, the refracted bed, the floor march's occluder and the reflection's hit.
+        #[texture(111, visibility(fragment))]
+        #[sampler(112, visibility(fragment))]
+        pub scene_color: Handle<Image>,
+        /// The cubemap reflection probes (`benilla_world::liquid::probe`), one cube per array slice.
+        #[texture(113, dimension = "cube_array", visibility(fragment))]
+        #[sampler(114, visibility(fragment))]
+        pub probe: Handle<Image>,
+        /// The march's nearest-depth pyramid (`benilla_world::liquid::hiz`), read by `textureLoad`.
+        #[texture(115, sample_type = "float", filterable = false, visibility(fragment))]
+        pub hiz: Handle<Image>,
+        /// The farthest-depth twin of [`Self::hiz`], which lets the march pass behind a tile.
+        #[texture(117, sample_type = "float", filterable = false, visibility(fragment))]
+        pub hiz_far: Handle<Image>,
+        /// The opaque world's linear depth behind each pixel (`benilla_water`'s `hiz`), view Z in yards,
+        /// 0 where nothing was drawn: what the stylised lane measures its water column against. Written
+        /// inside the water's screen rectangle alone; a texel outside it holds what an earlier frame
+        /// wrote there, or 0 where none has since the image was made (at boot or a resize). Read by
+        /// `textureLoad`, and only under `WATER_SCENE_DEPTH`.
+        #[texture(116, sample_type = "float", filterable = false, visibility(fragment))]
+        pub scene_depth: Handle<Image>,
+        /// The sky floor's occlusion over the mirror planes (`benilla_water`'s `water_compute`), a
+        /// quarter of the view's resolution: the open sky, the body's sky and sun visibility, and
+        /// whether the march reached a verdict. Read bilinearly through [`Self::scene_color`]'s sampler.
+        #[texture(120, visibility(fragment))]
+        pub water_occl: Handle<Image>,
+        /// The sky floor (`benilla_water`'s `sky_lut`): the dome and its clouds, linear and unlit, a
+        /// 64² cube whose mips are blurred for rougher water. Read through [`Self::scene_color`]'s
+        /// sampler.
+        #[texture(119, dimension = "cube", visibility(fragment))]
+        pub sky_lut: Handle<Image>,
+        /// The occluder's radiance times the shut share of the sky, linear, and `rho_c` in alpha; the
+        /// size of [`Self::water_occl`].
+        #[texture(121, visibility(fragment))]
+        pub floor_occ: Handle<Image>,
+        /// The first planar mirror's roughness chain (`benilla_water`'s mirror chain): the capture at
+        /// half its size through five levels, premultiplied by coverage, for the preview's rough
+        /// reflections. Read through [`Self::reflection`]'s sampler; a 1x1 placeholder reads as none.
+        #[texture(123, visibility(fragment))]
+        pub reflection_chain: Handle<Image>,
+        /// The second planar mirror's chain, as [`Self::reflection_chain`].
+        #[texture(124, visibility(fragment))]
+        pub reflection_chain2: Handle<Image>,
+        /// The reflection's per-frame parameters (`benilla_world::liquid::reflect`), a buffer so the
+        /// per-frame write does not rebuild every liquid material's bind group. The vertex stage reads
+        /// the preview's rows for the surface height.
+        #[storage(107, read_only, buffer, visibility(vertex, fragment))]
+        pub reflect_buf: Buffer,
+        /// The preview glow's accumulator (`WATER_GLOW_STORE`): the water's highlight excess per
+        /// quarter-resolution texel, 16.16 fixed point, which FFXGlow's water downsample reads.
+        #[storage(118, buffer, visibility(fragment))]
+        pub glow_acc: Buffer,
+        /// Which lanes of the shared light this surface reads:
+        /// - `x` = fullbright (magma, slime): the sheet is the opaque body.
+        /// - `y` = ocean: rows 15/16 (`Light.dbc` IntBand 14/15), else rows 13/14 (IntBand 16/17).
+        /// - `z` = a WMO interior group's liquid, fogged with the interior block (rows 18/19): the
+        ///   reference gates its fog (`0x6b6323`-`0x6b6342`) on the same `[0xca7f00]` as the group's
+        ///   geometry (`0x6b51d9`/`0x6b51ea`).
+        /// - `w` = the sun-sheen shininess (`lighting::WATER_SHININESS`).
+        #[uniform(102)]
+        pub kind: Vec4,
+        /// `x` = the renderer (`liquid::surface::LiquidPath`): `0` ADT MCLQ, `1` WMO exterior, `2` WMO
+        /// interior.
+        /// `y` reserved (0). `z` = magma rather than slime. `w` = the water pipeline's variant bits
+        /// (`benilla_world::liquid::WaterPipelineCaps::bits`, [`LiquidKey`]).
+        #[uniform(102)]
+        pub path: Vec4,
+        /// `x` = the frame sheet's mean alpha, `y` = frame count, `z` = scroll flag, `w` = clock enable.
+        #[uniform(102)]
+        pub anim: Vec4,
+        /// `rgb` multiplies the magma/slime body before fog; `w` is the palette's green ratio floor
+        /// (0 = none), and a NEGATIVE `w` says the frame array is one still sheet of the surface's
+        /// own, flowed in the shader (Ironforge's pools, in the forge pour's texture). White on
+        /// everything 1.12 draws its own way — see `benilla_world::liquid::surface::MagmaTone`, the
+        /// one deliberate departure from the shipped palette.
+        #[uniform(102)]
+        pub tint: Vec4,
+    }
+    }
 }
-}
+pub use liquid_ext::LiquidExt;
 
 /// A liquid vertex's **offset to the nearest point on the waterline**, in world XZ yards
 /// (`benilla_world::liquid::surface`).
@@ -869,7 +906,7 @@ pub struct LiquidExt {
 /// Own attribute id and shader location 10, for the same reason the rig's attributes have theirs —
 /// Bevy's builtin set ends at 7 and a mesh must not accidentally look like one of its lanes.
 pub const ATTRIBUTE_WOW_SHORE_OFFSET: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_ShoreOffset",
         988_540_921,
         bevy::render::render_resource::VertexFormat::Float32x2,
@@ -881,7 +918,7 @@ pub const ATTRIBUTE_WOW_SHORE_OFFSET: bevy::mesh::MeshVertexAttribute =
 ///
 /// Own attribute id and shader location 11, beside [`ATTRIBUTE_WOW_SHORE_OFFSET`].
 pub const ATTRIBUTE_WOW_SURFACE_NORMAL: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_SurfaceNormal",
         988_540_922,
         bevy::render::render_resource::VertexFormat::Float32x3,
@@ -896,7 +933,7 @@ pub const ATTRIBUTE_WOW_SURFACE_NORMAL: bevy::mesh::MeshVertexAttribute =
 ///
 /// Own attribute id and shader location 12, beside [`ATTRIBUTE_WOW_SURFACE_NORMAL`].
 pub const ATTRIBUTE_WOW_PLANAR: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_Planar",
         988_540_923,
         bevy::render::render_resource::VertexFormat::Float32x4,
@@ -908,7 +945,7 @@ pub const ATTRIBUTE_WOW_PLANAR: bevy::mesh::MeshVertexAttribute =
 ///
 /// Own attribute id and shader location 13, beside [`ATTRIBUTE_WOW_PLANAR`].
 pub const ATTRIBUTE_WOW_FLOW: bevy::mesh::MeshVertexAttribute =
-    bevy::mesh::MeshVertexAttribute::new(
+    renderer_feeder::RendererFeeder::mesh_vertex_attribute_new(
         "Wow_Flow",
         988_540_924,
         bevy::render::render_resource::VertexFormat::Float32x2,
@@ -972,7 +1009,7 @@ impl MaterialExtension for LiquidExt {
             (ATTRIBUTE_WOW_PLANAR, 12, "LIQUID_PLANAR"),
             (ATTRIBUTE_WOW_FLOW, 13, "LIQUID_FLOW"),
         ];
-        if !ours.iter().any(|(a, _, _)| layout.0.contains(*a)) {
+        if !ours.iter().any(|(a, _, _)| <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, *a)) {
             return Ok(());
         }
         let mut attrs = Vec::with_capacity(8);
@@ -984,49 +1021,60 @@ impl MaterialExtension for LiquidExt {
             (Mesh::ATTRIBUTE_TANGENT, 4),
             (Mesh::ATTRIBUTE_COLOR, 5),
         ] {
-            if layout.0.contains(attr) {
-                attrs.push(attr.at_shader_location(loc));
+            if <active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, attr) {
+                attrs.push(renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(&attr, loc));
             }
         }
         for (attr, loc, def) in ours {
-            if !layout.0.contains(attr) {
+            if !<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_contains(&layout.0, attr) {
                 continue;
             }
-            attrs.push(attr.at_shader_location(loc));
+            attrs.push(
+                renderer_feeder::RendererFeeder::mesh_vertex_attribute_at_shader_location(
+                    &attr, loc,
+                ),
+            );
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(f) = descriptor.fragment.as_mut() {
                 f.shader_defs.push(def.into());
             }
         }
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+        descriptor.vertex.buffers = vec![<active_renderer::ActiveRenderer as ::renderer::Renderer>::mesh_vertex_buffer_layout_get_layout(&layout.0, &attrs)?];
         Ok(())
     }
 }
 
-crate::scene_material! { full:
-/// Per-tile terrain splat, one material per ADT tile: each merged-mesh vertex carries its chunk's
-/// four layer indices (`COLOR`) and alpha layer (`UV1.x`), so a tile is one draw.
-///
-/// One repeating sampler (105) serves every array, to stay under Metal's 16 fragment samplers;
-/// `terrain.wgsl` insets the alpha UVs by half a texel so they do not wrap at a chunk edge.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct TerrainExtension {
-    #[texture(100, dimension = "2d_array", visibility(fragment))]
-    #[sampler(105, visibility(fragment))]
-    pub layer_array: Handle<Image>,
-    #[texture(104, dimension = "2d_array", visibility(fragment))]
-    pub alpha_array: Handle<Image>,
-    /// GFX (normal maps): the layers' normal maps, index for index with `layer_array`, sampled with
-    /// the layers' own sampler (binding 105; no new sampler).
-    #[texture(111, dimension = "2d_array", visibility(fragment))]
-    pub normal_array: Handle<Image>,
+// The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
+#[allow(clippy::disallowed_methods)]
+mod terrain_extension {
+    use super::*;
 
-    // Binding 106's uniforms, in the field order of the WGSL `TerrainParams`.
-    /// `x` = texture tiling factor (repeats per chunk); other lanes unused.
-    #[uniform(106)]
-    pub params: Vec4,
+    crate::scene_material! { full:
+    /// Per-tile terrain splat, one material per ADT tile: each merged-mesh vertex carries its chunk's
+    /// four layer indices (`COLOR`) and alpha layer (`UV1.x`), so a tile is one draw.
+    ///
+    /// One repeating sampler (105) serves every array, to stay under Metal's 16 fragment samplers;
+    /// `terrain.wgsl` insets the alpha UVs by half a texel so they do not wrap at a chunk edge.
+    #[derive(Asset, AsBindGroup, Clone, TypePath)]
+    pub struct TerrainExtension {
+        #[texture(100, dimension = "2d_array", visibility(fragment))]
+        #[sampler(105, visibility(fragment))]
+        pub layer_array: Handle<Image>,
+        #[texture(104, dimension = "2d_array", visibility(fragment))]
+        pub alpha_array: Handle<Image>,
+        /// GFX (normal maps): the layers' normal maps, index for index with `layer_array`, sampled with
+        /// the layers' own sampler (binding 105; no new sampler).
+        #[texture(111, dimension = "2d_array", visibility(fragment))]
+        pub normal_array: Handle<Image>,
+
+        // Binding 106's uniforms, in the field order of the WGSL `TerrainParams`.
+        /// `x` = texture tiling factor (repeats per chunk); other lanes unused.
+        #[uniform(106)]
+        pub params: Vec4,
+    }
+    }
 }
-}
+pub use terrain_extension::TerrainExtension;
 
 impl MaterialExtension for TerrainExtension {
     // The sun specular is per vertex (the reference's light flush `0x59c820`).
@@ -1310,10 +1358,13 @@ mod tests {
     #[test]
     fn a_stage_count_names_every_limit_it_exceeds() {
         use super::{StageCount, WgpuLimits};
-        use bevy::render::render_resource::{
-            BindGroupLayoutEntry, BindingType, BufferBindingType, DownlevelFlags,
-            SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
-        };
+        use bevy::render::render_resource::BindGroupLayoutEntry;
+        use bevy::render::render_resource::BindingType;
+        use bevy::render::render_resource::BufferBindingType;
+        use bevy::render::render_resource::SamplerBindingType;
+        use bevy::render::render_resource::ShaderStages;
+        use bevy::render::render_resource::TextureSampleType;
+        use bevy::render::render_resource::TextureViewDimension;
         let entry = |visibility, ty, count: Option<u32>| BindGroupLayoutEntry {
             binding: 0,
             visibility,
@@ -1356,7 +1407,7 @@ mod tests {
         let vert = StageCount::of(ShaderStages::VERTEX, &entries);
         assert_eq!((vert.sampled_textures, vert.storage_buffers), (1, 1));
         let roomy = WgpuLimits::default();
-        let all = DownlevelFlags::all();
+        let all = <active_renderer::ActiveRenderer as ::renderer::Renderer>::downlevel_flags_all();
         assert!(frag
             .overruns(ShaderStages::FRAGMENT, &roomy, all)
             .is_empty());
@@ -1364,13 +1415,21 @@ mod tests {
             max_sampled_textures_per_shader_stage: 4,
             ..WgpuLimits::default()
         };
-        let lines = frag.overruns(ShaderStages::FRAGMENT, &tight, DownlevelFlags::empty());
+        let lines = frag.overruns(
+            ShaderStages::FRAGMENT,
+            &tight,
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::downlevel_flags_empty(),
+        );
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("max_sampled_textures_per_shader_stage 4"));
         assert!(lines[1].contains("FRAGMENT_WRITABLE_STORAGE"));
         // A vertex stage's write needs no fragment flag.
         assert!(vert
-            .overruns(ShaderStages::VERTEX, &roomy, DownlevelFlags::empty())
+            .overruns(
+                ShaderStages::VERTEX,
+                &roomy,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::downlevel_flags_empty()
+            )
             .is_empty());
     }
 

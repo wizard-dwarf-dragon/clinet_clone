@@ -8,6 +8,7 @@
 //! [`drive_glue_dialog`] runs inside each screen's own chain, not hoisted out with a
 //! `before`/`after` pair: ordering it from outside against the shared painters in those chains
 //! makes a painter ordered against its own `SystemTypeSet`, which panics at schedule build.
+use bevy::camera::visibility::Visibility;
 use bevy::prelude::*;
 
 use benilla_ui::widget::EditBoxState;

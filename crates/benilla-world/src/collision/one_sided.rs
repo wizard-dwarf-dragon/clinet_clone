@@ -625,6 +625,7 @@ pub(crate) fn faces_near(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::Mesh;
 
     /// One 10×10 quad at y = 0, wound as a floor (+Y) when `up`, else as a shell face (−Y).
     fn world_with_quad(up: bool) -> App {

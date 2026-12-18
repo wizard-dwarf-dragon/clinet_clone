@@ -1,0 +1,404 @@
+//! RETIRED 2026-12-18, kept as a record: this is the text of the proxy crate, `render-api`. It is
+//! not built. The calls now go through `renderer` and `renderer-feeder`.
+//!
+//! The one place the game reaches Bevy's rendering.
+//!
+//! A proxy: every Bevy rendering item the game uses, named one by one, passed through unchanged
+//! (the same calls, the same types). Nothing else of Bevy's rendering can be reached: the build
+//! check fails any code outside the adapters that names Bevy's rendering, the GPU or a part of
+//! this proxy other than its two sections.
+//!
+//! The two sections say where each item belongs once the calls flow the right way (2026-12-18):
+//! - [`feeder`]: the game describing its scene (what exists: meshes, textures, materials; where it
+//!   is: cameras, lights; what is visible; the UI it draws). It belongs in the renderer feeder,
+//!   which hands it to the rendering interface.
+//! - [`renderer`]: the engine's own work (GPU buffers and textures, shaders, pipelines, render
+//!   passes, render settings, screenshots). It belongs behind the rendering interface, in an
+//!   adapter.
+//!
+//! The calls go through two places, each call with its full definition: the rendering interface
+//! ([`renderer::Renderer`], made by the adapter the game runs on, [`renderer::ActiveRenderer`]) and
+//! the renderer feeder ([`feeder::RendererFeeder`]). The game calls
+//! `<ActiveRenderer as Renderer>::render_device_create_buffer(&device, &desc)`, never
+//! `device.create_buffer(&desc)`; clippy's `disallowed-methods` (clippy.toml) fails any call made
+//! around them. The two sections pass Bevy's types through unchanged.
+
+/// The game describing its scene to the renderer.
+pub mod feeder {
+    /// Every call the game makes to describe its scene, with its full definition.
+    pub use renderer_feeder::RendererFeeder;
+
+    pub use bevy::camera::primitives::Aabb;
+    pub use bevy::camera::primitives::MeshAabb;
+    pub use bevy::camera::visibility::InheritedVisibility;
+    pub use bevy::camera::visibility::NoAutoAabb;
+    pub use bevy::camera::visibility::NoFrustumCulling;
+    pub use bevy::camera::visibility::RenderLayers;
+    pub use bevy::camera::visibility::Visibility;
+    pub use bevy::camera::Camera;
+    pub use bevy::camera::CameraProjection;
+    pub use bevy::camera::ClearColorConfig;
+    pub use bevy::camera::ImageRenderTarget;
+    pub use bevy::camera::NormalizedRenderTarget;
+    pub use bevy::camera::OrthographicProjection;
+    pub use bevy::camera::PerspectiveProjection;
+    pub use bevy::camera::Projection;
+    pub use bevy::camera::RenderTarget;
+    pub use bevy::camera::ScalingMode;
+    pub use bevy::camera::SubCameraView;
+    pub use bevy::camera::Viewport;
+    pub use bevy::image::Image;
+    pub use bevy::image::ImageAddressMode;
+    pub use bevy::image::ImageCompareFunction;
+    pub use bevy::image::ImageFilterMode;
+    pub use bevy::image::ImageSampler;
+    pub use bevy::image::ImageSamplerDescriptor;
+    pub use bevy::image::TextureAtlasLayout;
+    pub use bevy::light::DirectionalLight;
+    pub use bevy::light::NotShadowCaster;
+    pub use bevy::light::NotShadowReceiver;
+    pub use bevy::light::VolumetricLight;
+    pub use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+    pub use bevy::mesh::Indices;
+    pub use bevy::mesh::Mesh;
+    pub use bevy::mesh::MeshTag;
+    pub use bevy::mesh::MeshVertexAttribute;
+    pub use bevy::mesh::PrimitiveTopology;
+    pub use bevy::mesh::VertexAttributeValues;
+    pub use bevy::pbr::MeshMaterial3d;
+    pub use bevy::prelude::Camera2d;
+    pub use bevy::prelude::Camera3d;
+    pub use bevy::prelude::ClearColor;
+    pub use bevy::prelude::Gizmos;
+    pub use bevy::prelude::ImageNode;
+    pub use bevy::prelude::Mesh2d;
+    pub use bevy::prelude::Mesh3d;
+    pub use bevy::prelude::MeshMaterial2d;
+    pub use bevy::prelude::StandardMaterial;
+    pub use bevy::ui_render::ui_material::MaterialNode;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::egui;
+}
+
+/// The engine's own work: it belongs behind the rendering interface, in an adapter.
+pub mod renderer {
+    /// The rendering interface: every rendering call the game makes, with its full definition.
+    pub use ::renderer::Renderer;
+
+    /// The renderer the game runs on: the Bevy adapter.
+    pub type ActiveRenderer = bevy_adapter::BevyAdapter;
+
+    pub use bevy::anti_alias::AntiAliasPlugin;
+    pub use bevy::camera::primitives::Frustum;
+    pub use bevy::camera::primitives::Sphere;
+    pub use bevy::camera::visibility::add_visibility_class;
+    pub use bevy::camera::visibility::calculate_bounds;
+    pub use bevy::camera::visibility::SetViewVisibility;
+    pub use bevy::camera::visibility::ViewVisibility;
+    pub use bevy::camera::visibility::VisibilityClass;
+    pub use bevy::camera::visibility::VisibilitySystems;
+    pub use bevy::camera::visibility::VisibleEntities;
+    pub use bevy::camera::CameraOutputMode;
+    pub use bevy::camera::CameraUpdateSystems;
+    pub use bevy::camera::MsaaWriteback;
+    pub use bevy::camera::RenderTargetInfo;
+    pub use bevy::core_pipeline::core_2d::graph::Core2d;
+    pub use bevy::core_pipeline::core_2d::graph::Node2d;
+    pub use bevy::core_pipeline::core_2d::AlphaMask2d;
+    pub use bevy::core_pipeline::core_2d::Opaque2d;
+    pub use bevy::core_pipeline::core_2d::Transparent2d;
+    pub use bevy::core_pipeline::core_2d::CORE_2D_DEPTH_FORMAT;
+    pub use bevy::core_pipeline::core_3d::graph::Core3d;
+    pub use bevy::core_pipeline::core_3d::graph::Node3d;
+    pub use bevy::core_pipeline::core_3d::AlphaMask3d;
+    pub use bevy::core_pipeline::core_3d::Opaque3d;
+    pub use bevy::core_pipeline::core_3d::Transparent3d;
+    pub use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
+    pub use bevy::core_pipeline::oit::OrderIndependentTransparencySettingsOffset;
+    pub use bevy::core_pipeline::tonemapping::Tonemapping;
+    pub use bevy::core_pipeline::FullscreenShader;
+    pub use bevy::gizmos::config::GizmoConfigGroup;
+    pub use bevy::gizmos::config::GizmoConfigStore;
+    pub use bevy::image::BevyDefault;
+    pub use bevy::image::CompressedImageFormatSupport;
+    pub use bevy::image::CompressedImageFormats;
+    pub use bevy::image::TextureFormatPixelInfo;
+    pub use bevy::image::ToExtents;
+    pub use bevy::light::cluster::ClusterConfig;
+    pub use bevy::light::CascadeShadowConfigBuilder;
+    pub use bevy::light::DirectionalLightShadowMap;
+    pub use bevy::light::ShadowFilteringMethod;
+    pub use bevy::mesh::MeshVertexBufferLayoutRef;
+    pub use bevy::mesh::VertexBufferLayout;
+    pub use bevy::pbr::ExtendedMaterial;
+    pub use bevy::pbr::GpuLights;
+    pub use bevy::pbr::LightMeta;
+    pub use bevy::pbr::Material;
+    pub use bevy::pbr::MaterialExtension;
+    pub use bevy::pbr::MaterialExtensionKey;
+    pub use bevy::pbr::MaterialExtensionPipeline;
+    pub use bevy::pbr::MaterialPipeline;
+    pub use bevy::pbr::MaterialPipelineKey;
+    pub use bevy::pbr::MaterialPlugin;
+    pub use bevy::pbr::MeshPipeline;
+    pub use bevy::pbr::MeshPipelineKey;
+    pub use bevy::pbr::MeshPipelineViewLayoutKey;
+    pub use bevy::pbr::MeshViewBindGroup;
+    pub use bevy::pbr::RenderMaterialInstances;
+    pub use bevy::pbr::Shadow;
+    pub use bevy::pbr::ViewEnvironmentMapUniformOffset;
+    pub use bevy::pbr::ViewFogUniformOffset;
+    pub use bevy::pbr::ViewLightProbesUniformOffset;
+    pub use bevy::pbr::ViewLightsUniformOffset;
+    pub use bevy::pbr::ViewScreenSpaceReflectionsUniformOffset;
+    pub use bevy::pbr::ViewShadowBindings;
+    pub use bevy::pbr::MATERIAL_BIND_GROUP_INDEX;
+    pub use bevy::pbr::MAX_CASCADES_PER_LIGHT;
+    pub use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
+    pub use bevy::render::camera::ExtractedCamera;
+    pub use bevy::render::camera::MipBias;
+    pub use bevy::render::diagnostic::RecordDiagnostics;
+    pub use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+    pub use bevy::render::erased_render_asset::prepare_erased_assets;
+    pub use bevy::render::extract_component::ExtractComponent;
+    pub use bevy::render::extract_component::ExtractComponentPlugin;
+    pub use bevy::render::extract_resource::ExtractResource;
+    pub use bevy::render::extract_resource::ExtractResourcePlugin;
+    pub use bevy::render::graph::CameraDriverLabel;
+    pub use bevy::render::mesh::allocator::MeshAllocator;
+    pub use bevy::render::mesh::RenderMesh;
+    pub use bevy::render::mesh::RenderMeshBufferInfo;
+    pub use bevy::render::render_asset::prepare_assets;
+    pub use bevy::render::render_asset::RenderAssetBytesPerFrame;
+    pub use bevy::render::render_asset::RenderAssets;
+    pub use bevy::render::render_graph::Node;
+    pub use bevy::render::render_graph::NodeRunError;
+    pub use bevy::render::render_graph::RenderGraph;
+    pub use bevy::render::render_graph::RenderGraphContext;
+    pub use bevy::render::render_graph::RenderGraphExt;
+    pub use bevy::render::render_graph::RenderLabel;
+    pub use bevy::render::render_graph::ViewNode;
+    pub use bevy::render::render_graph::ViewNodeRunner;
+    pub use bevy::render::render_phase::AddRenderCommand;
+    pub use bevy::render::render_phase::BinnedPhaseItem;
+    pub use bevy::render::render_phase::BinnedRenderPhase;
+    pub use bevy::render::render_phase::DrawFunctions;
+    pub use bevy::render::render_phase::PhaseItem;
+    pub use bevy::render::render_phase::PhaseItemExtraIndex;
+    pub use bevy::render::render_phase::RenderCommand;
+    pub use bevy::render::render_phase::RenderCommandResult;
+    pub use bevy::render::render_phase::SetItemPipeline;
+    pub use bevy::render::render_phase::SortedPhaseItem;
+    pub use bevy::render::render_phase::TrackedRenderPass;
+    pub use bevy::render::render_phase::ViewBinnedRenderPhases;
+    pub use bevy::render::render_phase::ViewSortedRenderPhases;
+    pub use bevy::render::render_resource::AddressMode;
+    pub use bevy::render::render_resource::AsBindGroup;
+    pub use bevy::render::render_resource::BindGroup;
+    pub use bevy::render::render_resource::BindGroupEntries;
+    pub use bevy::render::render_resource::BindGroupLayoutDescriptor;
+    pub use bevy::render::render_resource::BindGroupLayoutEntries;
+    pub use bevy::render::render_resource::BindGroupLayoutEntry;
+    pub use bevy::render::render_resource::BindGroupLayoutEntryBuilder;
+    pub use bevy::render::render_resource::BindingResource;
+    pub use bevy::render::render_resource::BindingType;
+    pub use bevy::render::render_resource::BlendComponent;
+    pub use bevy::render::render_resource::BlendFactor;
+    pub use bevy::render::render_resource::BlendOperation;
+    pub use bevy::render::render_resource::BlendState;
+    pub use bevy::render::render_resource::Buffer;
+    pub use bevy::render::render_resource::BufferBinding;
+    pub use bevy::render::render_resource::BufferBindingType;
+    pub use bevy::render::render_resource::BufferDescriptor;
+    pub use bevy::render::render_resource::BufferId;
+    pub use bevy::render::render_resource::BufferInitDescriptor;
+    pub use bevy::render::render_resource::BufferUsages;
+    pub use bevy::render::render_resource::CachedComputePipelineId;
+    pub use bevy::render::render_resource::CachedPipelineState;
+    pub use bevy::render::render_resource::CachedRenderPipelineId;
+    pub use bevy::render::render_resource::ColorTargetState;
+    pub use bevy::render::render_resource::ColorWrites;
+    pub use bevy::render::render_resource::CommandEncoder;
+    pub use bevy::render::render_resource::CommandEncoderDescriptor;
+    pub use bevy::render::render_resource::CompareFunction;
+    pub use bevy::render::render_resource::ComputePass;
+    pub use bevy::render::render_resource::ComputePassDescriptor;
+    pub use bevy::render::render_resource::ComputePipelineDescriptor;
+    pub use bevy::render::render_resource::DepthBiasState;
+    pub use bevy::render::render_resource::DepthStencilState;
+    pub use bevy::render::render_resource::DownlevelFlags;
+    pub use bevy::render::render_resource::DynamicUniformBuffer;
+    pub use bevy::render::render_resource::Extent3d;
+    pub use bevy::render::render_resource::Face;
+    pub use bevy::render::render_resource::FilterMode;
+    pub use bevy::render::render_resource::FragmentState;
+    pub use bevy::render::render_resource::IndexFormat;
+    pub use bevy::render::render_resource::LoadOp;
+    pub use bevy::render::render_resource::MapMode;
+    pub use bevy::render::render_resource::MultisampleState;
+    pub use bevy::render::render_resource::Operations;
+    pub use bevy::render::render_resource::Origin3d;
+    pub use bevy::render::render_resource::PipelineCache;
+    pub use bevy::render::render_resource::PipelineDescriptor;
+    pub use bevy::render::render_resource::PollType;
+    pub use bevy::render::render_resource::PrimitiveState;
+    pub use bevy::render::render_resource::RawBufferVec;
+    pub use bevy::render::render_resource::RenderPassColorAttachment;
+    pub use bevy::render::render_resource::RenderPassDepthStencilAttachment;
+    pub use bevy::render::render_resource::RenderPassDescriptor;
+    pub use bevy::render::render_resource::RenderPipeline;
+    pub use bevy::render::render_resource::RenderPipelineDescriptor;
+    pub use bevy::render::render_resource::Sampler;
+    pub use bevy::render::render_resource::SamplerBindingType;
+    pub use bevy::render::render_resource::SamplerDescriptor;
+    pub use bevy::render::render_resource::SamplerId;
+    pub use bevy::render::render_resource::ShaderStages;
+    pub use bevy::render::render_resource::ShaderType;
+    pub use bevy::render::render_resource::SpecializedMeshPipelineError;
+    pub use bevy::render::render_resource::SpecializedRenderPipeline;
+    pub use bevy::render::render_resource::SpecializedRenderPipelines;
+    pub use bevy::render::render_resource::StencilState;
+    pub use bevy::render::render_resource::StorageTextureAccess;
+    pub use bevy::render::render_resource::StoreOp;
+    pub use bevy::render::render_resource::TexelCopyBufferInfo;
+    pub use bevy::render::render_resource::TexelCopyBufferLayout;
+    pub use bevy::render::render_resource::TexelCopyTextureInfo;
+    pub use bevy::render::render_resource::Texture;
+    pub use bevy::render::render_resource::TextureAspect;
+    pub use bevy::render::render_resource::TextureDataOrder;
+    pub use bevy::render::render_resource::TextureDimension;
+    pub use bevy::render::render_resource::TextureFormat;
+    pub use bevy::render::render_resource::TextureId;
+    pub use bevy::render::render_resource::TextureSampleType;
+    pub use bevy::render::render_resource::TextureUsages;
+    pub use bevy::render::render_resource::TextureView;
+    pub use bevy::render::render_resource::TextureViewDescriptor;
+    pub use bevy::render::render_resource::TextureViewDimension;
+    pub use bevy::render::render_resource::TextureViewId;
+    pub use bevy::render::render_resource::UniformBuffer;
+    pub use bevy::render::render_resource::VertexAttribute;
+    pub use bevy::render::render_resource::VertexFormat;
+    pub use bevy::render::render_resource::VertexState;
+    pub use bevy::render::render_resource::VertexStepMode;
+    pub use bevy::render::render_resource::WgpuFeatures;
+    pub use bevy::render::render_resource::WgpuLimits;
+    pub use bevy::render::render_resource::WgpuTextureView;
+    pub use bevy::render::renderer::RenderAdapter;
+    pub use bevy::render::renderer::RenderAdapterInfo;
+    pub use bevy::render::renderer::RenderContext;
+    pub use bevy::render::renderer::RenderDevice;
+    pub use bevy::render::renderer::RenderInstance;
+    pub use bevy::render::renderer::RenderQueue;
+    pub use bevy::render::settings::MemoryHints;
+    pub use bevy::render::settings::WgpuSettings;
+    pub use bevy::render::sync_world::MainEntity;
+    pub use bevy::render::texture::CachedTexture;
+    pub use bevy::render::texture::GpuImage;
+    pub use bevy::render::texture::TextureCache;
+    pub use bevy::render::view::screenshot::save_to_disk;
+    pub use bevy::render::view::screenshot::Capturing;
+    pub use bevy::render::view::screenshot::Screenshot;
+    pub use bevy::render::view::screenshot::ScreenshotCaptured;
+    pub use bevy::render::view::ExtractedView;
+    pub use bevy::render::view::Hdr;
+    pub use bevy::render::view::Msaa;
+    pub use bevy::render::view::NoIndirectDrawing;
+    pub use bevy::render::view::RetainedViewEntity;
+    pub use bevy::render::view::ViewDepthTexture;
+    pub use bevy::render::view::ViewTarget;
+    pub use bevy::render::view::ViewUniform;
+    pub use bevy::render::view::ViewUniformOffset;
+    pub use bevy::render::view::ViewUniforms;
+    pub use bevy::render::Extract;
+    pub use bevy::render::ExtractSchedule;
+    pub use bevy::render::MainWorld;
+    pub use bevy::render::Render;
+    pub use bevy::render::RenderApp;
+    pub use bevy::render::RenderPlugin;
+    pub use bevy::render::RenderStartup;
+    pub use bevy::render::RenderSystems;
+    pub use bevy::shader::load_shader_library;
+    pub use bevy::shader::Shader;
+    pub use bevy::shader::ShaderDefVal;
+    pub use bevy::shader::ShaderRef;
+    pub use bevy::sprite_render::AlphaMode2d;
+    pub use bevy::sprite_render::Material2d;
+    pub use bevy::sprite_render::Material2dKey;
+    pub use bevy::sprite_render::Material2dPlugin;
+    pub use bevy::ui_render::graph::NodeUi;
+    pub use bevy::ui_render::init_ui_pipeline;
+    pub use bevy::ui_render::ui_material::UiMaterial;
+    pub use bevy::ui_render::ui_material::UiMaterialKey;
+    pub use bevy::ui_render::ui_texture_slice_pipeline::init_ui_texture_slice_pipeline;
+    pub use bevy::ui_render::ui_texture_slice_pipeline::UiTextureSlicePipeline;
+    pub use bevy::ui_render::TransparentUi;
+    pub use bevy::ui_render::UiMaterialPlugin;
+    pub use bevy::ui_render::UiPipeline;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiContext;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiContextSettings;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiContexts;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiFullOutput;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiGlobalSettings;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiInput;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiPlugin;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiPostUpdateSet;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiPreUpdateSet;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::EguiPrimaryContextPass;
+    #[cfg(feature = "egui")]
+    pub use bevy_egui::PrimaryEguiContext;
+    pub use wgpu::Color;
+    pub use wgpu::DeviceType;
+    pub use wgpu::Error;
+    pub use wgpu::Features;
+    pub use wgpu::QuerySet;
+    pub use wgpu::QuerySetDescriptor;
+    pub use wgpu::QueryType;
+    pub use wgpu::RenderPassTimestampWrites;
+    pub use wgpu::TextureDescriptor;
+
+    /// The binding helpers for bind group layouts.
+    pub mod binding_types {
+        pub use bevy::render::render_resource::binding_types::sampler;
+        pub use bevy::render::render_resource::binding_types::storage_buffer_read_only_sized;
+        pub use bevy::render::render_resource::binding_types::storage_buffer_sized;
+        pub use bevy::render::render_resource::binding_types::texture_2d;
+        pub use bevy::render::render_resource::binding_types::texture_2d_array;
+        pub use bevy::render::render_resource::binding_types::texture_3d;
+        pub use bevy::render::render_resource::binding_types::texture_cube;
+        pub use bevy::render::render_resource::binding_types::texture_cube_array;
+        pub use bevy::render::render_resource::binding_types::texture_depth_2d;
+        pub use bevy::render::render_resource::binding_types::texture_depth_2d_multisampled;
+        pub use bevy::render::render_resource::binding_types::texture_storage_2d;
+        pub use bevy::render::render_resource::binding_types::texture_storage_2d_array;
+        pub use bevy::render::render_resource::binding_types::texture_storage_3d;
+        pub use bevy::render::render_resource::binding_types::uniform_buffer;
+        pub use bevy::render::render_resource::binding_types::uniform_buffer_sized;
+    }
+
+    /// The shader compiler, for the tests that check our shaders compile.
+    #[cfg(feature = "shader-check")]
+    pub mod shader_compiler {
+        pub use naga::valid::Capabilities;
+        pub use naga::valid::ValidationFlags;
+        pub use naga::valid::Validator;
+        pub use naga::Module;
+        pub use naga::TypeInner;
+        pub use naga_oil::compose::get_preprocessor_data;
+        pub use naga_oil::compose::ComposableModuleDescriptor;
+        pub use naga_oil::compose::Composer;
+        pub use naga_oil::compose::NagaModuleDescriptor;
+        pub use naga_oil::compose::ShaderDefValue;
+        pub use naga_oil::compose::ShaderLanguage;
+        pub use naga_oil::compose::ShaderType;
+    }
+}

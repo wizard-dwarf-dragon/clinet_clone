@@ -6,6 +6,7 @@
 //! declaration takes three shapes: [`PickMesh`] or [`PickBox`] on an entity, [`PickBlob`] members
 //! on a blob entity, and a [`PickSource`] lane that answers the ray itself.
 
+use bevy::camera::Camera;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 

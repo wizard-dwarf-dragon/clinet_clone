@@ -19,6 +19,7 @@
 
 use benilla_protocol::EntityKind;
 use bevy::mesh::MeshTag;
+use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;

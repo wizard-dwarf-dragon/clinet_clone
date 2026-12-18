@@ -2,11 +2,18 @@
 //! for world art, liquid frames, sprites, masks and the cursor.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::Image;
+use bevy::image::ImageAddressMode;
+use bevy::image::ImageFilterMode;
+use bevy::image::ImageSampler;
+use bevy::image::ImageSamplerDescriptor;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-};
+
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::render_resource::TextureViewDimension;
 
 use formats::BlpMipChain;
 
@@ -24,7 +31,7 @@ pub fn repeat_texture_authored(upload: crate::gpu_blp::UploadChain, wrap: (bool,
     for mip in &chain.mips {
         data.extend_from_slice(mip);
     }
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: chain.width,
             height: chain.height,
@@ -161,7 +168,7 @@ pub fn liquid_frame_array(frames: Vec<BlpMipChain>, normalize_dc: bool) -> (Imag
         flatten_frame_dc(&mut data, &spans, mip_level_count as usize);
     }
     let mean_alpha = mean_level0_alpha(&data, &spans);
-    let mut image = Image::new_uninit(
+    let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
         Extent3d {
             width: size,
             height: size,
@@ -205,7 +212,7 @@ fn mean_level0_alpha(data: &[u8], spans: &[Vec<(usize, usize)>]) -> f32 {
 /// A single-mip sRGB image for winit's custom OS cursor; macOS builds an `NSCursor` instead.
 #[cfg(not(target_os = "macos"))]
 pub fn cursor_texture(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    Image::new(
+    renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -221,7 +228,7 @@ pub fn cursor_texture(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 /// A single-mip sRGB sprite, clamped and linear, for the celestial discs and the UI: sRGB so an
 /// unlit pass returns the authored gamma bytes to screen.
 pub fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -245,7 +252,7 @@ pub fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 /// A coverage mask (the minimap's `MinimapMask.blp`, its circle ramp in the alpha): sampled like
 /// [`sprite_image`] but uploaded `Rgba8Unorm`, since the shader reads coverage, not colour.
 pub fn mask_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -299,7 +306,7 @@ pub fn sprite_image_tiled(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 /// `SetTexCoord(0, n, 0, 1)` strips tile along one axis only; repeat on the bounded axis would
 /// filter the last row into the first as a hairline along the strip's edge.
 pub fn sprite_image_wrapped(width: u32, height: u32, rgba: Vec<u8>, wrap: (bool, bool)) -> Image {
-    let mut image = Image::new(
+    let mut image = renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width,
             height,
@@ -333,9 +340,16 @@ pub fn sprite_image_wrapped(width: u32, height: u32, rgba: Vec<u8>, wrap: (bool,
 pub fn image_gpu_bytes(image: &Image) -> usize {
     let d = &image.texture_descriptor;
     let format = d.format;
-    let (bw, bh) = format.block_dimensions();
+    let (bw, bh) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_dimensions(
+            &format,
+        );
     // A block is whole: a 1×1 mip of a 4×4-block format costs a full block.
-    let Some(block_bytes) = format.block_copy_size(None) else {
+    let Some(block_bytes) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_format_block_copy_size(
+            &format, None,
+        )
+    else {
         return 0; // multi-planar/depth-stencil: no single block size, and we upload neither
     };
     let volume = d.dimension == TextureDimension::D3;
@@ -479,7 +493,7 @@ mod tests {
     }
 
     fn descriptor_only(size: Extent3d, mips: u32, format: TextureFormat) -> Image {
-        let mut image = Image::new_uninit(
+        let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
             size,
             TextureDimension::D2,
             format,

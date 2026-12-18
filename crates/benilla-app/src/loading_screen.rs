@@ -13,6 +13,9 @@
 //! when the destination is scene-presentable ([`WorldLoadProgress`]), never on the body reaching
 //! the ground.
 
+use bevy::camera::visibility::Visibility;
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
 use std::collections::HashMap;
 

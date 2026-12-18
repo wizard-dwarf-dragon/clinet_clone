@@ -27,7 +27,10 @@ use query::query_statuses;
 
 use std::collections::HashMap;
 
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::Visibility;
+use bevy::mesh::Mesh;
+use bevy::pbr::MeshMaterial3d;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
@@ -117,7 +120,9 @@ fn marker_mesh(mesh: Handle<Mesh>, material: Handle<WowModelMaterial>, tag: u32)
         MeshMaterial3d(material),
         MeshTag(tag),
         Transform::IDENTITY,
-        RenderLayers::layer(benilla_world::liquid::UNMIRRORED_RENDER_LAYER),
+        renderer_feeder::RendererFeeder::render_layers_layer(
+            benilla_world::liquid::UNMIRRORED_RENDER_LAYER,
+        ),
     )
 }
 
@@ -571,15 +576,21 @@ mod tests {
             .id();
         let layers = world
             .entity(mesh)
-            .get::<RenderLayers>()
+            .get::<bevy::camera::visibility::RenderLayers>()
             .expect("a marker mesh carries its own layer: layers do not propagate");
         assert!(
-            !layers.intersects(&RenderLayers::default()),
+            !renderer_feeder::RendererFeeder::render_layers_intersects(
+                layers,
+                &bevy::camera::visibility::RenderLayers::default()
+            ),
             "on layer 0 the mirror draws the marker upside down in the lake"
         );
-        assert!(layers.intersects(&RenderLayers::layer(
-            benilla_world::liquid::UNMIRRORED_RENDER_LAYER
-        )));
+        assert!(renderer_feeder::RendererFeeder::render_layers_intersects(
+            layers,
+            &renderer_feeder::RendererFeeder::render_layers_layer(
+                benilla_world::liquid::UNMIRRORED_RENDER_LAYER
+            )
+        ));
     }
 
     /// A mount keeps the rider's visual and so the seat, so only this comparison sees the slot

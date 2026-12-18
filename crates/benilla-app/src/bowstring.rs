@@ -7,6 +7,8 @@
 //! The tips are posed: `$BWP` plays BowPull (160) on the prop and `$BWR` returns it to Stand (0),
 //! so the markers ride limb bones that bend through the draw.
 
+use bevy::camera::visibility::InheritedVisibility;
+use bevy::prelude::Gizmos;
 use bevy::prelude::*;
 
 use crate::creature_anim::NockLatch;
@@ -44,7 +46,7 @@ fn draw_bowstrings(
     // Inferred: the reference's packed vertex color is not decoded.
     const STRING_COLOR: Color = Color::srgb(0.12, 0.10, 0.08);
     for (bs, prop, vis, flex) in &bows {
-        if !vis.get() {
+        if !renderer_feeder::RendererFeeder::inherited_visibility_get(*vis) {
             continue;
         }
         // The prop's own pose when it flexes (`joints_root` is this entity); its rigid frame
@@ -64,8 +66,13 @@ fn draw_bowstrings(
                 pose.posed_point(joints.get(pose.joints_root).ok()?, bone, offset)
             })
             .unwrap_or_else(|| (top + bottom) / 2.0);
-        gizmos.line(top, middle, STRING_COLOR);
-        gizmos.line(middle, bottom, STRING_COLOR);
+        renderer_feeder::RendererFeeder::gizmo_buffer_line(&mut *gizmos, top, middle, STRING_COLOR);
+        renderer_feeder::RendererFeeder::gizmo_buffer_line(
+            &mut *gizmos,
+            middle,
+            bottom,
+            STRING_COLOR,
+        );
     }
 }
 

@@ -5,24 +5,40 @@
 //! (camera orders −1 and −2) and before the water draws; `shaders/mirror_chain.wgsl`.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::core_3d::graph::Node3d;
+use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_graph::{
-    Node, NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel,
-};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_storage_2d};
-use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
-    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    StorageTextureAccess, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureViewDescriptor,
-};
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::render_graph::Node;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::CachedComputePipelineId;
+use bevy::render::render_resource::ComputePassDescriptor;
+use bevy::render::render_resource::ComputePipelineDescriptor;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::StorageTextureAccess;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::TextureViewDescriptor;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::texture::GpuImage;
-use bevy::render::{RenderApp, RenderStartup};
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
 
 use benilla_assets::preview as lever;
 use benilla_world::liquid::MIRROR2_LANES;
@@ -38,7 +54,7 @@ const CHAIN_LEVELS: u32 = 5;
 /// [`CHAIN_LEVELS`] levels, written by the pass and read by the water; no CPU data.
 pub(crate) fn chain_image(cap: UVec2) -> Image {
     let size = (cap / 2).max(UVec2::ONE);
-    let mut image = Image::new_fill(
+    let mut image = renderer_feeder::RendererFeeder::image_new_fill(
         Extent3d {
             width: size.x,
             height: size.y,
@@ -97,35 +113,39 @@ fn init_chain_pipeline(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "water_mirror_chain_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::COMPUTE,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
         ),
     );
     let shader = asset_server.load(benilla_assets::dev_shaders::shader_path(
         "embedded://benilla_water/shaders/mirror_chain.wgsl",
     ));
-    let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+    let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&cache, ComputePipelineDescriptor {
         label: Some("water_mirror_chain".into()),
         layout: vec![layout.clone()],
         shader,
         entry_point: Some("mirror_chain".into()),
         ..default()
     });
-    let sampler = device.create_sampler(&SamplerDescriptor {
-        label: Some("water_mirror_chain_samp"),
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
+    let sampler =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &device,
+            &SamplerDescriptor {
+                label: Some("water_mirror_chain_samp"),
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..default()
+            },
+        );
     commands.insert_resource(ChainPipeline {
         layout,
         pipeline,
@@ -147,7 +167,7 @@ impl Node for MirrorChainNode {
         world: &World,
     ) -> Result<(), NodeRunError> {
         // Only for the world view: Core3d runs for the mirrors and the probe's faces too.
-        if world.get::<WaterWorldView>(graph.view_entity()).is_none() {
+        if world.get::<WaterWorldView>(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_context_view_entity(graph)).is_none() {
             return Ok(());
         }
         let (Some(frame), Some(pipe), Some(cache), Some(images)) = (
@@ -161,29 +181,45 @@ impl Node for MirrorChainNode {
         if !frame.on.iter().any(|on| *on) {
             return Ok(());
         }
-        let Some(pipeline) = cache.get_compute_pipeline(pipe.pipeline) else {
+        let Some(pipeline) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, pipe.pipeline) else {
             return Ok(());
         };
-        let layout = cache.get_bind_group_layout(&pipe.layout);
-        let device = render_context.render_device().clone();
+        let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &pipe.layout);
+        let device = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(render_context).clone();
         // Every level's views and bind group first: the pass borrows the encoder.
         let mut work = Vec::new();
         for i in 0..2 {
             if !frame.on[i] {
                 continue;
             }
-            let (Some(cap), Some(chain)) = (images.get(&frame.cap[i]), images.get(&frame.chain[i]))
-            else {
+            let (Some(cap), Some(chain)) = (
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    images,
+                    &frame.cap[i],
+                ),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                    images,
+                    &frame.chain[i],
+                ),
+            ) else {
                 continue;
             };
-            let want = (cap.size_2d() / 2).max(UVec2::ONE);
-            if chain.size_2d() != want {
+            let want =
+                (<active_renderer::ActiveRenderer as ::renderer::Renderer>::gpu_image_size_2d(cap)
+                    / 2)
+                .max(UVec2::ONE);
+            if <active_renderer::ActiveRenderer as ::renderer::Renderer>::gpu_image_size_2d(chain)
+                != want
+            {
                 continue; // a resize in flight: the water falls back to the sharp read
             }
-            let levels = chain.texture.mip_level_count();
+            let levels =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_mip_level_count(
+                    &chain.texture,
+                );
             for level in 0..levels {
                 let view = |mip: u32| {
-                    chain.texture.create_view(&TextureViewDescriptor {
+                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_create_view_texture(&chain.texture, &TextureViewDescriptor {
                         label: Some("water_mirror_chain_level"),
                         base_mip_level: mip,
                         mip_level_count: Some(1),
@@ -196,26 +232,30 @@ impl Node for MirrorChainNode {
                     view(level - 1)
                 };
                 let dst = view(level);
-                let group = device.create_bind_group(
-                    "water_mirror_chain_bind",
+                let group = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(&device, "water_mirror_chain_bind",
                     &layout,
-                    &BindGroupEntries::sequential((&src, &pipe.sampler, &dst)),
+                    &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((&src, &pipe.sampler, &dst)),
                 );
                 let size = (want >> level).max(UVec2::ONE);
                 work.push((group, size.x.div_ceil(8), size.y.div_ceil(8)));
             }
         }
         let mut pass =
-            render_context
-                .command_encoder()
-                .begin_compute_pass(&ComputePassDescriptor {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_compute_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *render_context), &ComputePassDescriptor {
                     label: Some("water_mirror_chain"),
                     timestamp_writes: None,
                 });
-        pass.set_pipeline(pipeline);
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_pipeline(
+            &mut pass, pipeline,
+        );
         for (group, x, y) in &work {
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(*x, *y, 1);
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+                &mut pass,
+                0,
+                group,
+                &[],
+            );
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(&mut pass, *x, *y, 1);
         }
         Ok(())
     }
@@ -233,9 +273,6 @@ pub(super) fn register(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
-        .add_systems(RenderStartup, init_chain_pipeline)
-        .add_render_graph_node::<MirrorChainNode>(Core3d, MirrorChainLabel)
-        .add_render_graph_edges(Core3d, (WaterComputeLabel, MirrorChainLabel))
-        .add_render_graph_edges(Core3d, (MirrorChainLabel, Node3d::MainTransparentPass));
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, MirrorChainNode>(&mut *render_app
+        .add_systems(RenderStartup, init_chain_pipeline), Core3d, MirrorChainLabel), Core3d, (WaterComputeLabel, MirrorChainLabel)), Core3d, (MirrorChainLabel, Node3d::MainTransparentPass));
 }

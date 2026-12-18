@@ -1,6 +1,7 @@
 //! The dev state: the per-subsystem toggles the render and gameplay systems read, at
 //! player-faithful defaults. The debug panel only edits it, so it stays in a player build.
 
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::prelude::*;
 
 /// Whether this is a deterministic capture run (`$WOW_CAPTURE`): wall-time variation freezes.

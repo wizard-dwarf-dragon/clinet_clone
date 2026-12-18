@@ -46,7 +46,7 @@ use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::Aabb;
 use bevy::camera::Projection;
 use bevy::math::{Affine3A, Vec4};
 use bevy::prelude::*;
@@ -302,7 +302,9 @@ fn compute_wmo_pvs(
     let Some((cam_t, proj)) = cam.iter().next() else {
         return;
     };
-    let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
+    let clip_from_world =
+        renderer_feeder::RendererFeeder::camera_projection_get_clip_from_view(&**proj)
+            * cam_t.to_matrix().inverse();
     let eye_world = cam_t.translation();
     probe.eye = eye_world;
     // The seed's terrain leg, sampled once for the camera's column (`0x6821f0`).
@@ -864,7 +866,14 @@ fn compute_pvs_traced<T: FloodTrace>(
             if g.flags & (EXTERIOR | CALLBACK_PASS) != EXTERIOR {
                 continue;
             }
-            let admitted = frustum.intersects_obb(&group_aabb(g), world_from_local, true, true);
+            let admitted =
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+                    &frustum,
+                    &group_aabb(g),
+                    world_from_local,
+                    true,
+                    true,
+                );
             trace.pass2(gi, g.flags, wi, admitted);
             if admitted {
                 roots.push((gi, usize::MAX, *rect, 0, false));
@@ -880,13 +889,23 @@ fn compute_pvs_traced<T: FloodTrace>(
     // the flood's per-group callback without the recursion). Both legs run it: the camera-outside
     // seed `0x6b3dd0` forks on the same bit. Every arm frustum-tests the MOGI AABB first
     // (`0x6b3d9d`, `0x6b3f2d`, `call 0x682f60`).
-    let base = Frustum::from_clip_from_world(clip_from_world);
+    let base =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_from_clip_from_world(
+            clip_from_world,
+        );
     for (gi, g) in nav.iter().enumerate() {
         if flood.visible[gi] || g.flags & CALLBACK_PASS == 0 {
             continue;
         }
         let aabb = group_aabb(g);
-        let admitted = base.intersects_obb(&aabb, world_from_local, true, true);
+        let admitted =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::frustum_intersects_obb(
+                &base,
+                &aabb,
+                world_from_local,
+                true,
+                true,
+            );
         trace.pass3(gi, g.flags, admitted);
         flood.visible[gi] |= admitted;
     }
@@ -904,7 +923,7 @@ fn compute_pvs_traced<T: FloodTrace>(
 fn group_aabb(nav: &WmoGroupNav) -> Aabb {
     let a = wow_to_bevy(nav.bbox_min);
     let b = wow_to_bevy(nav.bbox_max);
-    Aabb::from_min_max(a.min(b), a.max(b))
+    renderer_feeder::RendererFeeder::aabb_from_min_max(a.min(b), a.max(b))
 }
 
 /// The portal's polygon (WoW model space), or `None` if the span is out of range or under 3.

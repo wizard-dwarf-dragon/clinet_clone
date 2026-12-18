@@ -7,6 +7,7 @@ use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
 };
 use benilla_protocol::{SessionEvent, SessionEventKind};
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 

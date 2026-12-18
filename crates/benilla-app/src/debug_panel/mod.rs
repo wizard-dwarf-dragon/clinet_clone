@@ -3,15 +3,24 @@
 //! changes. [`EguiPointerOver`] is owned by `ui_script` and only written here, so gameplay never
 //! names a dev-owned type. egui runs in manual-context mode on its own overlay camera.
 
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::Camera;
 use bevy::camera::CameraOutputMode;
+use bevy::camera::ClearColorConfig;
+use bevy::prelude::Camera2d;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
-use bevy_egui::{
-    egui, EguiContext, EguiContextSettings, EguiContexts, EguiFullOutput, EguiGlobalSettings,
-    EguiInput, EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet, EguiPrimaryContextPass,
-    PrimaryEguiContext,
-};
+use bevy_egui::egui;
+use bevy_egui::EguiContext;
+use bevy_egui::EguiContextSettings;
+use bevy_egui::EguiContexts;
+use bevy_egui::EguiFullOutput;
+use bevy_egui::EguiGlobalSettings;
+use bevy_egui::EguiInput;
+use bevy_egui::EguiPlugin;
+use bevy_egui::EguiPostUpdateSet;
+use bevy_egui::EguiPreUpdateSet;
+use bevy_egui::EguiPrimaryContextPass;
+use bevy_egui::PrimaryEguiContext;
 
 use benilla_assets::LockRecover;
 use benilla_world::lighting::{ClockSource, GameClock, WowLighting};
@@ -43,7 +52,7 @@ pub(crate) const OVERLAY_TEXT_DIM: egui::Color32 = egui::Color32::from_gray(180)
 /// Overlay text for the compact fixed-size surfaces: [`OVERLAY_TEXT`], no wrapping, which also
 /// stops a fresh auto-sized container breaking a label across lines on its first frame.
 pub(crate) fn overlay_text(ui: &mut egui::Ui) {
-    let style = ui.style_mut();
+    let style = renderer_feeder::RendererFeeder::ui_style_mut(&mut *ui);
     style.visuals.override_text_color = Some(OVERLAY_TEXT);
     style.wrap_mode = Some(egui::TextWrapMode::Extend);
 }
@@ -65,8 +74,11 @@ fn strip_egui_tab_focus(mut inputs: Query<&mut EguiInput>) {
 }
 
 fn track_pointer_over_ui(mut contexts: EguiContexts, mut over: ResMut<EguiPointerOver>) -> Result {
-    let ctx = contexts.ctx_mut()?;
-    over.0 = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
+    let ctx = <active_renderer::ActiveRenderer as ::renderer::Renderer>::egui_contexts_ctx_mut(
+        &mut contexts,
+    )?;
+    over.0 = renderer_feeder::RendererFeeder::context_is_pointer_over_area(ctx)
+        || renderer_feeder::RendererFeeder::context_wants_pointer_input(ctx);
     Ok(())
 }
 
@@ -185,7 +197,7 @@ fn feed_gated_egui_output(
                 None => {
                     // `get_mut`: `get` needs bevy_egui's `immutable_ctx` feature. The font
                     // texture delta must reach the GPU exactly once, so the cache drops it.
-                    let out = ctx.get_mut().run(egui::RawInput::default(), |_| {});
+                    let out = renderer_feeder::RendererFeeder::context_run(<active_renderer::ActiveRenderer as ::renderer::Renderer>::egui_context_get_mut(&mut ctx), egui::RawInput::default(), |_| {});
                     let mut keep = out.clone();
                     keep.textures_delta = Default::default();
                     keep.shapes.clear();
@@ -209,7 +221,7 @@ fn spawn_egui_camera(mut commands: Commands) {
         // texture on the target alone, so this must match the player-UI camera's `Msaa::Off` or a
         // pass fails validation. egui feathers its own edges anyway.
         bevy::render::view::Msaa::Off,
-        RenderLayers::none(),
+        renderer_feeder::RendererFeeder::render_layers_none(),
         Camera {
             order: 2,
             // An overlay composites only its own pixels: egui paints a cleared transparent canvas
@@ -294,32 +306,59 @@ fn debug_panel_ui(
         blend_counts[blend_index(p.blend)] += 1;
     }
 
-    let ctx = contexts.ctx_mut()?;
+    let ctx = <active_renderer::ActiveRenderer as ::renderer::Renderer>::egui_contexts_ctx_mut(
+        &mut contexts,
+    )?;
     // Full height, rather than auto-sized to the open sections.
-    let panel_h = (ctx.content_rect().height() - 32.0).max(120.0);
-    egui::Window::new("benilla_debug")
-        .title_bar(false)
-        .resizable(false)
-        .collapsible(false)
-        .movable(false)
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 8.0))
-        .frame(
-            egui::Frame::NONE
-                .fill(OVERLAY_FILL)
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::symmetric(10, 8)),
-        )
-        .show(ctx, |ui| {
+    let panel_h = (renderer_feeder::RendererFeeder::rect_height(
+        &renderer_feeder::RendererFeeder::context_content_rect(ctx),
+    ) - 32.0)
+        .max(120.0);
+    renderer_feeder::RendererFeeder::window_show(
+        renderer_feeder::RendererFeeder::window_frame(
+            renderer_feeder::RendererFeeder::window_anchor(
+                renderer_feeder::RendererFeeder::window_movable(
+                    renderer_feeder::RendererFeeder::window_collapsible(
+                        renderer_feeder::RendererFeeder::window_resizable(
+                            renderer_feeder::RendererFeeder::window_title_bar(
+                                renderer_feeder::RendererFeeder::window_new("benilla_debug"),
+                                false,
+                            ),
+                            false,
+                        ),
+                        false,
+                    ),
+                    false,
+                ),
+                egui::Align2::RIGHT_TOP,
+                renderer_feeder::RendererFeeder::vec2(-8.0, 8.0),
+            ),
+            renderer_feeder::RendererFeeder::frame_inner_margin(
+                renderer_feeder::RendererFeeder::frame_corner_radius(
+                    renderer_feeder::RendererFeeder::frame_fill(egui::Frame::NONE, OVERLAY_FILL),
+                    5.0,
+                ),
+                renderer_feeder::RendererFeeder::margin_symmetric(10, 8),
+            ),
+        ),
+        ctx,
+        |ui| {
             // Brighten like the overlays but keep wrapping, so labels reflow rather than clip.
-            ui.visuals_mut().override_text_color = Some(OVERLAY_TEXT);
-            ui.set_width(280.0); // fixed width, no resize handle
-            ui.set_height(panel_h); // fill the height; sections scroll within it
+            renderer_feeder::RendererFeeder::ui_visuals_mut(&mut *ui).override_text_color =
+                Some(OVERLAY_TEXT);
+            renderer_feeder::RendererFeeder::ui_set_width(&mut *ui, 280.0); // fixed width, no resize handle
+            renderer_feeder::RendererFeeder::ui_set_height(&mut *ui, panel_h); // fill the height; sections scroll within it
 
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                // Room for the pinned footer: three lines, as a wider font wraps the hotkey map.
-                .max_height(panel_h - 56.0)
-                .show(ui, |ui| {
+            renderer_feeder::RendererFeeder::scroll_area_show(
+                renderer_feeder::RendererFeeder::scroll_area_max_height(
+                    renderer_feeder::RendererFeeder::scroll_area_auto_shrink(
+                        renderer_feeder::RendererFeeder::scroll_area_vertical(),
+                        [false, false],
+                    ), // Room for the pinned footer: three lines, as a wider font wraps the hotkey map.
+                    panel_h - 56.0,
+                ),
+                ui,
+                |ui| {
                     // Disjoint borrows of the sections so each can drive its own widgets.
                     let DebugState {
                         models: m,
@@ -329,25 +368,39 @@ fn debug_panel_ui(
                         water: wa,
                         ..
                     } = &mut *debug;
-                    egui::CollapsingHeader::new("World")
-                        .default_open(true)
-                        .show(ui, |ui| world_section(ui, &mut world));
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("World"),
+                            true,
+                        ),
+                        ui,
+                        |ui| world_section(ui, &mut world),
+                    );
 
-                    egui::CollapsingHeader::new("Models")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.strong("Layer (blend mode)");
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Models"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
+                            renderer_feeder::RendererFeeder::ui_strong(
+                                &mut *ui,
+                                "Layer (blend mode)",
+                            );
                             for i in 0..BLEND_LABELS.len() {
-                                ui.checkbox(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
                                     &mut m.blend_visible[i],
                                     format!("{}  ·  {}", BLEND_LABELS[i], blend_counts[i]),
                                 );
                             }
 
-                            ui.add_space(6.0);
-                            ui.strong("Type");
+                            renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 6.0);
+                            renderer_feeder::RendererFeeder::ui_strong(&mut *ui, "Type");
                             for k in MODEL_KINDS {
-                                ui.checkbox(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
                                     &mut m.kind_visible[kind_index(k)],
                                     format!("{}  ·  {}", kind_label(k), kind_counts[kind_index(k)]),
                                 );
@@ -366,20 +419,32 @@ fn debug_panel_ui(
                                     dim += 1;
                                 }
                             }
-                            ui.label(format!(
-                                "animated doodads  ·  {} ({} ticking)  ·  {} material \
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                format!(
+                                    "animated doodads  ·  {} ({} ticking)  ·  {} material \
                                  ({hidden} culled, {dim} dimmed)  ·  {} uv",
-                                anim_hosts.iter().count(),
-                                ticking,
-                                mat_anims.iter().count(),
-                                uv_mats.0.len(),
-                            ));
+                                    anim_hosts.iter().count(),
+                                    ticking,
+                                    mat_anims.iter().count(),
+                                    uv_mats.0.len(),
+                                ),
+                            );
 
-                            ui.add_space(6.0);
+                            renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 6.0);
                             // WMO portal cull A/B: off, every building group always draws.
-                            ui.checkbox(&mut m.portal_cull, "WMO portal visibility cull");
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut m.portal_cull,
+                                "WMO portal visibility cull",
+                            );
                             // Dumps the seed and per-portal verdicts to a file.
-                            if ui.button("dump WMO cull trace").clicked() {
+                            if renderer_feeder::RendererFeeder::response_clicked(
+                                &renderer_feeder::RendererFeeder::ui_button(
+                                    &mut *ui,
+                                    "dump WMO cull trace",
+                                ),
+                            ) {
                                 // Into the diagnostics folder; the world crate has no
                                 // `local_state`, and a hermetic run has no folder at all.
                                 match crate::local_state::diagnostics_dir() {
@@ -392,32 +457,41 @@ fn debug_panel_ui(
                                     ),
                                 }
                             }
-                        });
+                        },
+                    );
 
-                    egui::CollapsingHeader::new("Lighting")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Lighting"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
                             // Time of day drives the Light.dbc colours and the sun's arc.
-                            ui.strong(format!(
-                                "Time of day: {}  ({})",
-                                hhmm(clock.minute),
-                                source_label(clock.source),
-                            ));
-                            ui.checkbox(&mut l.follow_server_time, "follow server clock");
-                            ui.add_enabled_ui(!l.follow_server_time, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut l.manual_minute, 0..=1439)
-                                            .text("scrub time")
-                                            .custom_formatter(|n, _| hhmm(n as u32)),
+                            renderer_feeder::RendererFeeder::ui_strong(
+                                &mut *ui,
+                                format!(
+                                    "Time of day: {}  ({})",
+                                    hhmm(clock.minute),
+                                    source_label(clock.source),
+                                ),
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut l.follow_server_time,
+                                "follow server clock",
+                            );
+                            renderer_feeder::RendererFeeder::ui_add_enabled_ui(
+                                &mut *ui,
+                                !l.follow_server_time,
+                                |ui| {
+                                    renderer_feeder::RendererFeeder::ui_horizontal(
+                                        &mut *ui,
+                                        |ui| {
+                                            renderer_feeder::RendererFeeder::ui_add(&mut *ui, renderer_feeder::RendererFeeder::slider_custom_formatter(renderer_feeder::RendererFeeder::slider_text(renderer_feeder::RendererFeeder::slider_new(&mut l.manual_minute, 0..=1439), "scrub time"), |n, _| hhmm(n as u32)),
                                     );
-                                    // Exact entry: drag by one minute, or type a minute or `HH:MM`.
-                                    ui.add(
-                                        egui::DragValue::new(&mut l.manual_minute)
-                                            .range(0..=1439)
-                                            .speed(1.0)
-                                            .custom_formatter(|n, _| hhmm(n as u32))
-                                            .custom_parser(|s| {
+                                            // Exact entry: drag by one minute, or type a minute or `HH:MM`.
+                                            renderer_feeder::RendererFeeder::ui_add(&mut *ui, renderer_feeder::RendererFeeder::drag_value_custom_parser(renderer_feeder::RendererFeeder::drag_value_custom_formatter(renderer_feeder::RendererFeeder::drag_value_speed(renderer_feeder::RendererFeeder::drag_value_range(renderer_feeder::RendererFeeder::drag_value_new(&mut l.manual_minute), 0..=1439), 1.0), |n, _| hhmm(n as u32)), |s| {
                                                 let s = s.trim();
                                                 if let Some((h, m)) = s.split_once(':') {
                                                     let h: u32 = h.trim().parse().ok()?;
@@ -428,18 +502,27 @@ fn debug_panel_ui(
                                                 }
                                             }),
                                     );
-                                });
-                            });
+                                        },
+                                    );
+                                },
+                            );
 
-                            ui.add_space(6.0);
-                            ui.strong("Resolved (Light.dbc, this time)");
+                            renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 6.0);
+                            renderer_feeder::RendererFeeder::ui_strong(
+                                &mut *ui,
+                                "Resolved (Light.dbc, this time)",
+                            );
                             // 0..255 bytes, for eyedropping against the reference, and a swatch.
                             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
                             let swatch = |ui: &mut egui::Ui, name: &str, c: [f32; 3]| {
                                 let (r, g, b) = (byte(c[0]), byte(c[1]), byte(c[2]));
                                 let col = egui::Color32::from_rgb(r as u8, g as u8, b as u8);
                                 // The label is tinted the resolved colour, as its own swatch.
-                                ui.colored_label(col, format!("{name}  [{r}, {g}, {b}]"));
+                                renderer_feeder::RendererFeeder::ui_colored_label(
+                                    &mut *ui,
+                                    col,
+                                    format!("{name}  [{r}, {g}, {b}]"),
+                                );
                             };
                             swatch(ui, "ambient (row 1)", lighting.ambient);
                             swatch(ui, "diffuse (row 0)", lighting.diffuse);
@@ -447,45 +530,78 @@ fn debug_panel_ui(
                             // The fog colour (row 7) is also `ClearColor` behind the dome.
                             swatch(ui, "fog / backdrop (row 7)", lighting.fog_color);
                             let d = scene.to_sun();
-                                ui.label(
-                                egui::RichText::new(format!(
-                                    "to sun  ({:+.2}, {:+.2}, {:+.2})",
-                                    d.x, d.y, d.z
-                                ))
-                                .weak(),
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::rich_text_weak(
+                                    renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                        "to sun  ({:+.2}, {:+.2}, {:+.2})",
+                                        d.x, d.y, d.z
+                                    )),
+                                ),
                             );
-                            ui.add_space(8.0);
-                            ui.checkbox(&mut l.disable_fog, "disable distance fog");
-                            ui.checkbox(&mut l.disable_sky_dome, "disable sky dome");
-                        });
+                            renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 8.0);
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut l.disable_fog,
+                                "disable distance fog",
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut l.disable_sky_dome,
+                                "disable sky dome",
+                            );
+                        },
+                    );
 
-                    egui::CollapsingHeader::new("Lighting & shadows")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new(
+                                "Lighting & shadows",
+                            ),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
                             lighting_controls::section(ui, &video, script.as_deref_mut());
-                        });
+                        },
+                    );
 
-                    egui::CollapsingHeader::new("Weather")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Weather"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
                             // The two ramped channels.
                             if let Some(ws) = weather_state.as_ref() {
-                                ui.strong(format!(
-                                    "{:?}  ·  effect {:.2}  ·  sky {:.2}  ·  storm blend {:.2}",
-                                    ws.effect_kind,
-                                    ws.effect_density,
-                                    ws.sky_density,
-                                    benilla_world::weather::storm_blend(ws.sky_density),
-                                ));
+                                renderer_feeder::RendererFeeder::ui_strong(
+                                    &mut *ui,
+                                    format!(
+                                        "{:?}  ·  effect {:.2}  ·  sky {:.2}  ·  storm blend {:.2}",
+                                        ws.effect_kind,
+                                        ws.effect_density,
+                                        ws.sky_density,
+                                        benilla_world::weather::storm_blend(ws.sky_density),
+                                    ),
+                                );
                             }
                             // The `weatherDensity` CVar (Weather Intensity 0-3), scaling spawn
                             // gain through the `0x67b870` quality table.
                             if let Some(ws) = weather_state.as_mut() {
                                 let mut wd = ws.weather_density;
-                                ui.horizontal(|ui| {
-                                    ui.label("weather intensity");
+                                renderer_feeder::RendererFeeder::ui_horizontal(&mut *ui, |ui| {
+                                    renderer_feeder::RendererFeeder::ui_label(
+                                        &mut *ui,
+                                        "weather intensity",
+                                    );
                                     for v in 0..=3u8 {
-                                        ui.selectable_value(&mut wd, v, format!("{v}"));
+                                        renderer_feeder::RendererFeeder::ui_selectable_value(
+                                            &mut *ui,
+                                            &mut wd,
+                                            v,
+                                            format!("{v}"),
+                                        );
                                     }
                                 });
                                 if wd != ws.weather_density {
@@ -494,76 +610,174 @@ fn debug_panel_ui(
                             }
                             // The override drives the same apply path as the wire.
                             let before = (w.force, w.kind, w.grade.to_bits(), w.instant);
-                            ui.checkbox(&mut w.force, "override server weather");
-                            ui.add_enabled_ui(w.force, |ui| {
-                                ui.horizontal(|ui| {
-                                    for (v, name) in
-                                        [(0, "fine"), (1, "rain"), (2, "snow"), (3, "sand")]
-                                    {
-                                        ui.selectable_value(&mut w.kind, v, name);
-                                    }
-                                });
-                                ui.add(egui::Slider::new(&mut w.grade, 0.0..=1.0).text("grade"));
-                                ui.checkbox(&mut w.instant, "instant (skip the ramp)");
-                            });
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut w.force,
+                                "override server weather",
+                            );
+                            renderer_feeder::RendererFeeder::ui_add_enabled_ui(
+                                &mut *ui,
+                                w.force,
+                                |ui| {
+                                    renderer_feeder::RendererFeeder::ui_horizontal(
+                                        &mut *ui,
+                                        |ui| {
+                                            for (v, name) in
+                                                [(0, "fine"), (1, "rain"), (2, "snow"), (3, "sand")]
+                                            {
+                                                renderer_feeder::RendererFeeder::ui_selectable_value(&mut *ui, &mut w.kind, v, name);
+                                            }
+                                        },
+                                    );
+                                    renderer_feeder::RendererFeeder::ui_add(
+                                        &mut *ui,
+                                        renderer_feeder::RendererFeeder::slider_text(
+                                            renderer_feeder::RendererFeeder::slider_new(
+                                                &mut w.grade,
+                                                0.0..=1.0,
+                                            ),
+                                            "grade",
+                                        ),
+                                    );
+                                    renderer_feeder::RendererFeeder::ui_checkbox(
+                                        &mut *ui,
+                                        &mut w.instant,
+                                        "instant (skip the ramp)",
+                                    );
+                                },
+                            );
                             if before != (w.force, w.kind, w.grade.to_bits(), w.instant) {
                                 w.dirty = true;
                             }
-                        });
+                        },
+                    );
 
-                    egui::CollapsingHeader::new("Sound")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.checkbox(&mut sound_cfg.enabled, "enabled");
-                            ui.checkbox(&mut sound_cfg.muted, format!("muted ({DEV_CHORD}+M)"));
-                            ui.add(
-                                egui::Slider::new(&mut sound_cfg.master, 0.0..=1.0).text("master"),
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Sound"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut sound_cfg.enabled,
+                                "enabled",
                             );
-                            ui.add(egui::Slider::new(&mut sound_cfg.sfx, 0.0..=1.0).text("sfx"));
-                            ui.add(
-                                egui::Slider::new(&mut sound_cfg.music, 0.0..=1.0).text("music"),
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut sound_cfg.muted,
+                                format!("muted ({DEV_CHORD}+M)"),
                             );
-                            ui.add(
-                                egui::Slider::new(&mut sound_cfg.ambience, 0.0..=1.0)
-                                    .text("ambience"),
+                            renderer_feeder::RendererFeeder::ui_add(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::slider_text(
+                                    renderer_feeder::RendererFeeder::slider_new(
+                                        &mut sound_cfg.master,
+                                        0.0..=1.0,
+                                    ),
+                                    "master",
+                                ),
                             );
-                            ui.checkbox(&mut sound_cfg.limiter, "output limiter");
-                            ui.separator();
-                            ui.label("kit probe: a SoundEntries id or name");
-                            ui.text_edit_singleline(&mut s.kit_query);
-                            ui.add(
-                                egui::Slider::new(&mut s.play_copies, 1..=16)
-                                    .text("copies, one frame"),
+                            renderer_feeder::RendererFeeder::ui_add(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::slider_text(
+                                    renderer_feeder::RendererFeeder::slider_new(
+                                        &mut sound_cfg.sfx,
+                                        0.0..=1.0,
+                                    ),
+                                    "sfx",
+                                ),
                             );
-                            if ui.button("Play kit").clicked() {
+                            renderer_feeder::RendererFeeder::ui_add(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::slider_text(
+                                    renderer_feeder::RendererFeeder::slider_new(
+                                        &mut sound_cfg.music,
+                                        0.0..=1.0,
+                                    ),
+                                    "music",
+                                ),
+                            );
+                            renderer_feeder::RendererFeeder::ui_add(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::slider_text(
+                                    renderer_feeder::RendererFeeder::slider_new(
+                                        &mut sound_cfg.ambience,
+                                        0.0..=1.0,
+                                    ),
+                                    "ambience",
+                                ),
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut sound_cfg.limiter,
+                                "output limiter",
+                            );
+                            renderer_feeder::RendererFeeder::ui_separator(&mut *ui);
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                "kit probe: a SoundEntries id or name",
+                            );
+                            renderer_feeder::RendererFeeder::ui_text_edit_singleline(
+                                &mut *ui,
+                                &mut s.kit_query,
+                            );
+                            renderer_feeder::RendererFeeder::ui_add(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::slider_text(
+                                    renderer_feeder::RendererFeeder::slider_new(
+                                        &mut s.play_copies,
+                                        1..=16,
+                                    ),
+                                    "copies, one frame",
+                                ),
+                            );
+                            if renderer_feeder::RendererFeeder::response_clicked(
+                                &renderer_feeder::RendererFeeder::ui_button(&mut *ui, "Play kit"),
+                            ) {
                                 s.play_kit = true;
                             }
-                        });
+                        },
+                    );
 
                     // Connection state and every opcode the codec ignored or failed to parse.
-                    egui::CollapsingHeader::new("Net")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Net"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
                             // The last sample, not the meter's ring average.
                             let last_rtt = ping.0.lock_recover().last_rtt_ms;
-                            ui.label(if net_status.connected {
-                                match last_rtt {
-                                    Some(ms) => format!("connected · {ms} ms ping"),
-                                    None => "connected".to_string(),
-                                }
-                            } else {
-                                format!(
-                                    "disconnected — {}",
-                                    net_status
-                                        .last_reason
-                                        .as_deref()
-                                        .unwrap_or("never connected")
-                                )
-                            });
-                            ui.add_space(4.0);
-                            ui.strong("dropped packets (opcode · count)");
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                if net_status.connected {
+                                    match last_rtt {
+                                        Some(ms) => format!("connected · {ms} ms ping"),
+                                        None => "connected".to_string(),
+                                    }
+                                } else {
+                                    format!(
+                                        "disconnected — {}",
+                                        net_status
+                                            .last_reason
+                                            .as_deref()
+                                            .unwrap_or("never connected")
+                                    )
+                                },
+                            );
+                            renderer_feeder::RendererFeeder::ui_add_space(&mut *ui, 4.0);
+                            renderer_feeder::RendererFeeder::ui_strong(
+                                &mut *ui,
+                                "dropped packets (opcode · count)",
+                            );
                             if dropped.0.is_empty() {
-                                ui.label("none — every received opcode parsed");
+                                renderer_feeder::RendererFeeder::ui_label(
+                                    &mut *ui,
+                                    "none — every received opcode parsed",
+                                );
                             } else {
                                 let mut rows: Vec<_> = dropped.0.iter().collect();
                                 rows.sort_by_key(|(_, t)| {
@@ -580,165 +794,314 @@ fn debug_panel_ui(
                                             t.unparseable
                                         ));
                                     }
-                                    ui.label(line);
+                                    renderer_feeder::RendererFeeder::ui_label(&mut *ui, line);
                                 }
                             }
-                        });
+                        },
+                    );
                     // The step-up probe's last blocked-frame report, live, so a run can be seen
                     // to fire at the intended spot.
-                    egui::CollapsingHeader::new("Step-up")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Step-up"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
                             let (report, at) = crate::player::step_probe::latest();
                             if report.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(
+                                renderer_feeder::RendererFeeder::ui_label(&mut *ui, renderer_feeder::RendererFeeder::rich_text_color(renderer_feeder::RendererFeeder::rich_text_new(
                                         "no blocked walk frame yet — walk square into the thing \
                                          that will not step up",
-                                    )
-                                    .color(OVERLAY_TEXT_DIM),
+                                    ), OVERLAY_TEXT_DIM),
                                 );
                                 return;
                             }
-                            ui.label(
-                                egui::RichText::new(format!("last fired t={at:.1}s"))
-                                    .small()
-                                    .color(OVERLAY_TEXT_DIM),
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::rich_text_color(
+                                    renderer_feeder::RendererFeeder::rich_text_small(
+                                        renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                            "last fired t={at:.1}s"
+                                        )),
+                                    ),
+                                    OVERLAY_TEXT_DIM,
+                                ),
                             );
-                            egui::ScrollArea::horizontal()
-                                .id_salt("stepup_report")
-                                .show(ui, |ui| {
+                            renderer_feeder::RendererFeeder::scroll_area_show(
+                                renderer_feeder::RendererFeeder::scroll_area_id_salt(
+                                    renderer_feeder::RendererFeeder::scroll_area_horizontal(),
+                                    "stepup_report",
+                                ),
+                                ui,
+                                |ui| {
                                     for line in report {
-                                        ui.label(egui::RichText::new(line).small().monospace());
+                                        renderer_feeder::RendererFeeder::ui_label(
+                                            &mut *ui,
+                                            renderer_feeder::RendererFeeder::rich_text_monospace(
+                                                renderer_feeder::RendererFeeder::rich_text_small(
+                                                    renderer_feeder::RendererFeeder::rich_text_new(
+                                                        line,
+                                                    ),
+                                                ),
+                                            ),
+                                        );
                                     }
-                                });
-                        });
+                                },
+                            );
+                        },
+                    );
                     // The water tier's own instruments. Both draw the cubemap reflection probes,
                     // which are otherwise invisible: they are placed on a world-anchored lattice,
                     // captured one at a time and retired as the player moves, with nothing on screen
                     // saying so — which made "is there a probe near me?" and "did walking here throw
                     // half of them away?" questions only a trace log could answer.
-                    egui::CollapsingHeader::new("Water")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "reflection probes — green: the water is reading it; \
+                    renderer_feeder::RendererFeeder::collapsing_header_show(
+                        renderer_feeder::RendererFeeder::collapsing_header_default_open(
+                            renderer_feeder::RendererFeeder::collapsing_header_new("Water"),
+                            false,
+                        ),
+                        ui,
+                        |ui| {
+                            renderer_feeder::RendererFeeder::ui_label(
+                                &mut *ui,
+                                renderer_feeder::RendererFeeder::rich_text_color(
+                                    renderer_feeder::RendererFeeder::rich_text_small(
+                                        renderer_feeder::RendererFeeder::rich_text_new(
+                                            "reflection probes — green: the water is reading it; \
                                      grey: placed, no cube yet",
-                                )
-                                .small()
-                                .color(OVERLAY_TEXT_DIM),
+                                        ),
+                                    ),
+                                    OVERLAY_TEXT_DIM,
+                                ),
                             );
-                            ui.checkbox(&mut wa.probe_minimap, "probes on the minimap");
-                            ui.checkbox(&mut wa.probe_world, "probes in the world");
-                            ui.checkbox(&mut wa.probe_off, "probe off");
-                            ui.checkbox(&mut wa.surface2, "dispersive wave surface (off: old ripples)");
-                            ui.checkbox(&mut wa.soft_shore, "soft shoreline").on_hover_text(
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut wa.probe_minimap,
+                                "probes on the minimap",
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut wa.probe_world,
+                                "probes in the world",
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut wa.probe_off,
+                                "probe off",
+                            );
+                            renderer_feeder::RendererFeeder::ui_checkbox(
+                                &mut *ui,
+                                &mut wa.surface2,
+                                "dispersive wave surface (off: old ripples)",
+                            );
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
+                                    &mut wa.soft_shore,
+                                    "soft shoreline",
+                                ),
                                 "the water fades in over its first third of a yard of depth, \
                                  the wet bed and wet line with it (off: the hard cut)",
                             );
-                            ui.checkbox(&mut wa.lively, "lively reflection").on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
+                                    &mut wa.lively,
+                                    "lively reflection",
+                                ),
                                 "the reflection's strength per wave, toward the eye or away, \
                                  averaged smoothly at distance (off: one level under the gloss)",
                             );
-                            ui.checkbox(&mut wa.surface_height, "surface height").on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
+                                    &mut wa.surface_height,
+                                    "surface height",
+                                ),
                                 "the surface rises and falls with the long waves and the wake \
                                  near the eye, on a finer grid there (off: a flat sheet)",
                             );
-                            ui.checkbox(&mut wa.reflect_waves, "waves in the reflection")
-                                .on_hover_text(
-                                    "the reflected picture follows the resolved waves, near \
+                            renderer_feeder::RendererFeeder::response_on_hover_text(renderer_feeder::RendererFeeder::ui_checkbox(&mut *ui, &mut wa.reflect_waves, "waves in the reflection"), "the reflected picture follows the resolved waves, near \
                                      water breaks it into moving patches (off: the long waves only)",
                                 );
-                            ui.checkbox(&mut wa.sky_waves, "sky across the waves").on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
+                                    &mut wa.sky_waves,
+                                    "sky across the waves",
+                                ),
                                 "each wave reflects the sky along its own ray: tilted to the \
                                  horizon brighter, tilted up deeper (off: one flat sky)",
                             );
-                            ui.checkbox(&mut wa.crest_shade, "crest shading").on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_checkbox(
+                                    &mut *ui,
+                                    &mut wa.crest_shade,
+                                    "crest shading",
+                                ),
                                 "crests a little lighter, troughs a little darker, under the \
                                  light the water is lit by (off: none)",
                             );
-                            ui.add(
-                                egui::Slider::new(&mut wa.transparency, 0.0..=2.0)
-                                    .fixed_decimals(2)
-                                    .text("water transparency"),
-                            )
-                            .on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_add(
+                                    &mut *ui,
+                                    renderer_feeder::RendererFeeder::slider_text(
+                                        renderer_feeder::RendererFeeder::slider_fixed_decimals(
+                                            renderer_feeder::RendererFeeder::slider_new(
+                                                &mut wa.transparency,
+                                                0.0..=2.0,
+                                            ),
+                                            2,
+                                        ),
+                                        "water transparency",
+                                    ),
+                                ),
                                 "0 the first Improved body, 1 the default, 2 the clearest: \
                                  the clarity and the authored bed floor together",
                             );
-                            ui.add(
-                                egui::Slider::new(&mut wa.depth_falloff, 0.25..=4.0)
-                                    .logarithmic(true)
-                                    .fixed_decimals(2)
-                                    .text("depth falloff"),
-                            )
-                            .on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_add(
+                                    &mut *ui,
+                                    renderer_feeder::RendererFeeder::slider_text(
+                                        renderer_feeder::RendererFeeder::slider_fixed_decimals(
+                                            renderer_feeder::RendererFeeder::slider_logarithmic(
+                                                renderer_feeder::RendererFeeder::slider_new(
+                                                    &mut wa.depth_falloff,
+                                                    0.25..=4.0,
+                                                ),
+                                                true,
+                                            ),
+                                            2,
+                                        ),
+                                        "depth falloff",
+                                    ),
+                                ),
                                 "how fast the water closes with depth: 1 the default, \
                                  below 1 the bed stays visible deeper",
                             );
-                            ui.add(
-                                egui::Slider::new(&mut wa.saturation, 0.0..=2.0)
-                                    .fixed_decimals(2)
-                                    .text("water saturation"),
-                            )
-                            .on_hover_text("the body colour: 0 grey, 1 the default, 2 rich");
-                            ui.add(
-                                egui::Slider::new(&mut wa.brightness, 0.5..=1.5)
-                                    .fixed_decimals(2)
-                                    .text("water brightness"),
-                            )
-                            .on_hover_text("the body colour's brightness, hue kept");
-                            ui.add(
-                                egui::Slider::new(&mut wa.caustics, 0.0..=3.0)
-                                    .fixed_decimals(2)
-                                    .text("caustics intensity"),
-                            )
-                            .on_hover_text(
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_add(
+                                    &mut *ui,
+                                    renderer_feeder::RendererFeeder::slider_text(
+                                        renderer_feeder::RendererFeeder::slider_fixed_decimals(
+                                            renderer_feeder::RendererFeeder::slider_new(
+                                                &mut wa.saturation,
+                                                0.0..=2.0,
+                                            ),
+                                            2,
+                                        ),
+                                        "water saturation",
+                                    ),
+                                ),
+                                "the body colour: 0 grey, 1 the default, 2 rich",
+                            );
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_add(
+                                    &mut *ui,
+                                    renderer_feeder::RendererFeeder::slider_text(
+                                        renderer_feeder::RendererFeeder::slider_fixed_decimals(
+                                            renderer_feeder::RendererFeeder::slider_new(
+                                                &mut wa.brightness,
+                                                0.5..=1.5,
+                                            ),
+                                            2,
+                                        ),
+                                        "water brightness",
+                                    ),
+                                ),
+                                "the body colour's brightness, hue kept",
+                            );
+                            renderer_feeder::RendererFeeder::response_on_hover_text(
+                                renderer_feeder::RendererFeeder::ui_add(
+                                    &mut *ui,
+                                    renderer_feeder::RendererFeeder::slider_text(
+                                        renderer_feeder::RendererFeeder::slider_fixed_decimals(
+                                            renderer_feeder::RendererFeeder::slider_new(
+                                                &mut wa.caustics,
+                                                0.0..=3.0,
+                                            ),
+                                            2,
+                                        ),
+                                        "caustics intensity",
+                                    ),
+                                ),
                                 "the caustic net above and below water: 0 off, 1 the default",
                             );
                             // The debug views: a pipeline variant, compiled on first use.
                             use benilla_world::dev_state::WATER_VIEWS;
-                            egui::ComboBox::from_label("debug view")
-                                .selected_text(
+                            renderer_feeder::RendererFeeder::combo_box_show_ui(
+                                renderer_feeder::RendererFeeder::combo_box_selected_text(
+                                    renderer_feeder::RendererFeeder::combo_box_from_label(
+                                        "debug view",
+                                    ),
                                     WATER_VIEWS
                                         .get(usize::from(wa.view))
                                         .copied()
                                         .unwrap_or("?"),
-                                )
-                                .show_ui(ui, |ui| {
+                                ),
+                                ui,
+                                |ui| {
                                     for (id, name) in (0u8..).zip(WATER_VIEWS) {
-                                        ui.selectable_value(&mut wa.view, id, name);
+                                        renderer_feeder::RendererFeeder::ui_selectable_value(
+                                            &mut *ui,
+                                            &mut wa.view,
+                                            id,
+                                            name,
+                                        );
                                     }
-                                });
-                        });
-                });
+                                },
+                            );
+                        },
+                    );
+                },
+            );
 
             // The pinned footer: the dev-surface hotkey map.
-            ui.separator();
-            ui.label(
-                egui::RichText::new(format!(
-                    "{DEV_CHORD}:  D panel · P perf · I inspect · M mute · F free-fly"
-                ))
-                .small()
-                .color(OVERLAY_TEXT_DIM),
+            renderer_feeder::RendererFeeder::ui_separator(&mut *ui);
+            renderer_feeder::RendererFeeder::ui_label(
+                &mut *ui,
+                renderer_feeder::RendererFeeder::rich_text_color(
+                    renderer_feeder::RendererFeeder::rich_text_small(
+                        renderer_feeder::RendererFeeder::rich_text_new(format!(
+                            "{DEV_CHORD}:  D panel · P perf · I inspect · M mute · F free-fly"
+                        )),
+                    ),
+                    OVERLAY_TEXT_DIM,
+                ),
             );
             // The build; a click copies the full sha.
-            let build = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("build {}", stamp.summary()))
-                        .small()
-                        .color(OVERLAY_TEXT_DIM),
-                )
-                .sense(egui::Sense::click()),
+            let build = renderer_feeder::RendererFeeder::ui_add(
+                &mut *ui,
+                renderer_feeder::RendererFeeder::label_sense(
+                    renderer_feeder::RendererFeeder::label_new(
+                        renderer_feeder::RendererFeeder::rich_text_color(
+                            renderer_feeder::RendererFeeder::rich_text_small(
+                                renderer_feeder::RendererFeeder::rich_text_new(format!(
+                                    "build {}",
+                                    stamp.summary()
+                                )),
+                            ),
+                            OVERLAY_TEXT_DIM,
+                        ),
+                    ),
+                    renderer_feeder::RendererFeeder::sense_click(),
+                ),
             );
             if !stamp.sha.is_empty()
-                && build
-                    .on_hover_text(format!("{}\n(click to copy)", stamp.sha))
-                    .clicked()
+                && renderer_feeder::RendererFeeder::response_clicked(
+                    &renderer_feeder::RendererFeeder::response_on_hover_text(
+                        build,
+                        format!("{}\n(click to copy)", stamp.sha),
+                    ),
+                )
             {
-                ui.ctx().copy_text(stamp.sha.to_string());
+                renderer_feeder::RendererFeeder::context_copy_text(
+                    renderer_feeder::RendererFeeder::ui_ctx(ui),
+                    stamp.sha.to_string(),
+                );
             }
-        });
+        },
+    );
     Ok(())
 }

@@ -1,0 +1,18 @@
+[package]
+name = "active-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The renderer the game runs on: the one place that names an adapter"
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy-adapter = { workspace = true }
+
+[features]
+# The debug panel's egui context calls.
+egui = ["bevy-adapter/egui"]
+# The shader compiler's calls, for the tests that check our shaders compile.
+shader-check = ["bevy-adapter/shader-check"]

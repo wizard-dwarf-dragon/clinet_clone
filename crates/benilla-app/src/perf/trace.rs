@@ -1,5 +1,6 @@
 //! The stream trace (`WOW_STREAM_TRACE=<csv path>`): a CSV row per frame of terrain streaming.
 
+use bevy::mesh::Mesh;
 use bevy::prelude::*;
 use bevy::time::Real;
 

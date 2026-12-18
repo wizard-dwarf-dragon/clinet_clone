@@ -8,8 +8,12 @@
 //! The tab strip shows only with two or more categories holding a realm (`RealmList_UpdateTabs`),
 //! one tab per category, and the rows are the front tab's.
 
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::system::SystemParam;
+use bevy::image::Image;
+use bevy::prelude::ImageNode;
 use bevy::prelude::*;
+use bevy::ui_render::ui_material::MaterialNode;
 use bevy::window::PrimaryWindow;
 
 use crate::glue::art::{tc_rect, GlueArt, COLUMN_TAB_TC, GOLD, REALM_TAB_TC, SORT_ARROW_TC};

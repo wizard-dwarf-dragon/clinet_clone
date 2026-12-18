@@ -8,26 +8,52 @@ use super::bloom::BloomLabel;
 use crate::video::VideoConfig;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::{lighting::WorldTime, terrain_stream::CurrentArea, view::WorldCamera};
-use bevy::{
-    asset::RenderAssetUsages,
-    core_pipeline::{core_3d::graph::Core3d, FullscreenShader},
-    ecs::query::QueryItem,
-    image::Image,
-    prelude::*,
-    render::{
-        diagnostic::RecordDiagnostics,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_asset::RenderAssets,
-        render_graph::{
-            NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
-        },
-        render_resource::{binding_types::*, *},
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::GpuImage,
-        view::ViewTarget,
-        Render, RenderApp, RenderStartup, RenderSystems,
-    },
-};
+use bevy::core_pipeline::core_3d::graph::Core3d;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::image::Image;
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_component::ExtractComponentPlugin;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_graph::NodeRunError;
+use bevy::render::render_graph::RenderGraphContext;
+use bevy::render::render_graph::RenderLabel;
+use bevy::render::render_graph::ViewNode;
+use bevy::render::render_graph::ViewNodeRunner;
+use bevy::render::render_resource::AddressMode;
+use bevy::render::render_resource::BindGroupLayoutDescriptor;
+use bevy::render::render_resource::Buffer;
+use bevy::render::render_resource::BufferInitDescriptor;
+use bevy::render::render_resource::BufferUsages;
+use bevy::render::render_resource::CachedRenderPipelineId;
+use bevy::render::render_resource::ColorTargetState;
+use bevy::render::render_resource::ColorWrites;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::render_resource::FilterMode;
+use bevy::render::render_resource::FragmentState;
+use bevy::render::render_resource::Operations;
+use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::RenderPassColorAttachment;
+use bevy::render::render_resource::RenderPassDescriptor;
+use bevy::render::render_resource::RenderPipelineDescriptor;
+use bevy::render::render_resource::Sampler;
+use bevy::render::render_resource::SamplerBindingType;
+use bevy::render::render_resource::SamplerDescriptor;
+use bevy::render::render_resource::ShaderStages;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::TextureDimension;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureSampleType;
+use bevy::render::renderer::RenderContext;
+use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::GpuImage;
+use bevy::render::view::ViewTarget;
+use bevy::render::Render;
+use bevy::render::RenderApp;
+use bevy::render::RenderStartup;
+use bevy::render::RenderSystems;
+use bevy::shader::Shader;
+use bevy::{asset::RenderAssetUsages, ecs::query::QueryItem, prelude::*};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct GradingPlugin;
@@ -117,26 +143,22 @@ impl Plugin for GradingPlugin {
             return;
         }
         app.add_systems(Startup, load_catalog.after(AssetSet::Open));
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
+        let shader = app.world_mut().resource_mut::<Assets<Shader>>().add(
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_from_wgsl(
                 include_str!("grading.wgsl"),
                 "post/grading.wgsl",
-            ));
+            ),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(<active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_node::<_, ViewNodeRunner<GradeNode>>(&mut *render_app
             .insert_resource(GradeShader(shader))
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(
                 Render,
                 prepare_uniforms.in_set(RenderSystems::PrepareResources),
-            )
-            .add_render_graph_node::<ViewNodeRunner<GradeNode>>(Core3d, GradeLabel)
-            .add_render_graph_edges(
-                Core3d,
+            ), Core3d, GradeLabel), Core3d,
                 (
                     BloomLabel,
                     GradeLabel,
@@ -263,7 +285,7 @@ fn identity_cube() -> Vec<u8> {
 }
 
 fn volume_image(cube: Vec<u8>) -> Image {
-    Image::new(
+    renderer_feeder::RendererFeeder::image_new(
         Extent3d {
             width: 32,
             height: 32,
@@ -399,27 +421,27 @@ fn init_pipeline(
     shader: Res<GradeShader>,
     fullscreen: Res<FullscreenShader>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "post_grading_layout",
-        &BindGroupLayoutEntries::sequential(
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_3d(TextureSampleType::Float { filterable: true }),
-                texture_3d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<GradeUniform>(false),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Filtering),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GradeUniform>(false),
                 // MONKEY (polish): the previous zone's pair, crossfaded out.
-                texture_3d(TextureSampleType::Float { filterable: true }),
-                texture_3d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
-    let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let pipeline = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_render_pipeline(&cache, RenderPipelineDescriptor {
         label: Some("post_grading".into()),
         layout: vec![layout.clone()],
-        vertex: fullscreen.to_vertex_state(),
+        vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&fullscreen),
         fragment: Some(FragmentState {
             shader: shader.0.clone(),
             shader_defs: vec![],
@@ -433,14 +455,17 @@ fn init_pipeline(
         ..default()
     });
     let sampler = |filter| {
-        device.create_sampler(&SamplerDescriptor {
-            min_filter: filter,
-            mag_filter: filter,
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            ..default()
-        })
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
+            &device,
+            &SamplerDescriptor {
+                min_filter: filter,
+                mag_filter: filter,
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                address_mode_w: AddressMode::ClampToEdge,
+                ..default()
+            },
+        )
     };
     commands.insert_resource(GradePipeline {
         layout,
@@ -463,9 +488,16 @@ fn prepare_uniforms(
     for (entity, grade, buffer) in &views {
         let rows = [grade.control.to_array()];
         match buffer {
-            Some(buffer) => queue.write_buffer(&buffer.0, 0, bytemuck::cast_slice(&rows)),
+            Some(buffer) => {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::queue_write_buffer(
+                    &queue,
+                    &buffer.0,
+                    0,
+                    bytemuck::cast_slice(&rows),
+                )
+            }
             None => {
-                let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
+                let buffer = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_buffer_with_data(&device, &BufferInitDescriptor {
                     label: Some("post_grading_uniform"),
                     contents: bytemuck::cast_slice(&rows),
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -495,38 +527,49 @@ impl ViewNode for GradeNode {
     ) -> Result<(), NodeRunError> {
         let settings = world.resource::<GradePipeline>();
         let cache = world.resource::<PipelineCache>();
-        let Some(pipeline) = cache.get_render_pipeline(settings.pipeline) else {
+        let Some(pipeline) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_render_pipeline(cache, settings.pipeline) else {
             return Ok(());
         };
         let images = world.resource::<RenderAssets<GpuImage>>();
         let (Some(day), Some(night), Some(prev_day), Some(prev_night)) = (
-            images.get(&grade.day),
-            images.get(&grade.night),
-            images.get(&grade.prev_day),
-            images.get(&grade.prev_night),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images, &grade.day,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images,
+                &grade.night,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images,
+                &grade.prev_day,
+            ),
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+                images,
+                &grade.prev_night,
+            ),
         ) else {
             return Ok(());
         };
-        let device = context.render_device();
-        let out = target.post_process_write();
-        let bind = device.create_bind_group(
-            "post_grading",
-            &cache.get_bind_group_layout(&settings.layout),
-            &BindGroupEntries::sequential((
+        let device =
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
+                context,
+            );
+        let out = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "post_grading",
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.layout),
+            &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 out.source,
                 &settings.scene_sampler,
                 &day.texture_view,
                 &night.texture_view,
                 &settings.lut_sampler,
-                uniform.0.as_entire_binding(),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&uniform.0),
                 &prev_day.texture_view,
                 &prev_night.texture_view,
             )),
         );
-        let diagnostics = context.diagnostic_recorder();
-        let mut pass = context
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
+        let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                 label: Some("post_grading"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: out.destination,
@@ -538,11 +581,24 @@ impl ViewNode for GradeNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = diagnostics.pass_span(&mut pass, "post_grading");
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
-        span.end(&mut pass);
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "post_grading");
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
+            &mut pass, pipeline,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            0,
+            &bind,
+            &[],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
+            &mut pass,
+            0..3,
+            0..1,
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_render_pass(
+            span, &mut pass,
+        );
         Ok(())
     }
 }

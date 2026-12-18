@@ -7,6 +7,10 @@ use std::collections::HashSet;
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::InheritedVisibility;
+use bevy::camera::Camera;
+use bevy::mesh::Mesh;
+use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -43,7 +47,8 @@ pub(super) fn update_pick_occlusion(
     let Some(cursor) = window.cursor_position() else {
         return;
     };
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
+    let Ok(ray) = renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, cursor)
+    else {
         return;
     };
     if let Some(hit) = spatial.cast_ray_predicate(
@@ -166,7 +171,11 @@ fn posed_parts<'a>(
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
         .filter_map(|c| parts.get(c).ok())
-        .filter(|(_, _, drawn)| !is_self || drawn.is_none_or(|v| v.get()))
+        .filter(|(_, _, drawn)| {
+            !is_self
+                || drawn
+                    .is_none_or(|v| renderer_feeder::RendererFeeder::inherited_visibility_get(*v))
+        })
         .map(|(mesh, part, _)| (mesh, part))
         .collect()
 }
@@ -269,7 +278,8 @@ pub(super) fn update_hover(
     let Some(cursor) = window.cursor_position().or_else(super::hover_probe::now) else {
         return;
     };
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
+    let Ok(ray) = renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, cursor)
+    else {
         return;
     };
     let (origin, dir) = (ray.origin, *ray.direction);
@@ -293,7 +303,7 @@ pub(super) fn update_hover(
         }
         // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out by
         // this rule, not by its exclusion from the box fallback.
-        if !drawn.is_none_or(|v| v.get()) {
+        if !drawn.is_none_or(|v| renderer_feeder::RendererFeeder::inherited_visibility_get(*v)) {
             continue;
         }
         let Some(children) = children else { continue };
@@ -377,7 +387,7 @@ pub(super) fn update_hover(
     // distance like the hits above.
     for (child_of, aabb, gt, drawn) in &meshes {
         // Not drawn, not clickable: a part inherits its root's visibility.
-        if !drawn.is_none_or(|v| v.get()) {
+        if !drawn.is_none_or(|v| renderer_feeder::RendererFeeder::inherited_visibility_get(*v)) {
             continue;
         }
         let parent = child_of.parent();
@@ -626,7 +636,8 @@ pub(super) fn update_hovered_object(
         *last_pick = None;
         return;
     }
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
+    let Ok(ray) = renderer_feeder::RendererFeeder::camera_viewport_to_world(camera, cam_tf, cursor)
+    else {
         return;
     };
     let self_store = self_q.single().ok();
@@ -639,11 +650,11 @@ pub(super) fn update_hovered_object(
             .filter_map(|&e| {
                 let (_, gt, vis, ..) = parts.get(e).ok()?;
                 let world = gt.translation();
-                let screen = camera.world_to_viewport(cam_tf, world).ok();
+                let screen = renderer_feeder::RendererFeeder::camera_world_to_viewport(camera, cam_tf, world).ok();
                 Some(format!(
                     "{:?}{} → {}",
                     resolve_net(e),
-                    if vis.get() { "" } else { " (unseen)" },
+                    if <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_visibility_get(*vis) { "" } else { " (unseen)" },
                     screen.map_or_else(
                         || "off-camera".to_string(),
                         |p| format!("{:.0},{:.0}", p.x, p.y)
@@ -960,7 +971,7 @@ mod tests {
         world.spawn((
             ChildOf(body),
             CreaturePickPart,
-            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            renderer_feeder::RendererFeeder::aabb_from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             GlobalTransform::default(),
             InheritedVisibility::VISIBLE,
         ));

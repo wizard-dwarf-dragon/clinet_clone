@@ -239,7 +239,6 @@ impl ShadowSources {
 mod tests {
     use super::super::testkit::{batch, tri};
     use super::*;
-    use bevy::camera::primitives::Aabb;
     use formats::ModelBlend;
 
     fn solid_tris(gx: &StaticGx, center: Vec3, reach: f32) -> usize {
@@ -253,7 +252,7 @@ mod tests {
         let mut gx = StaticGx::default();
         let g = tri([0.0; 3]);
         let mut far_group = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        far_group.aabb = Some(Aabb::from_min_max(
+        far_group.aabb = Some(renderer_feeder::RendererFeeder::aabb_from_min_max(
             Vec3::new(990.0, -10.0, -10.0),
             Vec3::new(1010.0, 10.0, 10.0),
         ));
