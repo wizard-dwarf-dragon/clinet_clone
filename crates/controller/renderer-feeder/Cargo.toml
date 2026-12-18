@@ -10,6 +10,8 @@ workspace = true
 
 # For now Bevy's types (decided 2026-12-18, option A); egui for the debug panel's drawing calls.
 [dependencies]
+render-records = { workspace = true }
+renderer = { workspace = true }
 bevy = { workspace = true }
 wgpu = { workspace = true }
 image = { version = "0.25", default-features = false }

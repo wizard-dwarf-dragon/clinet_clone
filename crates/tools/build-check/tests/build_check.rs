@@ -634,7 +634,18 @@ const OPTION_A_CRATES: &[&str] = &[
 ];
 
 /// The interface's own calls, made for the records: Bevy has no such call to forbid.
-const OUR_OWN_CALLS: &[&str] = &["submit_sky", "submit_light"];
+const OUR_OWN_CALLS: &[&str] = &[
+    "submit_sky",
+    "submit_light",
+    "submit_view",
+    "create_mesh",
+    "create_material",
+    "create_instance",
+    "update_instance",
+    "release_mesh",
+    "release_material",
+    "release_instance",
+];
 
 /// Calls clippy cannot be given by name, because Bevy makes them through a general Rust conversion
 /// (`From`, `FromStr`): forbidding the conversion itself would forbid every use of it.

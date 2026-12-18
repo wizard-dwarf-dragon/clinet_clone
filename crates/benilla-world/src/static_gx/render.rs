@@ -135,6 +135,10 @@ pub(crate) struct GxCasterItem {
     pub transform: Transform,
     pub local_aabb: Option<Aabb>,
     pub cutout: bool,
+    /// The batch's surface, in general terms.
+    pub material: render_records::MaterialData,
+    /// The item's own vertices' bound in the region's mesh, `(min, max)`.
+    pub bounds: (Vec3, Vec3),
 }
 
 /// Marks the views the retained pass draws into: the world camera, the water's mirrors and the

@@ -251,6 +251,7 @@ pub(super) fn cull_cells(
             if new == old {
                 continue;
             }
+            cell.fade_rev = cell.fade_rev.wrapping_add(1);
             let was_killed = matches!(
                 f.state,
                 FaderState::Exiled { armed: true, .. } | FaderState::Gone

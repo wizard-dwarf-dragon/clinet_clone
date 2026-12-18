@@ -18,6 +18,7 @@ use formats::{ModelBlend, RenderSubmesh};
 
 mod bake;
 mod cull;
+mod feed;
 mod pick;
 mod pool;
 mod render;
@@ -226,6 +227,8 @@ struct GxCell {
     dirty_since: u32,
     /// The cell's fader placements by uniqueId; empty on regions.
     faders: bevy::platform::collections::HashMap<u32, GxFader>,
+    /// Moves whenever a fader changes state, so the feeder re-reads which are gone.
+    fade_rev: u32,
     /// The published kill bitmap no longer matches the fader states; the scan rebuilds it.
     bits_stale: bool,
     /// XZ bounds of the faders' centres, for the scan's ring test.
@@ -678,6 +681,7 @@ impl Plugin for StaticGxPlugin {
                 bake::flush_static_gx,
                 cull::cull_cells,
                 render::publish_gx_world,
+                feed::feed_scenery.in_set(crate::world_feed::FeedWorld::Scenery),
             )
                 .chain_ignore_deferred()
                 .after(bevy::transform::TransformSystems::Propagate)

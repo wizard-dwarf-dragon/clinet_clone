@@ -1,6 +1,6 @@
 # L3: the sun's and moon's own shadows (design)
 
-Status: **Design approved, 2026-12-18.** No code yet. It builds the near map of
+Status: **Design approved, 2026-12-18.** Step L3.1 is built (section 7). It builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
 behind the rendering interface. The far map is L3b; rain and snow are L3c.
 
@@ -137,3 +137,52 @@ scenery renderer's own memory.
   behind the interface, as option A allows.
 - **(b) Send the shapes again (not chosen).** The call is clean from the start, but every shape is stored twice
   until that move.
+
+## 7. L3.1 as built
+
+```mermaid
+flowchart LR
+  subgraph Game["Game side"]
+    SCEN[Scenery and buildings<br/>static_gx/feed.rs]
+    GROUND[Ground and camera<br/>world_feed.rs]
+    WF[WorldFeeder<br/>remembers the handles<br/>renderer-feeder/world.rs]
+  end
+  subgraph R["Rendering interface"]
+    COUNT[Counting<br/>counts each call]
+    METER[(Meter<br/>the counts)]
+  end
+  subgraph AD["Bevy adapter"]
+    WT[(World table<br/>handles, who uses what,<br/>what changed)]
+    GPU[(World table, on the GPU<br/>instances, meshes, materials)]
+    LIGHT[(SceneLight<br/>the delivered light)]
+    SL[Near slices<br/>which body is up,<br/>4 slices fitted to the view]
+    PICK[Picker, on the GPU]
+    LIST[(Draw lists<br/>one per slice)]
+  end
+  SCEN -- objects of a region --> WF
+  GROUND -- ground cells --> WF
+  WF -- create, update, release --> COUNT
+  GROUND -- submit_view --> COUNT
+  COUNT -- adds to --> METER
+  COUNT -- the same calls --> WT
+  WT -- only changed rows --> GPU
+  COUNT -- the camera --> SL
+  LIGHT -- sun and moon --> SL
+  GPU --> PICK
+  SL --> PICK
+  PICK --> LIST
+  METER -- must equal the rows held --> WT
+```
+
+- **The calls add up, every frame.** The adapter compares the counts at the interface with what its
+  table holds, and logs an error if they ever differ. `WOW_WORLD_TABLE=1` prints both, and how many
+  objects each slice picked.
+- **In the table now:** the ground, buildings, their furnishings and the outdoor scenery that the
+  scenery renderer draws. An object that faded out with distance is hidden. **Not yet:** characters
+  (L3.3), and the models drawn one by one (game objects, animated scenery), which join before the
+  old shadow code goes.
+- **An instance's pose** arrives with the characters (L3.3), and **a material's texture** with the
+  leafy cards (L3.3).
+- **One draw list per slice, in parts:** a draw can only follow shapes that lie in the same piece of
+  graphics memory, so each list has one part per piece. The ground and the scenery lie in different
+  pieces.

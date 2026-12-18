@@ -17,7 +17,26 @@
 //! (`where Self: Sized`), called on the active renderer's type: the game calls
 //! `ActiveRenderer::render_device_create_buffer(&device, &desc)`, and the adapter makes Bevy's call.
 
-use render_records::{FrameLight, LightTable, SkySource};
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use render_records::{
+    Bounds, CameraView, CreateError, FrameLight, InstanceChange, InstanceData, InstanceHandle,
+    LightTable, MaterialData, MaterialHandle, MeshHandle, SkySource,
+};
+
+/// A mesh, by the place on the graphics card where its shape already is (decided 2026-12-18: the
+/// memory is shared, not copied). It names Bevy's mesh until the scenery renderer itself moves
+/// behind the interface; then the shape's own data takes its place.
+#[derive(Clone, Debug)]
+pub struct MeshData {
+    /// The mesh that holds the shape. The renderer keeps it alive while it needs it.
+    pub shared: bevy::asset::Handle<bevy::mesh::Mesh>,
+    /// The part of the mesh's index list that is this shape; `None` is all of it.
+    pub indices: Option<Range<u32>>,
+    /// The box around the shape, in the mesh's own space.
+    pub bounds: Bounds,
+}
 
 /// The rendering interface. Every engine's adapter implements it; the game calls only this.
 ///
@@ -37,6 +56,32 @@ pub trait Renderer {
     /// light, nearest the camera first. Its sky, sun and moon are those of this frame's
     /// [`Renderer::submit_sky`].
     fn submit_light(&mut self, light: FrameLight, lights: LightTable);
+
+    /// The camera this frame's world is seen through. A frame with no world to see submits none.
+    fn submit_view(&mut self, view: CameraView);
+
+    /// Registers a mesh. It may be used at once; it is drawn once its shape is on the graphics
+    /// card.
+    fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError>;
+
+    /// Registers a material.
+    fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError>;
+
+    /// Puts an object in the world, where it stays until it is released.
+    fn create_instance(&mut self, instance: InstanceData) -> Result<InstanceHandle, CreateError>;
+
+    /// Changes an object. A released handle changes nothing.
+    fn update_instance(&mut self, instance: InstanceHandle, change: InstanceChange);
+
+    /// Lets go of a mesh: its handle is dead at once, and the mesh itself goes when the last
+    /// instance that uses it does.
+    fn release_mesh(&mut self, mesh: MeshHandle);
+
+    /// Lets go of a material, as [`Renderer::release_mesh`] does of a mesh.
+    fn release_material(&mut self, material: MaterialHandle);
+
+    /// Takes an object out of the world.
+    fn release_instance(&mut self, instance: InstanceHandle);
 
     // Every rendering call the game makes, with its full definition (option A: Bevy's and wgpu's
     // types for now). `this` is the value the call is made on.
@@ -1824,15 +1869,42 @@ pub struct CallCounts {
     pub submit_sky: u64,
     /// Calls to [`Renderer::submit_light`].
     pub submit_light: u64,
+    /// Calls to [`Renderer::submit_view`].
+    pub submit_view: u64,
+    /// Calls to [`Renderer::create_mesh`].
+    pub create_mesh: u64,
+    /// Calls to [`Renderer::create_material`].
+    pub create_material: u64,
+    /// Calls to [`Renderer::create_instance`].
+    pub create_instance: u64,
+    /// Calls to [`Renderer::update_instance`].
+    pub update_instance: u64,
+    /// Calls to [`Renderer::release_mesh`].
+    pub release_mesh: u64,
+    /// Calls to [`Renderer::release_material`].
+    pub release_material: u64,
+    /// Calls to [`Renderer::release_instance`].
+    pub release_instance: u64,
+}
+
+/// Reads a [`Counting`] renderer's counts from outside it, once the game holds the renderer.
+#[derive(Clone, Debug, Default)]
+pub struct Meter(Arc<Mutex<CallCounts>>);
+
+impl Meter {
+    /// The calls passed on so far, by kind.
+    pub fn counts(&self) -> CallCounts {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// A renderer that counts every call by kind and passes it to the renderer it wraps, unchanged.
 ///
-/// DO NOT REMOVE: nothing reads the counts yet, on purpose. The counter is part of our design (the
-/// calls must add up); a check that reads them comes later.
+/// DO NOT REMOVE: the counter is part of our design (the calls must add up). The adapter compares
+/// the counts, through a [`Meter`], with what it holds.
 pub struct Counting<R> {
     inner: R,
-    counts: CallCounts,
+    meter: Meter,
 }
 
 impl<R: Renderer> Counting<R> {
@@ -1840,25 +1912,72 @@ impl<R: Renderer> Counting<R> {
     pub fn new(inner: R) -> Self {
         Self {
             inner,
-            counts: CallCounts::default(),
+            meter: Meter::default(),
         }
     }
 
-    /// The calls passed on so far, by kind.
-    pub fn counts(&self) -> CallCounts {
-        self.counts
+    /// A reader of the counts.
+    pub fn meter(&self) -> Meter {
+        self.meter.clone()
+    }
+
+    /// Counts one call of the kind `which` picks.
+    fn count(&self, which: impl FnOnce(&mut CallCounts) -> &mut u64) {
+        let mut counts = self.meter.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let n = which(&mut counts);
+        *n = n.wrapping_add(1);
     }
 }
 
 impl<Inner: Renderer> Renderer for Counting<Inner> {
     fn submit_sky(&mut self, sky: [f32; 3], sun: SkySource, moon: SkySource) {
-        self.counts.submit_sky = self.counts.submit_sky.wrapping_add(1);
+        self.count(|c| &mut c.submit_sky);
         self.inner.submit_sky(sky, sun, moon);
     }
 
     fn submit_light(&mut self, light: FrameLight, lights: LightTable) {
-        self.counts.submit_light = self.counts.submit_light.wrapping_add(1);
+        self.count(|c| &mut c.submit_light);
         self.inner.submit_light(light, lights);
+    }
+
+    fn submit_view(&mut self, view: CameraView) {
+        self.count(|c| &mut c.submit_view);
+        self.inner.submit_view(view);
+    }
+
+    fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError> {
+        self.count(|c| &mut c.create_mesh);
+        self.inner.create_mesh(mesh)
+    }
+
+    fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError> {
+        self.count(|c| &mut c.create_material);
+        self.inner.create_material(material)
+    }
+
+    fn create_instance(&mut self, instance: InstanceData) -> Result<InstanceHandle, CreateError> {
+        self.count(|c| &mut c.create_instance);
+        self.inner.create_instance(instance)
+    }
+
+    fn update_instance(&mut self, instance: InstanceHandle, change: InstanceChange) {
+        self.count(|c| &mut c.update_instance);
+        self.inner.update_instance(instance, change);
+    }
+
+    fn release_mesh(&mut self, mesh: MeshHandle) {
+        self.count(|c| &mut c.release_mesh);
+        self.inner.release_mesh(mesh);
+    }
+
+    fn release_material(&mut self, material: MaterialHandle) {
+        self.count(|c| &mut c.release_material);
+        self.inner.release_material(material);
+    }
+
+    fn release_instance(&mut self, instance: InstanceHandle) {
+        self.count(|c| &mut c.release_instance);
+        self.inner.release_instance(instance);
     }
 
     // The rendering calls are associated functions: there is no value to count them on, so they

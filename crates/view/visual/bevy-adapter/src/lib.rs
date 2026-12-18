@@ -7,6 +7,12 @@
 //! two delivery steps, which take the calls out and write [`SceneLight`]
 //! (renderer-interface.md, section 3d).
 //!
+//! The calls that describe the world's objects go into the adapter's world table
+//! (`world_table`), which the [`Inbox`] holds beside the light. Bevy's render world takes the
+//! changes out once a frame and keeps the table on the graphics card, where the picker chooses what
+//! each slice of the sun's shadow map needs (`picker`, `near_slices`;
+//! docs/architecture/l3-sun-shadows.md).
+//!
 //! The adapter cannot know where in the game's frame its calls are made, so program start-up
 //! hands it one [`Slot`] per delivery step: the place in the frame, after the call is made and
 //! before anything reads the delivered light, where the step runs. Make the pair with [`new`]: the
@@ -21,8 +27,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bevy::ecs::intern::Interned;
 use bevy::ecs::schedule::{ScheduleLabel, SystemSet};
 use bevy::prelude::*;
-use render_records::{FrameLight, LightTable, SkySource};
-use renderer::Renderer;
+use render_records::{
+    CameraView, CreateError, FrameLight, InstanceChange, InstanceData, InstanceHandle, LightTable,
+    MaterialData, MaterialHandle, MeshHandle, SkySource,
+};
+use renderer::{MeshData, Meter, Renderer};
+
+mod near_slices;
+mod picker;
+mod world_table;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
 /// packer, the fog effects, the sky, the clouds, the water, the shadow rig).
@@ -64,6 +77,8 @@ impl SceneLight {
 struct Pending {
     sky: Option<([f32; 3], SkySource, SkySource)>,
     light: Option<(FrameLight, LightTable)>,
+    view: Option<CameraView>,
+    world: world_table::WorldTable,
 }
 
 /// What the adapter and its delivery steps share: the calls taken, not yet delivered.
@@ -107,12 +122,22 @@ impl Slot {
     }
 }
 
-/// Adds the adapter's side to a Bevy app: the [`Inbox`], [`SceneLight`], and the two delivery
-/// steps, each in the slot it was given.
+/// Adds the adapter's side to a Bevy app: the [`Inbox`], [`SceneLight`], the two delivery steps,
+/// each in the slot it was given, and the world table on the graphics card.
 pub struct BevyAdapterPlugin {
     inbox: Inbox,
     sky: Slot,
     light: Slot,
+    meter: Option<Meter>,
+}
+
+impl BevyAdapterPlugin {
+    /// Checks every frame that the calls add up: what `meter` counted at the interface is what the
+    /// world table holds. A difference is logged as an error.
+    pub fn checked_by(mut self, meter: Meter) -> Self {
+        self.meter = Some(meter);
+        self
+    }
 }
 
 /// The adapter and its plugin, sharing one inbox. `sky` is where the delivery of
@@ -123,7 +148,12 @@ pub fn new(sky: Slot, light: Slot) -> (BevyAdapter, BevyAdapterPlugin) {
         BevyAdapter {
             inbox: inbox.clone(),
         },
-        BevyAdapterPlugin { inbox, sky, light },
+        BevyAdapterPlugin {
+            inbox,
+            sky,
+            light,
+            meter: None,
+        },
     )
 }
 
@@ -134,6 +164,12 @@ impl Plugin for BevyAdapterPlugin {
             .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
             .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));
     }
+
+    /// Bevy's render world exists only once its render plugin is built, and a program may add that
+    /// one after ours; by `finish` every plugin is built.
+    fn finish(&self, app: &mut App) {
+        picker::build(app, self.inbox.clone(), self.meter.clone());
+    }
 }
 
 impl Renderer for BevyAdapter {
@@ -143,6 +179,39 @@ impl Renderer for BevyAdapter {
 
     fn submit_light(&mut self, light: FrameLight, lights: LightTable) {
         self.inbox.with(|p| p.light = Some((light, lights)));
+    }
+
+    fn submit_view(&mut self, view: CameraView) {
+        self.inbox.with(|p| p.view = Some(view));
+    }
+
+    fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError> {
+        self.inbox.with(|p| p.world.create_mesh(mesh))
+    }
+
+    fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError> {
+        self.inbox.with(|p| p.world.create_material(material))
+    }
+
+    fn create_instance(&mut self, instance: InstanceData) -> Result<InstanceHandle, CreateError> {
+        self.inbox.with(|p| p.world.create_instance(instance))
+    }
+
+    fn update_instance(&mut self, instance: InstanceHandle, change: InstanceChange) {
+        self.inbox
+            .with(|p| p.world.update_instance(instance, change));
+    }
+
+    fn release_mesh(&mut self, mesh: MeshHandle) {
+        self.inbox.with(|p| p.world.release_mesh(mesh));
+    }
+
+    fn release_material(&mut self, material: MaterialHandle) {
+        self.inbox.with(|p| p.world.release_material(material));
+    }
+
+    fn release_instance(&mut self, instance: InstanceHandle) {
+        self.inbox.with(|p| p.world.release_instance(instance));
     }
 
     // Every rendering call the game makes: each one makes Bevy's (or wgpu's) own call.
@@ -2479,6 +2548,18 @@ mod tests {
         assert_eq!(scene.frame.far_clip, 123.0);
     }
 
+    /// The game adds the adapter before Bevy's render plugin, the world viewer after it.
+    #[test]
+    fn the_world_table_is_connected_when_the_render_world_comes_after_the_adapter() {
+        let (mut app, _adapter) = app();
+        app.insert_sub_app(bevy::render::RenderApp, SubApp::new());
+        app.finish();
+        assert!(app
+            .sub_app(bevy::render::RenderApp)
+            .world()
+            .contains_resource::<picker::GpuWorld>());
+    }
+
     #[test]
     fn with_nothing_submitted_nothing_changes() {
         let (mut app, _adapter) = app();
@@ -2496,7 +2577,9 @@ mod tests {
     #[test]
     fn counting_counts_each_kind_and_passes_every_call_on_unchanged() {
         let (mut app, adapter) = app();
+        let inbox = adapter.inbox.clone();
         let mut r = renderer::Counting::new(adapter);
+        let meter = r.meter();
         let light = FrameLight {
             far_clip: 500.0,
             ..FrameLight::default()
@@ -2504,12 +2587,38 @@ mod tests {
         r.submit_sky([0.1, 0.2, 0.3], SkySource::default(), SkySource::default());
         r.submit_light(light, LightTable::default());
         r.submit_light(light, LightTable::default());
+        let mesh = r
+            .create_mesh(MeshData {
+                shared: Handle::default(),
+                indices: None,
+                bounds: Default::default(),
+            })
+            .unwrap();
+        let material = r.create_material(MaterialData::default()).unwrap();
+        let instance = InstanceData {
+            mesh,
+            material,
+            placement: Default::default(),
+        };
+        let first = r.create_instance(instance).unwrap();
+        r.create_instance(instance).unwrap();
+        r.release_instance(first);
         assert_eq!(
-            r.counts(),
+            meter.counts(),
             renderer::CallCounts {
                 submit_sky: 1,
-                submit_light: 2
+                submit_light: 2,
+                create_mesh: 1,
+                create_material: 1,
+                create_instance: 2,
+                release_instance: 1,
+                ..Default::default()
             }
+        );
+        assert_eq!(
+            inbox.with(|p| p.world.held().instances),
+            1,
+            "the calls add up"
         );
         app.update();
         assert_eq!(app.world().resource::<SceneLight>().frame, light);

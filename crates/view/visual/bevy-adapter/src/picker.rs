@@ -1,0 +1,566 @@
+//! The world table on the graphics card, and the picker that reads it
+//! (docs/architecture/l3-sun-shadows.md, step L3.1).
+//!
+//! Once a frame the changes to the table are taken out of the [`Inbox`] and sent to the graphics
+//! card: only the rows that changed. The picker then goes through every row on the graphics card
+//! and writes, for each slice of the near map, the list of objects that slice needs. Step L3.2
+//! draws the map from those lists; until then nothing on screen reads them.
+//!
+//! A shape is drawn from the memory it is already in, so objects are listed per block: one pair of
+//! vertex and index memory.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use bevy::mesh::Mesh;
+use bevy::prelude::*;
+use bevy::render::mesh::allocator::MeshAllocator;
+use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use renderer::{CallCounts, MeshData, Meter};
+
+use crate::near_slices::{self, Slice, SLICES};
+use crate::world_table::{Changes, Held, InstanceRow};
+use crate::{Inbox, SceneLight};
+
+/// A mesh's row on the graphics card. No indices: nothing to draw (yet).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct MeshRow {
+    low: [f32; 3],
+    first_index: u32,
+    high: [f32; 3],
+    index_count: u32,
+    base_vertex: i32,
+    block: u32,
+    unused: [u32; 2],
+}
+
+/// What the picker is asked, each frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Pick {
+    instances: u32,
+    blocks: u32,
+    room: u32,
+    unused: u32,
+    slices: [Slice; SLICES],
+}
+
+/// One indexed draw, as the graphics card reads it from a draw list.
+const DRAW_BYTES: u64 = 20;
+/// Objects per group of the picker (`picker.wgsl`).
+const GROUP: u32 = 64;
+/// Changed rows this close together are sent as one piece.
+const GAP: u32 = 16;
+
+/// A pair of vertex and index memory, by the allocator's numbers.
+type Block = (u32, u32);
+
+/// Where a mesh's whole shape sits on the graphics card.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    block: Block,
+    base_vertex: u32,
+    first_index: u32,
+    index_count: u32,
+}
+
+/// Rows kept both here and on the graphics card.
+struct Rows<T> {
+    label: &'static str,
+    rows: Vec<T>,
+    changed: BTreeSet<u32>,
+    buffer: Option<wgpu::Buffer>,
+}
+
+impl<T: bytemuck::Pod + Default + PartialEq> Rows<T> {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            rows: Vec::new(),
+            changed: BTreeSet::new(),
+            buffer: None,
+        }
+    }
+
+    fn set(&mut self, index: u32, row: T) {
+        let i = index as usize;
+        if i >= self.rows.len() {
+            self.rows.resize(i + 1, T::default());
+        }
+        if self.rows[i] != row {
+            self.rows[i] = row;
+            self.changed.insert(index);
+        }
+    }
+
+    /// Sends the changed rows, or all of them into a larger buffer when they outgrew theirs.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> &wgpu::Buffer {
+        let size = std::mem::size_of::<T>() as u64;
+        let needed = (self.rows.len() as u64).max(1) * size;
+        if self.buffer.as_ref().is_none_or(|b| b.size() < needed) {
+            let buffer = self
+                .buffer
+                .insert(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(self.label),
+                    size: needed.next_power_of_two().max(1024).next_multiple_of(size),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.rows));
+            self.changed.clear();
+            return buffer;
+        }
+        let buffer = self.buffer.as_ref().expect("made above");
+        let send = |from: u32, to: u32| {
+            let rows = &self.rows[from as usize..=to as usize];
+            queue.write_buffer(buffer, u64::from(from) * size, bytemuck::cast_slice(rows));
+        };
+        let mut piece: Option<(u32, u32)> = None;
+        for i in std::mem::take(&mut self.changed) {
+            piece = Some(match piece {
+                Some((from, to)) if i - to <= GAP => (from, i),
+                Some((from, to)) => {
+                    send(from, to);
+                    (i, i)
+                }
+                None => (i, i),
+            });
+        }
+        if let Some((from, to)) = piece {
+            send(from, to);
+        }
+        buffer
+    }
+}
+
+/// The world table on the graphics card.
+struct Table {
+    meshes: Rows<MeshRow>,
+    materials: Rows<u32>,
+    instances: Rows<InstanceRow>,
+    /// Each block's first draw within a slice's room.
+    block_starts: Rows<u32>,
+    /// The shapes behind `meshes`.
+    shapes: Vec<Option<MeshData>>,
+    /// Meshes whose shape is not on the graphics card yet.
+    waiting: BTreeSet<u32>,
+    /// The blocks in use, by the number the rows carry; a hole is free to reuse.
+    blocks: Vec<Option<Block>>,
+    /// The table changed, so the room for draws must be shared out again.
+    stale: bool,
+    /// Draws each slice has room for: every object that could be drawn.
+    room: u32,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            meshes: Rows::new("world_table_meshes"),
+            materials: Rows::new("world_table_materials"),
+            instances: Rows::new("world_table_instances"),
+            block_starts: Rows::new("world_table_block_starts"),
+            shapes: Vec::new(),
+            waiting: BTreeSet::new(),
+            blocks: Vec::new(),
+            stale: false,
+            room: 0,
+        }
+    }
+}
+
+impl Table {
+    fn apply(&mut self, changes: Changes) {
+        self.stale |= !changes.meshes.is_empty() || !changes.instances.is_empty();
+        for (i, shape) in changes.meshes {
+            // Until it is found on the graphics card, its row says there is nothing to draw.
+            self.meshes.set(i, MeshRow::default());
+            if shape.is_some() {
+                self.waiting.insert(i);
+            } else {
+                self.waiting.remove(&i);
+            }
+            let at = i as usize;
+            if at >= self.shapes.len() {
+                self.shapes.resize(at + 1, None);
+            }
+            self.shapes[at] = shape;
+        }
+        for (i, casts) in changes.materials {
+            self.materials.set(i, casts);
+        }
+        for (i, row) in changes.instances {
+            self.instances.set(i, row);
+        }
+    }
+
+    /// Looks for the waiting shapes on the graphics card, then shares out the room for draws.
+    fn settle(&mut self, place: impl Fn(AssetId<Mesh>) -> Option<Place>) {
+        let mut found = Vec::new();
+        for &i in &self.waiting {
+            let Some(shape) = &self.shapes[i as usize] else {
+                continue;
+            };
+            if let Some(p) = place(shape.shared.id()) {
+                found.push((i, p));
+            }
+        }
+        for (i, p) in found {
+            self.waiting.remove(&i);
+            self.stale = true;
+            let block = self.block_number(p.block);
+            let Some(shape) = &self.shapes[i as usize] else {
+                continue;
+            };
+            let part = shape.indices.clone().unwrap_or(0..p.index_count);
+            self.meshes.set(
+                i,
+                MeshRow {
+                    low: shape.bounds.min,
+                    first_index: p.first_index + part.start,
+                    high: shape.bounds.max,
+                    index_count: part.end.min(p.index_count).saturating_sub(part.start),
+                    base_vertex: p.base_vertex as i32,
+                    block,
+                    unused: [0; 2],
+                },
+            );
+        }
+        if std::mem::take(&mut self.stale) {
+            self.share_room();
+        }
+    }
+
+    fn block_number(&mut self, block: Block) -> u32 {
+        let at = self
+            .blocks
+            .iter()
+            .position(|b| *b == Some(block))
+            .or_else(|| self.blocks.iter().position(Option::is_none))
+            .unwrap_or_else(|| {
+                self.blocks.push(None);
+                self.blocks.len() - 1
+            });
+        self.blocks[at] = Some(block);
+        at as u32
+    }
+
+    /// Gives each block room for every object in it, so a draw list can never overflow, and frees
+    /// the blocks nothing is in.
+    fn share_room(&mut self) {
+        let mut used = vec![false; self.blocks.len()];
+        for m in self.meshes.rows.iter().filter(|m| m.index_count > 0) {
+            used[m.block as usize] = true;
+        }
+        for (block, used) in self.blocks.iter_mut().zip(used) {
+            if !used {
+                *block = None;
+            }
+        }
+        let mut objects = vec![0u32; self.blocks.len()];
+        for row in &self.instances.rows {
+            // A free row names mesh 0, so it may take room it will not use.
+            let mesh = self.meshes.rows.get(row.mesh as usize);
+            if let Some(m) = mesh.filter(|m| m.index_count > 0) {
+                objects[m.block as usize] += 1;
+            }
+        }
+        self.room = 0;
+        for (i, n) in objects.into_iter().enumerate() {
+            self.block_starts.set(i as u32, self.room);
+            self.room += n;
+        }
+    }
+}
+
+/// The picker's program and the lists it writes.
+struct Picker {
+    pipeline: wgpu::ComputePipeline,
+    pick: wgpu::Buffer,
+    draws: Option<wgpu::Buffer>,
+    counts: Option<wgpu::Buffer>,
+}
+
+impl Picker {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("world_table_picker"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("picker.wgsl").into()),
+        });
+        Self {
+            pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("world_table_picker"),
+                layout: None,
+                module: &shader,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            }),
+            pick: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("world_table_pick"),
+                size: std::mem::size_of::<Pick>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            draws: None,
+            counts: None,
+        }
+    }
+
+    /// Writes into `encoder` the work that fills each slice's draw list. `false` when there is
+    /// nothing to pick from.
+    fn encode(
+        &mut self,
+        table: &mut Table,
+        slices: [Slice; SLICES],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        // The table is sent whether or not anything is picked, so changes never pile up.
+        let instances = table.instances.rows.len() as u32;
+        let blocks = table.blocks.len() as u32;
+        let buffers = [
+            table.instances.upload(device, queue).clone(),
+            table.meshes.upload(device, queue).clone(),
+            table.materials.upload(device, queue).clone(),
+            table.block_starts.upload(device, queue).clone(),
+        ];
+        if table.room == 0 {
+            return false;
+        }
+        let pick = Pick {
+            instances,
+            blocks,
+            room: table.room,
+            unused: 0,
+            slices,
+        };
+        queue.write_buffer(&self.pick, 0, bytemuck::bytes_of(&pick));
+        let list = |held: &mut Option<wgpu::Buffer>, label, needed: u64| {
+            if held.as_ref().is_none_or(|b| b.size() < needed) {
+                *held = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: needed.next_power_of_two().next_multiple_of(DRAW_BYTES),
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::INDIRECT
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }));
+            }
+            held.clone().expect("made above")
+        };
+        let room = SLICES as u64 * u64::from(table.room) * DRAW_BYTES;
+        let draws = list(&mut self.draws, "world_table_draws", room);
+        let kinds = SLICES as u64 * u64::from(blocks) * 4;
+        let counts = list(&mut self.counts, "world_table_draw_counts", kinds);
+        let bound = [
+            &self.pick,
+            &buffers[0],
+            &buffers[1],
+            &buffers[2],
+            &buffers[3],
+            &draws,
+            &counts,
+        ];
+        let entries: Vec<_> = bound
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world_table_picker"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        encoder.clear_buffer(&counts, 0, None);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("world_table_picker"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 1);
+        true
+    }
+}
+
+/// A copy of the draw counts on its way back, for the readout.
+struct Readback {
+    buffer: wgpu::Buffer,
+    blocks: usize,
+    arrived: Arc<AtomicBool>,
+}
+
+/// The adapter's half in Bevy's render world.
+#[derive(Resource)]
+pub(crate) struct GpuWorld {
+    inbox: Inbox,
+    meter: Option<Meter>,
+    table: Table,
+    picker: Option<Picker>,
+    slices: Option<[Slice; SLICES]>,
+    /// The counts did not add up, and it has been said.
+    told: bool,
+    /// `WOW_WORLD_TABLE=1`: print the table and the picks every [`READOUT_FRAMES`].
+    readout: bool,
+    frame: u32,
+    readback: Option<Readback>,
+}
+
+const READOUT_FRAMES: u32 = 120;
+
+/// Adds the table and the picker to Bevy's render world; a program without one has no graphics
+/// card to keep them on.
+pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    render_app
+        .insert_resource(GpuWorld {
+            inbox,
+            meter,
+            table: Table::default(),
+            picker: None,
+            slices: None,
+            told: false,
+            readout: std::env::var_os("WOW_WORLD_TABLE").is_some(),
+            frame: 0,
+            readback: None,
+        })
+        .add_systems(ExtractSchedule, take_changes)
+        .add_systems(Render, pick.in_set(RenderSystems::PrepareResources));
+}
+
+/// What the interface's counts say the table holds.
+fn expected(c: &CallCounts) -> Held {
+    Held {
+        meshes: c.create_mesh.wrapping_sub(c.release_mesh),
+        materials: c.create_material.wrapping_sub(c.release_material),
+        instances: c.create_instance.wrapping_sub(c.release_instance),
+    }
+}
+
+/// Takes the frame's calls out of the inbox. The game stands still while this runs, so the counts
+/// at the interface and the table are of the same moment, and must agree.
+fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
+    let w = &mut *world;
+    let (changes, held, view) = w
+        .inbox
+        .with(|p| (p.world.take_changes(), p.world.held(), p.view.take()));
+    w.table.apply(changes);
+    w.slices = view.and_then(|v| {
+        let toward = near_slices::body_up(&scene.frame.sun, &scene.frame.moon)?;
+        Some(near_slices::fit(&v, toward))
+    });
+    let Some(counted) = w.meter.as_ref().map(|m| expected(&m.counts())) else {
+        return;
+    };
+    if counted != held && !w.told {
+        w.told = true;
+        error!("world table: the calls do not add up: {counted:?} at the interface, {held:?} held");
+    }
+    if w.readout && w.frame.is_multiple_of(READOUT_FRAMES) {
+        info!(
+            "world table: {held:?}, calls {}; {} mesh(es) waiting, {} block(s)",
+            if counted == held {
+                "add up"
+            } else {
+                "DO NOT add up"
+            },
+            w.table.waiting.len(),
+            w.table.blocks.iter().flatten().count(),
+        );
+    }
+}
+
+/// Sends the changes to the graphics card and runs the picker.
+fn pick(
+    mut world: ResMut<GpuWorld>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    allocator: Res<MeshAllocator>,
+    meshes: Res<RenderAssets<RenderMesh>>,
+) {
+    let w = &mut *world;
+    w.frame = w.frame.wrapping_add(1);
+    w.table.settle(|id| {
+        let RenderMeshBufferInfo::Indexed { count, .. } = meshes.get(id)?.buffer_info else {
+            return None;
+        };
+        let (Some(vertex), Some(index)) = allocator.mesh_slabs(&id) else {
+            return None;
+        };
+        Some(Place {
+            block: (vertex.0.get(), index.0.get()),
+            base_vertex: allocator.mesh_vertex_slice(&id)?.range.start,
+            first_index: allocator.mesh_index_slice(&id)?.range.start,
+            index_count: count,
+        })
+    });
+    let Some(slices) = w.slices else {
+        return;
+    };
+    let gpu = device.wgpu_device();
+    let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
+    let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("world_table_picker"),
+    });
+    if !picker.encode(&mut w.table, slices, gpu, &queue, &mut encoder) {
+        return;
+    }
+    let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
+    let asked = ask
+        .then(|| copy_counts(picker, w.table.blocks.len(), gpu, &mut encoder))
+        .flatten();
+    queue.submit([encoder.finish()]);
+    if let Some(r) = asked {
+        let arrived = r.arrived.clone();
+        r.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |done| {
+                arrived.store(done.is_ok(), Ordering::Release);
+            });
+        w.readback = Some(r);
+    }
+    if let Some(r) = w.readback.take_if(|r| r.arrived.load(Ordering::Acquire)) {
+        let picked: Vec<u32> = {
+            let bytes = r.buffer.slice(..).get_mapped_range();
+            let counts: &[u32] = bytemuck::cast_slice(&bytes);
+            counts.chunks(r.blocks).map(|s| s.iter().sum()).collect()
+        };
+        info!("world table: objects picked for each slice, near to far: {picked:?}");
+    }
+}
+
+fn copy_counts(
+    picker: &Picker,
+    blocks: usize,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+) -> Option<Readback> {
+    let size = (SLICES * blocks * 4) as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("world_table_readout"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    encoder.copy_buffer_to_buffer(picker.counts.as_ref()?, 0, &buffer, 0, size);
+    Some(Readback {
+        buffer,
+        blocks,
+        arrived: Arc::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

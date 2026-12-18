@@ -5782,6 +5782,8 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "image",
+ "render-records",
+ "renderer",
  "wgpu",
 ]
 

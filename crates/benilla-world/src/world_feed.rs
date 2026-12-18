@@ -1,0 +1,142 @@
+//! RENDERER FEEDER: tells the renderer, through the rendering interface, what stands in the world
+//! and where the camera is (docs/architecture/l3-sun-shadows.md, step L3.1). The scenery's half is
+//! `static_gx/feed.rs`; the ground and the camera are here.
+
+use std::hash::{Hash, Hasher};
+
+use bevy::asset::AssetId;
+use bevy::camera::Projection;
+use bevy::mesh::Mesh;
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use renderer_feeder::{Object, WorldFeeder};
+
+use crate::static_gx::TorchTerrainCell;
+use crate::view::{ViewDistance, WorldCamera};
+
+/// A piece of the world that loads and goes as one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Region {
+    /// A cell of outdoor scenery.
+    Cell((i32, i32)),
+    /// A building.
+    Building(Entity),
+    /// The furnishings of a building.
+    Props(Entity),
+    /// A cell of the ground.
+    Ground(Entity),
+}
+
+/// What the renderer has been told.
+#[derive(Resource, Default)]
+pub(crate) struct WorldFed {
+    pub feeder: WorldFeeder<Region>,
+    /// The state of each scenery cell's faded objects, as last told.
+    pub fades: HashMap<(i32, i32), u32>,
+}
+
+/// A mark that differs when a region's mesh does.
+pub(crate) fn version_of(mesh: AssetId<Mesh>) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    mesh.hash(&mut h);
+    h.finish()
+}
+
+/// Unturned and unscaled, at `origin`.
+pub(crate) fn at(origin: Vec3) -> render_records::Placement {
+    let mut place = render_records::Placement::default();
+    for (row, v) in place.rows.iter_mut().zip(origin.to_array()) {
+        row[3] = v;
+    }
+    place
+}
+
+type GroundChanged = Or<(Added<TorchTerrainCell>, Changed<Mesh3d>)>;
+
+/// Registers the ground's cells as they arrive, and releases them as they go.
+fn feed_ground(
+    changed: Query<(Entity, &Mesh3d, &TorchTerrainCell), GroundChanged>,
+    mut removed: RemovedComponents<TorchTerrainCell>,
+    mut fed: ResMut<WorldFed>,
+    mut rendering: ResMut<crate::Rendering>,
+) {
+    let renderer = &mut **rendering;
+    for cell in removed.read() {
+        fed.feeder.release(renderer, Region::Ground(cell));
+    }
+    for (entity, mesh, cell) in &changed {
+        let ground = Object {
+            mesh: renderer::MeshData {
+                shared: mesh.0.clone(),
+                indices: None,
+                bounds: render_records::Bounds {
+                    min: cell.min.to_array(),
+                    max: cell.max.to_array(),
+                },
+            },
+            material: render_records::MaterialData::default(),
+            // Its mesh is in world coordinates.
+            placement: render_records::Placement::default(),
+        };
+        let version = version_of(mesh.id());
+        fed.feeder
+            .feed(renderer, Region::Ground(entity), version, [ground]);
+    }
+}
+
+/// Submits the world camera. Where there is none (the login screen), there is no world to see.
+fn describe_view(
+    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
+    distance: Res<ViewDistance>,
+    mut rendering: ResMut<crate::Rendering>,
+) {
+    let Ok((at, Projection::Perspective(lens))) = camera.single() else {
+        return;
+    };
+    rendering.submit_view(render_records::CameraView {
+        position: at.translation().to_array(),
+        forward: at.forward().to_array(),
+        up: at.up().to_array(),
+        vertical_fov: lens.fov,
+        aspect: lens.aspect_ratio,
+        near: lens.near,
+        view_distance: distance.farclip,
+    });
+}
+
+/// The frame's calls about the world, in order: the ground, the scenery, then the camera. They
+/// follow the whole light's: the scenery is baked after the visibility step, which waits for the
+/// sun's disc, which waits for the light.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum FeedWorld {
+    Ground,
+    Scenery,
+    View,
+}
+
+pub(crate) struct WorldFeedPlugin;
+
+impl Plugin for WorldFeedPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<WorldFed>()
+            .configure_sets(
+                PostUpdate,
+                (FeedWorld::Ground, FeedWorld::Scenery, FeedWorld::View)
+                    .chain()
+                    .after(crate::lighting::LightPack),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    // A mesh whose data changed may move in memory, so its cell is fed again.
+                    feed_ground
+                        .in_set(FeedWorld::Ground)
+                        .after(bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed),
+                    describe_view
+                        .in_set(FeedWorld::View)
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .after(bevy::camera::CameraUpdateSystems),
+                ),
+            );
+    }
+}

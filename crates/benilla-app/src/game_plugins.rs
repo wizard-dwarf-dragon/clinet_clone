@@ -336,15 +336,14 @@ pub(crate) mod schedule_tests {
                 }),
         );
         // The rendering interface: the Bevy adapter plugged in behind it, every call counted.
-        // DO NOT REMOVE the `Counting` wrapper: its counts are not read yet, on purpose.
+        // DO NOT REMOVE the `Counting` wrapper: the adapter checks its world table against the counts.
         let (adapter, adapter_plugin) = bevy_adapter::new(
             benilla_world::Delivery::Sky.place().into(),
             benilla_world::Delivery::Light.place().into(),
         );
-        app.add_plugins(adapter_plugin)
-            .insert_resource(benilla_world::Rendering::new(renderer::Counting::new(
-                adapter,
-            )));
+        let counted = renderer::Counting::new(adapter);
+        app.add_plugins(adapter_plugin.checked_by(counted.meter()))
+            .insert_resource(benilla_world::Rendering::new(counted));
         app.add_plugins(benilla_world::world_plugins::WorldPlugins);
         app.add_plugins(GamePlugins {
             connect: false,

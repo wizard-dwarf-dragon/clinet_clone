@@ -5,10 +5,16 @@
 //! visible (render layers, visibility), and the debug panel's drawing calls (egui). Each function
 //! has the same parameters and return type as the engine's own call, and makes that call: for now
 //! the feeder calls Bevy directly, with Bevy's types. `this` is the value the call is made on.
+//!
+//! The world's objects already go through the rendering interface: [`WorldFeeder`] registers them
+//! and remembers their handles.
 
 // The feeder makes Bevy's own scene calls; clippy.toml forbids them everywhere except here and in
 // the Bevy adapter.
 #![allow(clippy::disallowed_methods)]
+
+mod world;
+pub use world::{Object, WorldFeeder};
 
 /// The renderer feeder. The game makes its scene-describing calls through it, never on Bevy's
 /// types directly.

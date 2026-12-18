@@ -289,6 +289,7 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
     let mut draws: Vec<render::GxItemDraw> = Vec::new();
     let (mut mn, mut mx) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
     let mut group_bounds: Vec<(u16, DVec3, DVec3)> = Vec::new();
+    let mut item_bounds: Vec<(DVec3, DVec3)> = Vec::with_capacity(items.len());
     for (item_idx, item) in items.iter().enumerate() {
         let sub = &item.geometry;
         let base = u32::try_from(positions64.len()).expect("gx cell under u32 vertices");
@@ -333,6 +334,7 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             words.push(word_flags);
             anchors.push(anchor.to_array());
         }
+        item_bounds.push((gmn, gmx));
         // The selection key: a WMO item's group or a prop item's referrer set, selected alike.
         let sel_group = item
             .wmo
@@ -423,11 +425,14 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
         sets: Vec::new(), // filled by the flush for a prop region
         casters: items
             .iter()
-            .map(|item| render::GxCasterItem {
+            .zip(item_bounds)
+            .map(|(item, (low, high))| render::GxCasterItem {
                 object: item.object.clone(),
                 transform: item.transform,
                 local_aabb: item.local_aabb,
                 cutout: item.cutout,
+                material: item.material,
+                bounds: ((low - origin64).as_vec3(), (high - origin64).as_vec3()),
             })
             .collect(),
         killed,

@@ -9,12 +9,18 @@
 //! [`LightTable`] of point lights. Step M4 gives it the sun and the moon as [`SkySource`]s, real
 //! lights in linear units (M4b).
 //! Step M3 adds a surface's material in general terms,
-//! [`MaterialData`]. Later steps add the rest of the frame description.
+//! [`MaterialData`]. Step L3.1 adds the world's objects ([`InstanceData`] and its handles) and the
+//! camera ([`CameraView`]). Later steps add the rest of the frame description.
 
 mod material;
+mod world;
 pub use material::{
     Blend, EmissionBloom, EmissionMask, EmissionWhen, FogColor, MaterialData, SecondLayer,
     UvSource, VertexColors, Wind,
+};
+pub use world::{
+    Bounds, CameraView, CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialHandle,
+    MeshHandle, Placement,
 };
 
 /// One fog: a colour that fades in from `start` to `end` (yards from the eye).
