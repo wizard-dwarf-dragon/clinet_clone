@@ -136,10 +136,11 @@ pub(crate) struct WorldTable {
     instances: Slots<(InstanceData, bool)>,
 }
 
-/// Whether a surface stops light: a solid one, and a leaf or fence cut out of its card. Glows,
-/// glass and the sky's own picture do not.
+/// Whether an object is drawn into the near map: a solid one. Glows, glass and the sky's own
+/// picture stop no light; a leaf or a fence cut out of its card joins with its texture (L3.3),
+/// for without it the whole card would cast.
 fn casts(m: &MaterialData) -> bool {
-    matches!(m.blend, Blend::Opaque | Blend::Cutout) && !m.draw_at_infinity
+    m.blend == Blend::Opaque && !m.draw_at_infinity
 }
 
 impl WorldTable {
@@ -352,12 +353,12 @@ mod tests {
     }
 
     #[test]
-    fn solid_surfaces_cast_and_glows_do_not() {
+    fn solid_surfaces_cast_and_cards_and_glows_do_not() {
         let blend = |blend| MaterialData {
             blend,
             ..Default::default()
         };
-        assert!(casts(&blend(Blend::Opaque)) && casts(&blend(Blend::Cutout)));
+        assert!(casts(&blend(Blend::Opaque)) && !casts(&blend(Blend::Cutout)));
         assert!(!casts(&blend(Blend::Additive)) && !casts(&blend(Blend::Blended)));
     }
 }

@@ -2595,10 +2595,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // L0: Modern Fog is the only fog, so its row retired: 51 -> 50.
         // M4b: the moon is a real light and night comes from the sun setting, so Moon Shadows,
         // Night Darkness and Moonlight retired: 50 -> 47.
+        // L3.2: Sun and Moon Shadows joined: 47 -> 48.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            47
+            48
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2614,8 +2615,9 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         );
         // MODERN (lighting, step B): Outdoor Torch Shadows left the list above it — 23 -> 22.
         // M4b: Moon Shadows left it too — 22 -> 21.
+        // L3.2: Sun and Moon Shadows joined it — 21 -> 22.
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[21]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[22]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -3726,6 +3728,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowCharacterShadows",
             ),
             (
+                "BENILLA_TOOLTIP_SUN_SHADOWS",
+                "AdvancedGraphicsRowSunShadows",
+            ),
+            (
                 "BENILLA_TOOLTIP_WORLD_SHADOWS",
                 "AdvancedGraphicsRowWorldShadows",
             ),
@@ -3840,7 +3846,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
     // L0: Modern Fog and Improved Water are the only fog and water, so both rows retired. 137 -> 135.
     // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
-    assert_eq!(checked, 132, "every tipped row carries a live key");
+    // L3.2: Sun and Moon Shadows joined. 132 -> 133.
+    assert_eq!(checked, 133, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3958,7 +3965,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
     // L0: the Modern Fog and Improved Water rows retired. 137 -> 135.
     // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
-    assert_eq!(raised, 132, "every row but Auto Loot raises a description");
+    // L3.2: Sun and Moon Shadows joined. 132 -> 133.
+    assert_eq!(raised, 133, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

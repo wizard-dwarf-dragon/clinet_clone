@@ -1362,8 +1362,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: brightness of lava lighting its surroundings, 0..4 (0 = no glow)",
     ),
     // Benilla's opt-in realtime shadow-map path, split into two INDEPENDENT lanes over one shared
-    // shadow rig (one sun / one map). `worldShadows` = the static world (trees, buildings, foliage)
-    // casts realtime shadows; `characterShadows` = players/NPCs/creatures/mounts cast realtime
+    // shadow rig (one sun / one map). `worldShadows` = foliage and models drawn one by one
+    // cast realtime shadows; `characterShadows` = players/NPCs/creatures/mounts cast realtime
     // silhouettes.
     //
     // `ours(...)`, not `same(...)`: the reference has no realtime shadow at all — it bakes MCSH
@@ -1371,11 +1371,19 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // these two to agree with, and claiming `Same` would put a false entry in the one column
     // [`Reference`] exists to keep honest. (They read `same("…", "1")` until the 2303 registry
     // port; the default string is unchanged.)
+    // What the sun's and moon's near map costs: ground, buildings and solid scenery out to the view
+    // distance (docs/architecture/l3-sun-shadows.md). It has no off.
+    ours(
+        "sunShadows",
+        "1",
+        "benilla's own: detail of the sun and moon shadows of ground, buildings and scenery, \
+         0 low, 1 medium, 2 high; they are never off",
+    ),
     ours(
         "worldShadows",
         "1",
-        "benilla's own: the static world (trees, buildings, alpha-tested foliage) casts a realtime \
-         shadow; the reference bakes its terrain shadow and has no such switch",
+        "benilla's own: foliage and models drawn one by one cast a realtime shadow; the reference \
+         bakes its terrain shadow and has no such switch",
     ),
     ours(
         "characterShadows",
@@ -2838,13 +2846,14 @@ impl Plugin for CvarPlugin {
 /// `worldShadows` / `interiorShadowCasters`, so no value can answer to two of them — a property
 /// `every_preset_derives_back_to_its_own_name` holds rather than a reader has to check.
 pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
-    // Character silhouettes and lit rooms, and nothing that costs a second shadow pass: no world
+    // Character silhouettes and lit rooms, and the least the sun's shadows can cost: no foliage
     // lane, no torch maps indoors or out, no moon term, and the smallest sun map on the ladder.
     (
         "Low",
         &[
             ("characterShadows", "1"),
             ("worldShadows", "0"),
+            ("sunShadows", "0"),
             ("shadowMapSize", "1024"),
             ("interiorShadows", "0"),
             ("spellLightGain", "0.25"),
@@ -2870,6 +2879,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
+            ("sunShadows", "1"),
             ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "6"),
@@ -2897,6 +2907,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
+            ("sunShadows", "1"),
             ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "12"),
@@ -2932,6 +2943,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
+            ("sunShadows", "2"),
             ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "16"),
@@ -4056,7 +4068,7 @@ mod tests {
         assert_eq!(d["gxVSync"] != 0.0, VideoConfig::default().vsync);
         // ── MONKEY (lighting): the weld for the dynamic light + shadow system's whole row set ──
         //
-        // **All 34, as one census, with the count asserted.** Every one of them lands on
+        // **All of them, as one census, with the count asserted.** Every one of them lands on
         // `VideoConfig` and is read from there per frame (`shadow_core::update_shadows`,
         // `dynamic_interior::bridge`, `torch_shadow`), so a registered default that drifts from
         // the struct's literal is a setting that reads one way in `config.toml` and renders
@@ -4066,7 +4078,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 28] = [
+        let lighting: [(&str, f32); 29] = [
             // GFX (volumetric light): the shafts' rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -4083,6 +4095,7 @@ mod tests {
             ("colorGrading", flag(shadows.color_grading)),
             ("lavaLightGain", shadows.lava_light_gain),
             // The two sun lanes and the cascade they share.
+            ("sunShadows", shadows.sun_shadows as f32),
             ("worldShadows", flag(shadows.world_shadows)),
             ("characterShadows", flag(shadows.character_shadows)),
             ("shadowDistance", shadows.shadow_distance),
@@ -4128,7 +4141,8 @@ mod tests {
         // MODERN (lighting, step 4 part 3): `interiorExposure` retired. 42 -> 41.
         // MODERN (lighting, step A): the interior lane's eight knobs retired. 41 -> 33.
         // M4b: `moonLight`, `moonShadowStrength` and `nightGain` retired. 31 -> 28.
-        assert_eq!(welded.len(), 28, "the lighting lane welds 28 distinct rows");
+        // L3.2: `sunShadows` joined. 28 -> 29.
+        assert_eq!(welded.len(), 29, "the lighting lane welds 29 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -4617,6 +4631,7 @@ mod tests {
             ("skyDither", "1"),
             ("skyQuality", "1"),
             ("spellLightGain", "0.25"),
+            ("sunShadows", "2"),
             ("sunShafts", "1"),
             ("torchTerrainShadows", "1"),
             ("trilinear", "1"),
@@ -4966,6 +4981,7 @@ mod tests {
                 let applied = match *k {
                     "characterShadows" => video.character_shadows as u32 as f32,
                     "worldShadows" => video.world_shadows as u32 as f32,
+                    "sunShadows" => video.sun_shadows as f32,
                     "interiorShadows" => video.interior_shadows as u32 as f32,
                     "shadowMapSize" => video.shadow_map_size as f32,
                     "interiorShadowCasters" => video.interior_shadow_casters as f32,

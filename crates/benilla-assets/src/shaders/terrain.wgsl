@@ -17,7 +17,6 @@
     shadows,
 }
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
-#import benilla::shadow_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
@@ -309,19 +308,11 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // (`scene::light_surface`): the sun through its shadow map and the relief's own self-shadow,
     // the moon through the same map, the sky with the depth occlusion as its crevice term, and
     // every light in the table with its own shadow. Nothing baked.
-    let view_z = (view.view_from_world * in.world_position).z;
     let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
     let n_lit = normalize(in.world_normal);
     // `.x` the sun's visibility, `.y` the moon's.
-    let vis = shadow_hook::realtime_shadow_bodies(
-        in.world_position,
-        n_lit,
-        view_z,
-        cam_dist,
-        scene::shadow_reach(),
-        scene::sun_shadow_weight(),
-        scene::moon_shadow_weight(),
-    );
+    let vis = scene::sun_visibility(
+        in.world_position.xyz, scene::face_normal(dp1, dp2, n_lit));
 
     // GFX (normal maps): the shading normal and the GGX alpha. The ground's own `_s` sheen mask
     // marks its glossier layers: those start smoother; the normal maps widen the lobe. The four

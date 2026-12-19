@@ -10,8 +10,19 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     use bevy::tasks::block_on;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = block_on(instance.request_adapter(&Default::default())).ok()?;
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    let wanted = NearMapPass::needs() | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wanted,
+        ..Default::default()
+    }))
+    .ok()
 }
+
+const LIE: Lie = Lie {
+    stride: 12,
+    position: 0,
+    indices: wgpu::IndexFormat::Uint32,
+};
 
 /// Numbers that look random and are the same every run.
 struct Dice(u32);
@@ -152,13 +163,13 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         near: 0.1,
         view_distance: 400.0,
     };
-    let slices = near_slices::fit(&view, Vec3::new(0.4, 0.5, 0.3).normalize());
+    let slices = near_slices::fit(&view, Vec3::new(0.4, 0.5, 0.3).normalize(), 2048.0);
 
     let mut table = Table::default();
     table.apply(world.take_changes());
     let mut picker = Picker::new(&device);
     let mut encoder = device.create_command_encoder(&Default::default());
-    assert!(!picker.encode(&mut table, slices, &device, &queue, &mut encoder));
+    assert!(!picker.encode(&mut table, slices, false, &device, &queue, &mut encoder));
     let ids = shared.each_ref().map(Handle::id);
     table.settle(|id| {
         let second = id == ids[1];
@@ -167,10 +178,11 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
             base_vertex: 40,
             first_index: 1000,
             index_count: 15_000,
+            lie: LIE,
         })
     });
     assert!(table.waiting.is_empty());
-    assert!(picker.encode(&mut table, slices, &device, &queue, &mut encoder));
+    assert!(picker.encode(&mut table, slices, false, &device, &queue, &mut encoder));
     let read = |from: &wgpu::Buffer, encoder: &mut wgpu::CommandEncoder| {
         let to = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -250,6 +262,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
         base_vertex: 0,
         first_index: 0,
         index_count: 12,
+        lie: LIE,
     };
     table.settle(|_| Some(place));
     assert_eq!((table.waiting.len(), table.room), (0, 1));
@@ -260,4 +273,164 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
     table.settle(|_| None);
     assert_eq!(table.room, 0);
     assert!(table.blocks[0].is_none(), "an empty block is given back");
+}
+
+/// A wall hangs in the light over flat ground. Seen from the body, the wall's place in the picture
+/// holds the wall's depth, the rest the ground's, whichever way the card follows the lists.
+#[test]
+fn the_near_map_holds_the_depth_nearest_the_body() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    let view = CameraView {
+        position: [9000.0, 5.0, -3000.0],
+        forward: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        vertical_fov: 0.9,
+        aspect: 1.6,
+        near: 0.1,
+        view_distance: 300.0,
+    };
+    let texels = 512.0;
+    let toward = Vec3::Y;
+    let slices = near_slices::fit(&view, toward, texels);
+    // One square, a yard to each side of its middle.
+    let square: [[f32; 3]; 4] = [
+        [-1.0, 0.0, -1.0],
+        [1.0, 0.0, -1.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+    ];
+    let order: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let hold = |bytes: &[u8], usage| {
+        let b = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes.len() as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&b, 0, bytes);
+        b
+    };
+    let vertices = hold(bytemuck::cast_slice(&square), wgpu::BufferUsages::VERTEX);
+    let indices = hold(bytemuck::cast_slice(&order), wgpu::BufferUsages::INDEX);
+
+    let mut world = WorldTable::default();
+    let solid = world.create_material(MaterialData::default()).unwrap();
+    let mesh = world
+        .create_mesh(MeshData {
+            shared: Handle::default(),
+            indices: None,
+            bounds: Bounds {
+                min: [-1.0, 0.0, -1.0],
+                max: [1.0, 0.0, 1.0],
+            },
+        })
+        .unwrap();
+    let middle = Vec3::new(9006.0, 0.0, -3000.0);
+    for (size, height) in [(2000.0, 0.0), (2.0, 40.0)] {
+        world
+            .create_instance(InstanceData {
+                mesh,
+                material: solid,
+                placement: render_records::Placement {
+                    rows: [
+                        [size, 0.0, 0.0, middle.x],
+                        [0.0, 1.0, 0.0, height],
+                        [0.0, 0.0, size, middle.z],
+                    ],
+                },
+            })
+            .unwrap();
+    }
+    let picture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 512,
+            height: 512,
+            depth_or_array_layers: SLICES as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut pass = NearMapPass::new(&device, &queue).expect("the card follows lists");
+    let shown = Shown {
+        slices,
+        ..Default::default()
+    };
+    let where_slices = hold(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
+    let mut table = Table::default();
+    table.apply(world.take_changes());
+    table.settle(|_| {
+        Some(Place {
+            block: (0, 0),
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 6,
+            lie: LIE,
+        })
+    });
+    let mut picker = Picker::new(&device);
+    for to_the_end in [false, true] {
+        if to_the_end {
+            pass.follow_to_the_end();
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let fresh = pass.follows_to_the_end();
+        assert!(picker.encode(&mut table, slices, fresh, &device, &queue, &mut encoder));
+        let blocks = table.block_draws(|_| Some((vertices.clone(), indices.clone())));
+        let lists = picker.lists(&table).unwrap();
+        pass.encode(
+            &lists,
+            &blocks,
+            &where_slices,
+            &picture,
+            texels,
+            &device,
+            &mut encoder,
+        );
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 512 * 512 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            picture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(512 * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        out.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let depths: Vec<f32> = bytemuck::cast_slice(&out.slice(..).get_mapped_range()).to_vec();
+        let s = &slices[0];
+        let height = |p: Vec3| {
+            let on = |r: &[f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
+            let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * texels;
+            let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * texels;
+            let depth = depths[y as usize * 512 + x as usize];
+            // Back to yards above the ground.
+            depth * (s.radius + s.reach) - s.radius - s.rows[2][3]
+        };
+        assert!((height(middle) - 40.0).abs() < 0.05, "{}", height(middle));
+        let beside = middle + Vec3::new(3.0, 0.0, 0.0);
+        assert!(height(beside).abs() < 0.05, "{}", height(beside));
+    }
 }

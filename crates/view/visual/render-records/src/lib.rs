@@ -93,6 +93,8 @@ pub struct FrameLight {
     pub shadow_distance: f32,
     /// The glow tier, 0 (off) to 2.
     pub glow_tier: u32,
+    /// What the sun's and moon's shadows may cost, 0 (least) to 2. They are never off.
+    pub sun_shadows: u32,
 }
 
 /// A point light's `shadow_slot` when it casts no shadow.

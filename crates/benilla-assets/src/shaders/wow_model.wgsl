@@ -15,7 +15,6 @@
     mesh_functions,
 }
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
-#import benilla::shadow_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
@@ -675,42 +674,17 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let is_wmo = sb::has(m.surface.x, sb::BAKED_LIGHT);
     // TEMPORARY (LEFTOVERS rows 9, 17, 22): an authored indoor surface.
     let is_interior = sb::has(m.surface.x, sb::INDOORS);
-    // MONKEY (shadow hook): each body's realtime visibility from the one map
-    // (`shadow_hook::realtime_shadow_bodies`): x the sun's, y the moon's; 1 past the map and for
-    // the body the map does not hold.
-    var vis = vec2<f32>(1.0);
-    let view_z = (view.view_from_world * in.world_position).z;
-    let shadow_cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
+    // Each body's visibility: x the sun's, y the moon's.
+    let vis_off = nm_cam_offset(in.position);
+    let vis_n = scene::face_normal(dpdx(vis_off), dpdy(vis_off), wow_normalize(in.world_normal));
 #ifdef WOW_RIG_SKIN
-    // A skinned UNIT samples the map ONCE at its rig origin (between the feet), nudged 2.5 units
-    // TOWARD the body the map holds, and dims uniformly: the caster proxy holds a CPU-skinned copy
-    // of this very body, so a per-fragment sample reads its own limbs as occluders (self-shadow
-    // speckle). Goes with the GPU sun cascades (LEFTOVERS row 6, L3).
-    if (scene::sun_on()) {
-        let anchor = vec4<f32>(
-            model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu) - 2.5 * scene::shadow_travel(),
-            1.0,
-        );
-        vis = shadow_hook::realtime_shadow_bodies(
-            anchor,
-            vec3<f32>(0.0, 1.0, 0.0),
-            view_z,
-            shadow_cam_dist,
-            scene::shadow_reach(),
-            scene::sun_shadow_weight(),
-            scene::moon_shadow_weight(),
-        );
-    }
-#else
-    vis = shadow_hook::realtime_shadow_bodies(
-        in.world_position,
-        wow_normalize(in.world_normal),
-        view_z,
-        shadow_cam_dist,
-        scene::shadow_reach(),
-        scene::sun_shadow_weight(),
-        scene::moon_shadow_weight(),
+    let vis = scene::unit_sun_visibility(
+        in.world_position.xyz,
+        vis_n,
+        model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu),
     );
+#else
+    let vis = scene::sun_visibility(in.world_position.xyz, vis_n);
 #endif
     // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
     let sun_vis = vis.x * par_sun;

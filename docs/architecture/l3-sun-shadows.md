@@ -1,6 +1,6 @@
 # L3: the sun's and moon's own shadows (design)
 
-Status: **Design approved, 2026-12-18.** Step L3.1 is built (section 7). It builds the near map of
+Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8). L3 builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
 behind the rendering interface. The far map is L3b; rain and snow are L3c.
 
@@ -118,8 +118,7 @@ F4 and L2. The settings `worldShadows` and `characterShadows` become `sunShadows
 1. **L3.1, the world table:** the calls, the table and the picker. Nothing changes on screen; the
    calls counted at the interface equal the rows in the table.
 2. **L3.2, terrain, buildings and scenery** cast from the new map.
-3. **L3.3, characters and foliage** cast from it; fog, shafts and water read it; the old code and
-   Bevy's shadow light are deleted.
+3. **L3.3, characters and foliage** cast from it; the old code and Bevy's shadow light are deleted.
 
 **Check for L3.2 (seen in game, 2026-12-18):** moonlight passes through mountains. Today terrain casts
 no sun or moon shadow at all, and shadows end at `shadowDistance` (80 yards by default). After L3.2 the side
@@ -186,3 +185,133 @@ flowchart LR
 - **One draw list per slice, in parts:** a draw can only follow shapes that lie in the same piece of
   graphics memory, so each list has one part per piece. The ground and the scenery lie in different
   pieces.
+
+## 8. L3.2, the near map (approved 2026-12-18)
+
+The ground, buildings and solid scenery cast from the new near map, out to the view distance. No
+call is added to the rendering interface: everything new is behind it.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    SKY[Sky<br/>sun and moon]
+    WORLD[World<br/>ground, buildings, scenery]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED[Renderer feeder]
+  end
+  subgraph View["View, Visual half"]
+    IF{{"«interface» Renderer<br/>no new calls in this step"}}
+    subgraph AD["Bevy adapter"]
+      TABLE[(World table, on the GPU)]
+      SL[Near slices<br/>which body is up,<br/>4 slices of the view]
+      PICK[Picker, on the GPU<br/>solid objects only,<br/>until L3.3]
+      LIST[(Draw lists<br/>one per slice,<br/>one part per memory block)]
+      DRAW["Near map pass<br/>NEW<br/>one draw command per slice<br/>per memory block"]
+      NEAR[("Near map<br/>NEW<br/>4 depth pictures")]
+    end
+    OLD[("Old shadow map<br/>characters, leafy cards,<br/>models drawn one by one<br/>(deleted in L3.3)")]
+    Q["scene.wgsl: sun_visibility(point)<br/>NEW<br/>the one question"]
+    SURF[Every surface, water,<br/>fog, light shafts]
+  end
+  SKY --> FEED
+  WORLD --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  TABLE --> PICK
+  SL --> PICK
+  PICK --> LIST
+  LIST --> DRAW
+  TABLE -- shapes and places --> DRAW
+  SL --> DRAW
+  DRAW --> NEAR
+  NEAR --> Q
+  SL -- where each slice is --> Q
+  OLD --> Q
+  SURF -- ask --> Q
+```
+
+### One frame
+
+```mermaid
+sequenceDiagram
+  participant G as Game (feeder)
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant GPU as GPU
+  G->>I: submit_light(sun, moon), submit_view(camera)
+  I->>A: the same calls
+  A->>A: which body is up? fit the 4 slices to the view
+  A->>GPU: run the picker
+  GPU->>GPU: write each slice's draw list
+  loop each of the 4 slices
+    loop each memory block (2 outdoors)
+      A->>GPU: one draw command: follow this part of the list
+    end
+    GPU->>GPU: draw the slice's depth picture
+  end
+  GPU->>GPU: draw the world: each point asks sun_visibility
+  Note over GPU: sun_visibility finds the point's slice in the near map,<br/>softens the edge by the body's real size,<br/>and multiplies by the old map's answer (until L3.3)
+```
+
+### What changes hands
+
+```mermaid
+flowchart LR
+  subgraph B["Before L3.2"]
+    direction TB
+    B1[CPU copies of buildings<br/>and solid scenery]
+    B2[CPU copies of leafy cards<br/>and models drawn one by one]
+    B3[CPU copies of characters]
+    B4[(Old shadow map<br/>80 yards by default)]
+    B1 --> B4
+    B2 --> B4
+    B3 --> B4
+  end
+  subgraph N["After L3.2"]
+    direction TB
+    N1[World table<br/>ground, buildings,<br/>solid scenery]
+    N2[(Near map<br/>to the view distance)]
+    N3[CPU copies of leafy cards<br/>and models drawn one by one]
+    N4[CPU copies of characters]
+    N5[(Old shadow map)]
+    N1 --> N2
+    N3 --> N5
+    N4 --> N5
+  end
+  B == "copies of solid scenery deleted" ==> N
+```
+
+- **One question.** Every reader asks `sun_visibility`. It multiplies the two maps' answers until
+  L3.3 deletes the old one, so L3.3 changes one place.
+- **Water, fog and light shafts ask it in this step,** not in L3.3. They read only the old map
+  today, so they would lose the shadows of buildings the moment those leave it.
+- **No fade at low sun in the near map** (rule 1). The old map keeps its fade and its
+  `shadowDistance` until it goes.
+- **`sunShadows` arrives here** and scales the near map's cost; it has no off position.
+  `worldShadows` and `characterShadows` steer only what is left in the old map, until L3.3.
+- **Reach.** Ground that is loaded casts. Mountains further away, drawn from the coarse distant
+  terrain, cast with the far map (L3b).
+
+### Where each part lives
+
+| In the diagram | In the code |
+|---|---|
+| Sky, World, Renderer feeder, Renderer | As in L3.1 (section 7). No call was added. The setting `sunShadows` travels in the light record, as `FrameLight.sun_shadows` |
+| World table, on the GPU | `bevy-adapter/src/world_table.rs`, uploaded by `picker.rs` |
+| Near slices | `near_slices.rs`: `body_up`, `fit` |
+| Picker, draw lists | `picker.rs`, `picker.wgsl` |
+| Near map pass | `near_map.rs` (`NearMapPass`), `near_map.wgsl` |
+| Near map | `near_map.rs` (`NearMap`): one depth picture with 4 layers |
+| `sun_visibility` | `benilla-assets/src/shaders/scene.wgsl`; the lookup in a slice is `shadow_hook.wgsl` |
+| Every surface | `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl` |
+| Water | `liquid.wgsl` |
+| Fog, light shafts | `volumetric_fog.rs`, `froxel.wgsl`, `volumetric_light.wgsl`, through `air_visibility`: the same question for a point in the air |
+| Old shadow map | `shadow_core.rs`, `character_shadow.rs`, `world_shadow.rs`, `static_gx/shadow.rs`: leafy cards, models drawn one by one and characters only |
+
+- **A surface and its own shadow.** The map holds true depths. The lookup compares each texel with
+  the depth the surface itself has there, from the true direction of its face, so it needs to ask
+  only a quarter of a texel off the surface. A wider margin, or pushing the casters back, lets light
+  in under whatever stands close to a surface that the sun grazes.

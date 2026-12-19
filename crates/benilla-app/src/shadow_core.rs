@@ -61,7 +61,7 @@ use formats::ModelBlend;
 // weight can never disagree about which map the receivers are reading.
 use benilla_world::lighting::{
     moon_shadow_weight, sun_shadow_strength, ShadowBody, ShadowDistance, ShadowFilterGaussian,
-    ShadowHandover,
+    ShadowHandover, SunShadows,
 };
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
@@ -451,6 +451,8 @@ fn manage_rig(
     // MONKEY (distance slider): bridge the app-side `shadowDistance` to benilla-world so
     // `global_light` can pack it for the receivers' edge fade (which must fade at THIS distance).
     mut shadow_distance_out: ResMut<ShadowDistance>,
+    // What the near map may cost, for the light the game sends.
+    mut sun_shadows_out: ResMut<SunShadows>,
     mut commands: Commands,
     mut materials: ResMut<Assets<ShadowCasterMaterial>>,
     mut cameras: Query<
@@ -468,6 +470,10 @@ fn manage_rig(
     // The `shadowDistance` slider (already clamped by the cvar). Publish it to benilla-world every
     // frame so the receiver edge fade tracks it.
     let distance = video.shadow_distance;
+    let quality = SunShadows(video.sun_shadows);
+    if *sun_shadows_out != quality {
+        *sun_shadows_out = quality;
+    }
     if shadow_distance_out.0 != distance {
         shadow_distance_out.0 = distance;
     }

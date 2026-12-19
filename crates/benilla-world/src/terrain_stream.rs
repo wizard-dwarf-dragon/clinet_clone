@@ -809,6 +809,8 @@ fn stream_terrain(
                 // rewrites each frame.
                 scene_shadow_atlas: torch.depth.clone(),
                 scene_shadow_table: torch.table.clone(),
+                scene_near_map: torch.near_map.clone(),
+                scene_near_slices: torch.near_slices.clone(),
             },
         });
         // One static trimesh per tile from the drawn chunks, built off-thread, riding the root.

@@ -225,6 +225,8 @@ pub fn model_material(
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
                 scene_shadow_table: torch.table.clone(),
+                scene_near_map: torch.near_map.clone(),
+                scene_near_slices: torch.near_slices.clone(),
             },
         },
     );
@@ -324,6 +326,8 @@ pub fn zfill_material(
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
                 scene_shadow_table: torch.table.clone(),
+                scene_near_map: torch.near_map.clone(),
+                scene_near_slices: torch.near_slices.clone(),
             },
         },
     );

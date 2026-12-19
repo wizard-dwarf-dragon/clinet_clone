@@ -35,9 +35,9 @@ pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
 pub use global_light::{
-    interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors, FireLightGain,
-    LightPack, LightReach, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
-    SyntheticFireLight,
+    air_scene_group, interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors,
+    FireLightGain, LightPack, LightReach, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
+    SunShadows, SyntheticFireLight,
 };
 // The two halves of the shadow hand-over law the SHADOW RIG has to agree with the light packer
 // about: which body the one directional light is aimed at, and how much it may cast.

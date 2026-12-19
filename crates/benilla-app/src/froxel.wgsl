@@ -2,7 +2,7 @@
 // so the distance haze can be told where it stands in shadow (see froxel.rs).
 //
 //   FROXEL_SOLVE      compute, one thread per screen COLUMN of froxels. It walks the column's
-//                     slices front to back, asks the shadow cascade whether each one is in
+//                     slices front to back, asks `scene::air_visibility` whether each one is in
 //                     sunlight and sums what the lamps light it with, blends both into the
 //                     reprojected history of the same froxel, and integrates them: the lamps into
 //                     accumulated in-scatter, the sunlight into the share of the air in front of
@@ -16,11 +16,9 @@
 // in `volumetric_light`, a volume loses, because one froxel column hands the same value to about
 // a hundred pixels and a canopy's shadow is finer than any grid worth paying for.
 //
-// Why a column and not a three-dimensional dispatch, which is the usual shape: a froxel past the
-// last shadow cascade has no evidence either way, and the honest answer is the mean of what the
-// REST OF ITS COLUMN could see. A thread that owns the whole column can carry that; one froxel
-// per invocation cannot. It also lets one pass both inject and integrate, so the history blend
-// lands BEFORE the integral rather than a frame behind it.
+// Why a column and not a three-dimensional dispatch, which is the usual shape: a thread that owns
+// the whole column can both inject and integrate in one pass, so the history blend lands BEFORE
+// the integral rather than a frame behind it.
 //
 // Identifiers carry no trailing digit (naga_oil).
 
@@ -78,17 +76,14 @@ fn phase_hg(g: f32, cosine: f32) -> f32 {
 #ifdef FROXEL_SOLVE
 
 #import bevy_render::view::View
-#import bevy_pbr::mesh_view_types::Lights
+#import benilla::scene
 
 @group(0) @binding(0) var<uniform> fx: Froxel;
 @group(0) @binding(1) var<uniform> view: View;
-@group(0) @binding(2) var<uniform> lights: Lights;
-@group(0) @binding(3) var shadows: texture_depth_2d_array;
-@group(0) @binding(4) var shadow_sampler: sampler_comparison;
-@group(0) @binding(5) var history_in: texture_3d<f32>;
-@group(0) @binding(6) var history_sampler: sampler;
-@group(0) @binding(7) var history_out: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(8) var solved: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(2) var history_in: texture_3d<f32>;
+@group(0) @binding(3) var history_sampler: sampler;
+@group(0) @binding(4) var history_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(5) var solved: texture_storage_3d<rgba16float, write>;
 
 // How many lamps one column carries. The CPU hands the table sorted by distance from the eye, so
 // these are a column's nearest few; past them a lamp is both further away and behind the ones
@@ -105,25 +100,6 @@ const MAX_RADIANCE: f32 = 64.0;
 // way to walk a froxel's screen footprint down its own column without two consecutive slices
 // landing near each other.
 const R2: vec2<f32> = vec2<f32>(0.7548777, 0.56984029);
-
-// 1 lit, 0 shadowed, -1 outside every cascade (unknown). `volumetric_light.wgsl`'s, verbatim: the
-// cascade walk, the normal-less depth bias along the light, and the uv/ndc bounds test.
-fn visibility(light_index: u32, p: vec3<f32>) -> f32 {
-    let light = &lights.directional_lights[light_index];
-    let view_distance = -(view.view_from_world * vec4(p, 1.0)).z;
-    for (var cascade = 0u; cascade < (*light).num_cascades; cascade += 1u) {
-        let shadow_cascade = &(*light).cascades[cascade];
-        if (view_distance > (*shadow_cascade).far_bound) { continue; }
-        let q = (*shadow_cascade).clip_from_world
-            * vec4(p + (*light).direction_to_light * (*light).shadow_depth_bias, 1.0);
-        let ndc = q.xyz / q.w;
-        let uv = ndc.xy * vec2(0.5, -0.5) + 0.5;
-        if (any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) { continue; }
-        return textureSampleCompareLevel(shadows, shadow_sampler, uv,
-            i32((*light).depth_texture_base_index + cascade), ndc.z);
-    }
-    return -1.0;
-}
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -161,8 +137,6 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
     let body = fx.flags.x > 0.5;
     let blend = fx.lamps.w;
     let history_usable = fx.grid.w > 0.5;
-    var known = 0.0;
-    var known_count = 0.0;
     var accumulated = vec3<f32>(0.0);
     var transmittance = 1.0;
     // The share of the air in front of this column that the sun reaches, weighted by how much
@@ -197,22 +171,7 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
         // haze to be in the shadow OF, and 1 leaves it exactly as it is drawn today.
         var seen = 1.0;
         if (body) {
-            seen = -1.0;
-            for (var light_index = 0u; light_index < lights.n_directional_lights; light_index += 1u) {
-                // The shadow rig's light is the one with a live map (SHADOWS_ENABLED).
-                if ((lights.directional_lights[light_index].flags & 1u) == 0u) { continue; }
-                seen = visibility(light_index, measured);
-                break;
-            }
-            if (seen >= 0.0) {
-                known += seen;
-                known_count += 1.0;
-            } else {
-                // Past the cascades: the mean of what this column could see. The volume reaches
-                // as far as the HAZE does, which is further than any cascade, so this carries the
-                // last third of most rays and a hard 0 or 1 there would draw a ring.
-                seen = select(1.0, known / known_count, known_count > 0.0);
-            }
+            seen = scene::air_visibility(measured);
         }
 
         var radiance = vec3<f32>(0.0);
@@ -284,7 +243,7 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
 #import bevy_render::view::View
 
 @group(0) @binding(0) var<uniform> fx: Froxel;
-@group(0) @binding(1) var scene: texture_2d<f32>;
+@group(0) @binding(1) var picture: texture_2d<f32>;
 #ifdef MULTISAMPLED
 @group(0) @binding(2) var depth: texture_depth_multisampled_2d;
 #else
@@ -297,7 +256,7 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
 @fragment
 fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let p = vec2<i32>(in.position.xy);
-    let source = textureLoad(scene, p, 0);
+    let source = textureLoad(picture, p, 0);
     let dims = vec2<i32>(textureDimensions(depth));
     let z = textureLoad(depth, min(p, dims - vec2<i32>(1)), 0);
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(dims);

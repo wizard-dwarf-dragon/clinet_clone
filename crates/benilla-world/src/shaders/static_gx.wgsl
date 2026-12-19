@@ -8,7 +8,6 @@
     shadows,
 }
 // MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
-#import benilla::shadow_hook
 // GFX (moonlight): the additive moon term.
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
@@ -408,14 +407,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // angle, and the texture smeared across flat faces (Ironforge's forges and ledges).
         // Lighting keeps `n_geo`. Flipped to the model normal's side; a degenerate triangle
         // keeps `n_geo`.
-        let fc = cross(dpx, dpy);
-        var n_face = n_geo;
-        if (dot(fc, fc) > 1.0e-20) {
-            n_face = normalize(fc);
-            if (dot(n_face, n_geo) < 0.0) {
-                n_face = -n_face;
-            }
-        }
+        let n_face = scene::face_normal(dpx, dpy, n_geo);
         // Relief stays whole down to shallow angles, where parallax shows best: only the last
         // few degrees before looking exactly along the face (cosine 0.05 to 0.02, where the
         // slide grows without bound) fade it. Up to 48 steps there: a ray along the surface
@@ -507,17 +499,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
     var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
     if ((in.word & sb::UNLIT) == 0u) {
-        let view_z = (view.view_from_world * in.world_position).z;
-        let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
-        vis = shadow_hook::realtime_shadow_bodies(
-            in.world_position,
-            n_geo,
-            view_z,
-            cam_dist,
-            scene::shadow_reach(),
-            scene::sun_shadow_weight(),
-            scene::moon_shadow_weight(),
-        );
+        vis = scene::sun_visibility(
+            in.world_position.xyz, scene::face_normal(dpx, dpy, n_geo));
         // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
         vis.x = vis.x * par_sun;
         var albedo = folded;

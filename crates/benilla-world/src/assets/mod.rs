@@ -57,6 +57,7 @@ fn open_world_assets(
     mut commands: Commands,
     device: Res<RenderDevice>,
     mut images: ResMut<Assets<Image>>,
+    near_map: Res<bevy_adapter::NearMap>,
 ) {
     // The one shared global-light buffer, created here (RenderDevice is live by Startup) so it exists
     // before any material is built. Inserted FIRST — ahead of the install lookup, so no early return
@@ -76,6 +77,8 @@ fn open_world_assets(
     let torch = benilla_assets::materials::TorchBinds {
         depth: torch_image.0.clone(),
         table: torch_buffer.0.clone(),
+        near_map: near_map.depth.clone(),
+        near_slices: near_map.slices.clone(),
     };
     commands.insert_resource(torch_image);
     commands.insert_resource(torch_buffer);

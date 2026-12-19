@@ -1631,6 +1631,8 @@ pub(super) fn setup_liquid(
                         },
                     ),
                     scene_light: world_assets.shared_light.clone(),
+                    scene_near_map: world_assets.torch.near_map.clone(),
+                    scene_near_slices: world_assets.torch.near_slices.clone(),
                     // The per-building magma palette; `Vec4::ONE` for everything else.
                     tint: tone.tint(own_sheet.is_some()),
                 },

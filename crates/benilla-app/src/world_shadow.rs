@@ -1,19 +1,20 @@
 //! The WORLD shadow lane — a thin plug-in on top of [`super::shadow_core`], equal to and independent
 //! of [`super::character_shadow`].
 //!
-//! It owns the shadows cast by the WORLD: the retained `static_gx` geometry (trees + buildings, cast
-//! solid), the alpha-tested foliage (leaf canopies, one caster per leaf texture), and the per-frame
-//! ENTITY-resident environment (gameobjects, distance-faded doodads, WMO props). When `worldShadows`
+//! It owns the shadows the old map still holds of the WORLD: the alpha-tested foliage (leaf canopies,
+//! one caster per leaf texture) and the per-frame ENTITY-resident environment (gameobjects,
+//! distance-faded doodads, WMO props). Ground, buildings and solid scenery are not here: the near
+//! map holds them (docs/architecture/l3-sun-shadows.md). When `worldShadows`
 //! is on it declares demand to the shared rig and, while the rig is live, builds those casters using
 //! the rig's shared material + per-frame facts ([`ShadowFrame`]). Remove this module + its plugin registration + the `worldShadows` cvar and the character
 //! lane is untouched.
 //!
-//! Cadence: the static world doesn't move, so its solid + cutout casters rebuild only on camera
+//! Cadence: the static world doesn't move, so its cutout casters rebuild only on camera
 //! drift ([`STATIC_REBUILD_STEP`]) and when the casters within reach change; the
 //! environment-entity caster (doodads fade in/out, gameobjects spawn) is collected at
 //! `worldShadowRate`.
 //!
-//! A static rebuild is 350k triangles in a city: 5-9 ms of vertex work. While the view is settled
+//! A rebuild is milliseconds of vertex work where the trees stand thick. While the view is settled
 //! it runs on a task from a main-thread snapshot ([`StaticGx::shadow_sources`]) and lands a frame
 //! or two later; under the loading cover and in a capture it runs inline, so a still is built from
 //! the scene it shows.
@@ -45,7 +46,7 @@ use benilla_world::billboard::BillboardCard;
 use benilla_world::interact::PickMesh;
 use benilla_world::model_render::{ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
-use benilla_world::static_gx::{ShadowCasters, StaticGx};
+use benilla_world::static_gx::{CutoutBucket, StaticGx};
 use benilla_world::terrain_stream::ViewFocus;
 
 use crate::shadow_core::{
@@ -101,7 +102,7 @@ struct AfterModelMaterial;
 /// resident batch; a tree that streams in within reach casts this much later at worst.
 const RESIDENCY_CHECK_SECS: f32 = 0.25;
 
-/// MONKEY (followups): the static caster rebuilds on 16 yd of camera drift, so a standing camera
+/// MONKEY (followups): the foliage casters rebuild on 16 yd of camera drift, so a standing camera
 /// never picks up trees and doodads that stream in later. Flag it whenever the retained scene's
 /// residency changes, while world shadows are on (inert with them off); the lane
 /// then asks whether any of the change was within reach ([`WorldLane::residency_dirty`]).
@@ -186,16 +187,14 @@ struct CutoutCaster {
 #[derive(Resource, Default)]
 // MONKEY (volumetric fog, followups): the streamed-residency refresh invalidates the cache.
 pub(crate) struct WorldLane {
-    /// The cached static caster — the retained `static_gx` world (trees + buildings), rebuilt on drift.
-    static_caster: Option<Entity>,
-    static_mesh: Option<Handle<Mesh>>,
+    /// Where the foliage casters were last built; they are rebuilt on drift.
     static_rebuilt_at: Option<Vec3>,
-    /// The reach and source key ([`StaticGx::shadow_source_key`]) the standing mesh was built at.
+    /// The reach and source key ([`StaticGx::shadow_source_key`]) the standing casters were built at.
     static_reach: f32,
     static_key: u64,
     /// A rebuild on its way (see [`StaticBuild`]).
     static_build: Option<StaticBuild>,
-    /// The retained scene's residency moved since the standing mesh was last compared with it.
+    /// The retained scene's residency moved since the standing casters were last compared with it.
     /// Most such moves are a tile landing at the streaming edge, far outside the shadow's reach,
     /// so the lane compares source keys rather than rebuilding on the flag.
     residency_dirty: bool,
@@ -208,17 +207,17 @@ pub(crate) struct WorldLane {
     env_mesh: Option<Handle<Mesh>>,
     env_traced: (u32, u32, u32),
     /// MONKEY (sun shadow perf): the `worldShadowRate` cadence gate on the ENVIRONMENT caster only.
-    /// The static solid + cutout casters keep their own, much coarser cadence (16 yd camera drift).
+    /// The cutout casters keep their own, much coarser cadence (16 yd camera drift).
     env_rate: RebuildRate,
 }
 
-/// A static-caster rebuild running off the main thread: where its sources were snapshotted, and
+/// A foliage rebuild running off the main thread: where its sources were snapshotted, and
 /// the casters it is building from them.
 struct StaticBuild {
     at: Vec3,
     reach: f32,
     key: u64,
-    task: Task<ShadowCasters>,
+    task: Task<Vec<CutoutBucket>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,14 +265,14 @@ fn update_world_shadows(
     // (1) The per-frame ENTITY-resident environment caster (opaque doodads/gameobjects/WMO props).
     if lane.env_caster.is_none() {
         let mesh = meshes.add(empty_shadow_mesh());
-        let entity = spawn_solid_caster(&mut commands, mesh.clone(), material.clone());
+        let entity = spawn_solid_caster(&mut commands, mesh.clone(), material);
         lane.env_caster = Some(entity);
         lane.env_mesh = Some(mesh);
         // A brand-new caster is an EMPTY mesh; make sure this frame fills it.
         lane.env_rate.reset();
     }
     // MONKEY (sun shadow perf): the `worldShadowRate` gate — the world lane's twin of the character
-    // lane's. Only THIS caster is paced: the static solid + cutout casters below already rebuild on
+    // lane's. Only THIS caster is paced: the cutout casters below already rebuild on
     // 16 yd of camera drift and cost nothing on a standing frame. Skipping leaves the previous
     // environment proxy in place (the map is still rendered from it every frame), so the only
     // visible effect is a swinging lamp's or a fading doodad's shadow lagging by up to 1/rate s.
@@ -315,18 +314,10 @@ fn update_world_shadows(
         }
     }
 
-    // (2) The cached static world (trees + buildings) + alpha-tested foliage — rebuilt on drift.
+    // (2) The retained world's alpha-tested foliage, rebuilt on drift.
     let Some(gx) = gx.as_ref() else {
         return;
     };
-    // Ensure the static SOLID caster.
-    if lane.static_caster.is_none() {
-        let mesh = meshes.add(empty_shadow_mesh());
-        let entity = spawn_solid_caster(&mut commands, mesh.clone(), material);
-        lane.static_caster = Some(entity);
-        lane.static_mesh = Some(mesh);
-        lane.static_rebuilt_at = None;
-    }
     let paced = focus.paced();
     // A build that has finished lands; one overtaken by a loading cover is dropped, and the
     // inline build below answers for the scene as it now stands.
@@ -352,8 +343,8 @@ fn update_world_shadows(
     let mut due = lane
         .static_rebuilt_at
         .is_none_or(|at| at.distance(frame.light_position) > STATIC_REBUILD_STEP);
-    // Residency moved: did any of it move the casters this mesh was built from? A rebuild that is
-    // due anyway leaves the flag standing, and the question is asked of the mesh it lands.
+    // Residency moved: did any of it move the casters these were built from? A rebuild that is
+    // due anyway leaves the flag standing, and the question is asked of the casters it lands.
     let now = time.elapsed_secs();
     if !due
         && lane.residency_dirty
@@ -390,8 +381,7 @@ fn update_world_shadows(
     );
 }
 
-/// Put a built caster set on the lane's meshes: the solid list on the static caster, each leaf
-/// bucket on the caster of its sheet (made here on first sight, despawned when its sheet leaves
+/// Put a built caster set on the lane's meshes: each leaf bucket on the caster of its sheet (made here on first sight, despawned when its sheet leaves
 /// the reach). `(at, reach, key)` are the snapshot's facts, which the drift and residency gates
 /// then measure against.
 fn install_static(
@@ -399,32 +389,16 @@ fn install_static(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     cutout_materials: &mut Assets<CutoutShadowCasterMaterial>,
-    casters: ShadowCasters,
+    casters: Vec<CutoutBucket>,
     (at, reach, key): (Vec3, f32, u64),
 ) {
-    // Solid pass — the retained world's opaque geometry (minus the cutout foliage it skips).
-    let tris = (casters.indices.len() / 3) as u32;
-    if let Some(mesh) = lane
-        .static_mesh
-        .clone()
-        .and_then(|handle| meshes.get_mut(&handle))
-    {
-        restore_mesh_buffers(mesh, casters.positions, casters.indices);
-    }
     lane.static_rebuilt_at = Some(at);
     lane.static_reach = reach;
     lane.static_key = key;
-    if shadow_trace() {
-        info!(
-            "shadow-trace: static rebuild — {} tris within {:.0}yd",
-            tris, reach
-        );
-    }
-
     // Alpha-tested foliage pass — the cutout leaf cards, grouped one caster per leaf texture.
     let mut seen: HashSet<AssetId<Image>> = HashSet::new();
     let mut cutout_tris = 0u32;
-    for bucket in casters.cutout {
+    for bucket in casters {
         seen.insert(bucket.texture_id);
         cutout_tris += (bucket.indices.len() / 3) as u32;
         if !lane.cutout.contains_key(&bucket.texture_id) {
@@ -487,26 +461,21 @@ fn install_static(
     }
     if shadow_trace() {
         info!(
-            "shadow-trace: cutout rebuild — {} tris across {} leaf textures",
+            "shadow-trace: cutout rebuild — {} tris across {} leaf textures within {:.0}yd",
             cutout_tris,
-            lane.cutout.len()
+            lane.cutout.len(),
+            reach
         );
     }
 }
 
-/// Tear down every world-lane caster (static solid, all foliage casters, the environment caster).
+/// Tear down every world-lane caster (all foliage casters, the environment caster).
 fn teardown(
     lane: &mut WorldLane,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     cutout_materials: &mut Assets<CutoutShadowCasterMaterial>,
 ) {
-    if let Some(entity) = lane.static_caster.take() {
-        commands.entity(entity).despawn();
-    }
-    if let Some(handle) = lane.static_mesh.take() {
-        meshes.remove(handle.id());
-    }
     lane.static_rebuilt_at = None;
     lane.static_build = None;
     for (_texture, caster) in lane.cutout.drain() {

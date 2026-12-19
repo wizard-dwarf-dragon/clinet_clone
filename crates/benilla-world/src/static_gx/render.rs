@@ -82,7 +82,6 @@ use bevy::render::ExtractSchedule;
 use bevy::render::Render;
 use bevy::render::RenderSystems;
 use bevy::shader::Shader;
-use bevy::shader::ShaderDefVal;
 use std::ops::Range;
 
 /// One baked item's draw facts, in bake order: the vertex word's low bits index its record.
@@ -694,10 +693,7 @@ fn prepare_static_gx(
                         "SHADOW_FILTER_METHOD_HARDWARE_2X2"
                     }));
                     // The scene inputs are this pass's group 2.
-                    defs.push(ShaderDefVal::UInt(
-                        benilla_assets::scene_inputs::SCENE_GROUP_DEF.into(),
-                        2,
-                    ));
+                    defs.extend(benilla_assets::scene_inputs::sun_defs(2));
                     if cutout {
                         defs.push(<active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_def_val_from_str("GX_CUTOUT"));
                     }
@@ -1167,12 +1163,12 @@ fn kill_bit(killed: &[u64], i: usize) -> u32 {
 /// table every material binds (identical lighting by construction), with static_gx's own
 /// `GreaterEqual` comparison sampler ([`super::torch_depth::TorchDepthTargets`]). The blob and the
 /// table are rewritten in place each frame (`upload_light`, `upload_torch_table`), so the group is
-/// rebuilt only when one of the three resources it names is recreated: the key is their ids.
+/// rebuilt only when one of the resources it names is recreated: the key is their ids.
 /// Missing while the shared atlas image is not yet resident; the nodes skip the frame then.
 #[derive(Resource)]
 struct GxSceneBind {
     group: BindGroup,
-    key: (BufferId, BufferId, TextureId),
+    key: (BufferId, BufferId, TextureId, BufferId, TextureId),
 }
 
 fn prepare_scene_bind(
@@ -1184,10 +1180,20 @@ fn prepare_scene_bind(
     table: Option<Res<super::torch_depth::SharedTorchBuffer>>,
     targets: Option<Res<super::torch_depth::TorchDepthTargets>>,
     image: Option<Res<super::torch_depth::TorchDepthImage>>,
+    near: Option<Res<bevy_adapter::NearMap>>,
     images: Res<RenderAssets<GpuImage>>,
     cached: Option<Res<GxSceneBind>>,
 ) {
-    let (Some(light), Some(table), Some(targets)) = (light, table, targets) else {
+    let (Some(light), Some(table), Some(targets), Some(near)) = (light, table, targets, near)
+    else {
+        return;
+    };
+    let Some(near_map) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images,
+            &near.depth,
+        )
+    else {
         return;
     };
     let Some(gpu_image) = image.as_ref().and_then(|h| {
@@ -1199,6 +1205,8 @@ fn prepare_scene_bind(
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&light.0),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&table.0),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&gpu_image.texture),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&near.slices),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&near_map.texture),
     );
     if cached.is_some_and(|c| c.key == key) {
         return;
@@ -1223,6 +1231,14 @@ fn prepare_scene_bind(
             (
                 benilla_assets::scene_inputs::SCENE_SHADOW_TABLE_BINDING,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&table.0),
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_NEAR_MAP_BINDING,
+                &near_map.texture_view,
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_NEAR_SLICES_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&near.slices),
             ),
         )),
     );

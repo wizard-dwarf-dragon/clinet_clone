@@ -23,6 +23,7 @@ pub const LIQUID_BASE: &[(&str, ShaderDefValue)] = &[
     ("MATERIAL_BIND_GROUP", ShaderDefValue::UInt(3)),
     // Ours: the scene inputs sit in the material's own group (`scene_inputs::set_scene_group`).
     ("SCENE_GROUP", ShaderDefValue::UInt(3)),
+    ("SUN_VISIBILITY", ShaderDefValue::Bool(true)),
     ("MESH_PIPELINE", ShaderDefValue::Bool(true)),
     ("MULTIPLE_LIGHTMAPS_IN_ARRAY", ShaderDefValue::Bool(true)),
     ("MULTIPLE_LIGHT_PROBES_IN_ARRAY", ShaderDefValue::Bool(true)),

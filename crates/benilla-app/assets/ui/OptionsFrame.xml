@@ -564,7 +564,8 @@
                 -- rather than "Ultra", because it is not more of the same thing.
                 aoIndirect = "Indirect Light",
                 characterShadows = "Real Character Shadows",
-                worldShadows = "World Shadows",
+                sunShadows = "Sun and Moon Shadows",
+                worldShadows = "Foliage Shadows",
                 shadowDistance = "Shadow Distance",
                 shadowResolution = "Shadow Resolution",
                 -- GFX (shadow rig): the four shadow rows a player could not reach, and the torch
@@ -713,10 +714,14 @@
                         "Renders real dynamic silhouettes for players, NPCs, creatures, and mounts, replacing "
                         .. "the legacy oval blob. Matches Wrath's character-only shadow tier. This uses "
                         .. "additional GPU time and memory.",
+                    SUN_SHADOWS =
+                        "How finely the sun and the moon draw the shadows of ground, buildings and "
+                        .. "scenery, out to the view distance. Higher is sharper and smoother and "
+                        .. "uses more GPU time. These shadows are never off.",
                     WORLD_SHADOWS =
-                        "Casts real dynamic shadows from the static world (trees, buildings, and foliage) "
-                        .. "following the sun, and switches off the baked terrain shadows they replace. "
-                        .. "Independent of Real Character Shadows. This uses additional GPU time and memory.",
+                        "Leaves and separately drawn objects cast real dynamic shadows that follow "
+                        .. "the sun and the moon, within the Shadow Distance. Independent of Real "
+                        .. "Character Shadows. This uses additional GPU time and memory.",
                     SHADOW_DISTANCE =
                         "How far realtime shadows are drawn, in yards. Higher covers more ground but spreads "
                         .. "the shadow map thinner (softer edges) and costs more. Applies on Apply.",
@@ -967,7 +972,8 @@
                 qHigh = "Высокое",
                 qCustom = "Своё",
                 characterShadows = "Настоящие тени персонажей",
-                worldShadows = "Тени мира",
+                sunShadows = "Тени солнца и луны",
+                worldShadows = "Тени растительности",
                 shadowDistance = "Дальность теней",
                 shadowResolution = "Разрешение теней",
                 -- GFX (shadow rig)
@@ -1114,10 +1120,13 @@
                         .. "животных вместо старого овального пятна. Соответствует уровню теней "
                         .. "персонажей из Wrath. Требует дополнительного времени и памяти "
                         .. "видеокарты.",
+                    SUN_SHADOWS =
+                        "Насколько подробно солнце и луна рисуют тени земли, зданий и окружения до "
+                        .. "предела видимости. Выше — чётче и плавнее, но требует больше времени "
+                        .. "видеокарты. Эти тени не отключаются.",
                     WORLD_SHADOWS =
-                        "Заставляет статичный мир — деревья, здания и растительность — "
-                        .. "отбрасывать настоящие динамические тени вслед за солнцем и отключает "
-                        .. "запечённые тени ландшафта, которые они заменяют. Не зависит от "
+                        "Листва и отдельно рисуемые предметы отбрасывают настоящие динамические "
+                        .. "тени вслед за солнцем и луной в пределах дальности теней. Не зависит от "
                         .. "настоящих теней персонажей. Требует дополнительного времени и памяти "
                         .. "видеокарты.",
                     SHADOW_DISTANCE =
@@ -1403,7 +1412,7 @@
                 "RowSkyQuality",
                 -- MONKEY (post): the world-only screen effects.
                 "RowBloom", "RowSunShafts", "RowColorGrading",
-                "RowCharacterShadows", "RowWorldShadows", "RowShadowDistance",
+                "RowCharacterShadows", "RowSunShadows", "RowWorldShadows", "RowShadowDistance",
                 "RowShadowResolution",
                 "RowInteriorShadows",
                 -- MONKEY (daylight: terrain torch casters)
@@ -3810,10 +3819,26 @@
                                                     "BENILLA_TOOLTIP_CHARACTER_SHADOWS")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowWorldShadows" inherits="OptionsCheckboxRowTemplate">
+                                        <Frame name="$parentRowSunShadows" inherits="OptionsDropdownRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowCharacterShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowCharacterShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "sunShadows",
+                                                    BENILLA_ADVGFX.sunShadows,
+                                                    "BENILLA_TOOLTIP_SUN_SHADOWS")
+                                                OptionsDropdownRow_Setup(self, {
+                                                    { text = BENILLA_ADVGFX.qLow, value = "0" },
+                                                    { text = BENILLA_ADVGFX.qMedium, value = "1" },
+                                                    { text = BENILLA_ADVGFX.qHigh, value = "2" },
+                                                })
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowWorldShadows" inherits="OptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "worldShadows",

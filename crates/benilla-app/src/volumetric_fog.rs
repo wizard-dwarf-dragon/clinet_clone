@@ -2,10 +2,7 @@
 //! Runs after world transparencies and before the world's gamma decode. Bevy's physical
 //! fog loses energy in shade; this artistic lane preserves luminance while converging
 //! toward the zone fog chromaticity. All shader code lives here with its pipeline.
-use crate::{
-    shadow_core::{ShadowSet, ShadowSun},
-    video::VideoConfig,
-};
+use crate::{shadow_core::ShadowSet, video::VideoConfig};
 use benilla_world::{
     lighting::{WorldTime, WowLighting},
     view::WorldCamera,
@@ -17,9 +14,6 @@ use bevy::camera::primitives::Sphere as CullSphere;
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::light::VolumetricLight;
-use bevy::pbr::GpuLights;
-use bevy::pbr::LightMeta;
 use bevy::pbr::ViewLightsUniformOffset;
 use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
@@ -36,7 +30,6 @@ use bevy::render::render_resource::BindGroupLayoutDescriptor;
 use bevy::render::render_resource::CachedRenderPipelineId;
 use bevy::render::render_resource::ColorTargetState;
 use bevy::render::render_resource::ColorWrites;
-use bevy::render::render_resource::CompareFunction;
 use bevy::render::render_resource::FilterMode;
 use bevy::render::render_resource::FragmentState;
 use bevy::render::render_resource::LoadOp;
@@ -146,8 +139,8 @@ struct FogView {
     mf_fog2: Vec4,
     mf_fog3: Vec4,
     // MONKEY (lampfog): count + strength, followed by 32 resolved point-table rows. Colour already
-    // includes intensity, flame flicker and (for synthesised fire) fireLightGain. `z` is 1 when
-    // the sun's map holds no world caster ([`open_sky`]); `w` is the sea-plane flag.
+    // includes intensity, flame flicker and (for synthesised fire) fireLightGain. `z` is
+    // unused; `w` is the sea-plane flag.
     lamp_meta: Vec4,
     // GFX (froxel volumetrics): x = the volume's near bound (yd), y = its far bound, z = how dark
     // fully shadowed air leaves the haze colour, w = 1 when a volume is bound and solved.
@@ -317,7 +310,6 @@ fn update_fog(
         ),
         With<WorldCamera>,
     >,
-    suns: Query<(Entity, &DirectionalLight), With<ShadowSun>>,
     // MONKEY (visualfix): ocean surfaces, for the haze's sea-level plane.
     water: Query<&benilla_world::liquid::WaterChunkInfo>,
     // GFX (volumetric light): while that lane is live it owns the shafts; the haze keeps its own.
@@ -337,15 +329,6 @@ fn update_fog(
     };
     let enabled = (tier != 0 || lamp_tier != 0)
         && cameras.iter().any(|(_, camera, _, _, _)| camera.is_active);
-    for (entity, sun) in &suns {
-        // Only a tag for selecting this light in our shader. No Bevy VolumetricFog
-        // camera/volume is created, and the rig's lux and surface lighting stay intact.
-        if tier != 0 && enabled && sun.shadows_enabled {
-            commands.entity(entity).insert(VolumetricLight);
-        } else {
-            commands.entity(entity).remove::<VolumetricLight>();
-        }
-    }
     for (entity, camera, mut camera3d, camera_transform, frustum) in &mut cameras {
         if !enabled || !camera.is_active {
             commands.entity(entity).remove::<FogView>();
@@ -409,12 +392,7 @@ fn update_fog(
             mf_fog1: Vec4::from_array(rows[1]),
             mf_fog2: Vec4::from_array(rows[2]),
             mf_fog3: Vec4::from_array(rows[3]),
-            lamp_meta: Vec4::new(
-                lamps.count as f32,
-                lamp_strength,
-                if open_sky(&video) { 1.0 } else { 0.0 },
-                sea,
-            ),
+            lamp_meta: Vec4::new(lamps.count as f32, lamp_strength, 0.0, sea),
             air: crate::froxel::haze_terms(
                 tier == crate::froxel::FROXEL_TIER,
                 // The player's dial, unless a dev capture is sweeping the floor directly.
@@ -448,19 +426,6 @@ fn update_fog(
             direction_steps: sun.extend(if tier == 1 { 24.0 } else { 64.0 }),
         });
     }
-}
-
-/// Whether the sun's shadow map holds no WORLD caster — the world lane is off, so all that is in
-/// it is the character lane's bodies. The shaft march then has nothing to find: a body's shadow
-/// volume is a yard wide against steps of up to six, so the 24 compares a pixel bought either the
-/// open-sky answer or one stray sample of a passer-by. The shader takes the march's own limit
-/// instead, in closed form.
-///
-/// This is the Low rung as shipped (`worldShadows` 0, `volumetricLight` 0, `volumetricFog` 1),
-/// and the march was the largest single thing in its frame: with the GPU saturated (6400x3600 in
-/// Stormwind) Low drew in 4.50 ms against Classic's 1.27, and 1.9 ms of the difference was this.
-fn open_sky(video: &VideoConfig) -> bool {
-    !video.world_shadows
 }
 
 #[derive(Resource)]
@@ -513,9 +478,10 @@ fn prepare_fog_uniforms(
 #[derive(Resource)]
 struct FogPipeline {
     layouts: [BindGroupLayoutDescriptor; 2],
+    /// What `scene::sun_visibility` reads.
+    air_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
-    comparison: Sampler,
     /// GFX (froxel volumetrics): the air volume's trilinear sampler, and the 1x1x1 stand-in bound
     /// in its place when the rung is off. Its contents are never read — `air.w` is 0 then — but a
     /// bind group still needs something of the right shape, and one pipeline beats two.
@@ -546,9 +512,6 @@ fn init_pipeline(
                         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_depth_2d()
                     },
                     <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GpuLights>(true),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
                     <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<FogView>(false),
                     // GFX (froxel volumetrics): the solved air in front of this view. Always
                     // bound — a 1x1x1 stand-in when the rung is off — so this pass keeps one
@@ -559,20 +522,16 @@ fn init_pipeline(
             ),
         )
     });
+    let air_layout =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
+            "air_scene_layout",
+            &benilla_assets::scene_inputs::air_layout_entries(),
+        );
     commands.insert_resource(FogPipeline {
         layouts,
+        air_layout,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        comparison:
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
-                &device,
-                &SamplerDescriptor {
-                    compare: Some(CompareFunction::GreaterEqual),
-                    min_filter: FilterMode::Linear,
-                    mag_filter: FilterMode::Linear,
-                    ..default()
-                },
-            ),
         air_sampler:
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
                 &device,
@@ -603,12 +562,16 @@ impl SpecializedRenderPipeline for FogPipeline {
             ),
             ShaderDefVal::UInt("AVAILABLE_STORAGE_BUFFER_BINDINGS".into(), 0),
         ];
+        defs.extend(crate::froxel::air_defs());
         if multisampled {
             defs.push("MULTISAMPLED".into());
         }
         RenderPipelineDescriptor {
             label: Some("gamma_volumetric_fog".into()),
-            layout: vec![self.layouts[multisampled as usize].clone()],
+            layout: vec![
+                self.layouts[multisampled as usize].clone(),
+                self.air_layout.clone(),
+            ],
             vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
@@ -685,13 +648,17 @@ impl ViewNode for FogNode {
         ) {
             return Ok(());
         }
-        let (Some(view), Some(lights)) = (
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<LightMeta>().view_gpu_lights),
-        ) else {
+        let Some(view) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms) else {
             return Ok(());
         };
         let settings = world.resource::<FogPipeline>();
+        let Some(air_scene) = benilla_world::lighting::air_scene_group(
+            world,
+            &settings.air_layout,
+            &shadows.directional_light_depth_texture_view,
+        ) else {
+            return Ok(());
+        };
         let device =
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
                 context,
@@ -704,9 +671,6 @@ impl ViewNode for FogNode {
                 out.source,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                 view,
-                lights,
-                &shadows.directional_light_depth_texture_view,
-                &settings.comparison,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&fog.0).unwrap(),
                 air.map_or(&settings.air_stub, |air| air.solved()),
                 &settings.air_sampler,
@@ -736,7 +700,13 @@ impl ViewNode for FogNode {
             &mut pass,
             0,
             &bind,
-            &[view_offset.offset, light_offset.offset],
+            &[view_offset.offset],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+            &mut pass,
+            1,
+            &air_scene,
+            &[light_offset.offset],
         );
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
             &mut pass,
@@ -752,18 +722,15 @@ impl ViewNode for FogNode {
 
 const FOG_SHADER: &str = r#"
 #import bevy_render::view::View
-#import bevy_pbr::mesh_view_types::Lights
 #import benilla::fog_hook
-@group(0) @binding(0) var scene: texture_2d<f32>;
+#import benilla::scene
+@group(0) @binding(0) var picture: texture_2d<f32>;
 #ifdef MULTISAMPLED
 @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
 #else
 @group(0) @binding(1) var depth: texture_depth_2d;
 #endif
 @group(0) @binding(2) var<uniform> view: View;
-@group(0) @binding(3) var<uniform> lights: Lights;
-@group(0) @binding(4) var shadows: texture_depth_2d_array;
-@group(0) @binding(5) var shadow_sampler: sampler_comparison;
 struct Fog {
     color_density: vec4<f32>, sun_strength: vec4<f32>, direction_steps: vec4<f32>,
     // MONKEY (fog): MonkeyFrame fog1..fog3.
@@ -775,9 +742,9 @@ struct Fog {
     lamp_positions: array<vec4<f32>, 32>,
     lamp_colors: array<vec4<f32>, 32>,
 }
-@group(0) @binding(6) var<uniform> fog: Fog;
-@group(0) @binding(7) var air: texture_3d<f32>;
-@group(0) @binding(8) var air_sampler: sampler;
+@group(0) @binding(3) var<uniform> fog: Fog;
+@group(0) @binding(4) var air: texture_3d<f32>;
+@group(0) @binding(5) var air_sampler: sampler;
 
 // GFX (froxel volumetrics): how much of the air in front of this pixel the sun actually reaches,
 // read out of the solved volume at the pixel's own distance. 1 where nothing shades it.
@@ -803,25 +770,6 @@ fn fog_path(distance: f32) -> f32 {
     let u = clamp((d - 10.0) / 20.0, 0.0, 1.0);
     return 20.0 * (u*u*u - 0.5*u*u*u*u) + max(d - 30.0, 0.0);
 }
-fn visibility(light_index: u32, p: vec3<f32>) -> f32 {
-    // Borrow uniform records instead of copying all cascade matrices per sample.
-    let light = &lights.directional_lights[light_index];
-    let view_distance = -(view.view_from_world * vec4(p, 1.0)).z;
-    for (var cascade = 0u; cascade < (*light).num_cascades; cascade += 1u) {
-        let shadow_cascade = &(*light).cascades[cascade];
-        if (view_distance > (*shadow_cascade).far_bound) { continue; }
-        let q = (*shadow_cascade).clip_from_world * vec4(p + (*light).direction_to_light * (*light).shadow_depth_bias, 1.0);
-        let ndc = q.xyz / q.w;
-        let uv = ndc.xy * vec2(0.5, -0.5) + 0.5;
-        if (any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) { continue; }
-        return textureSampleCompareLevel(shadows, shadow_sampler, uv,
-            i32((*light).depth_texture_base_index + cascade), ndc.z);
-    }
-    // Unknown outside caster coverage is not evidence of direct sunlight.
-    // MONKEY (visualfix): -1 marks "unknown"; the march fills it from the ray's covered samples.
-    return -1.0;
-}
-
 // MONKEY (lampfog): a mild Henyey-Greenstein lobe. The inverse-square term is integrated exactly;
 // evaluating this slow angular term at the closest admitted point keeps the closed form intact.
 fn lamp_phase(cosine: f32) -> f32 {
@@ -874,7 +822,7 @@ fn lamp_halos(ray: vec3<f32>, distance: f32) -> vec3<f32> {
 @fragment
 fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let xy = vec2<i32>(pixel.xy);
-    let source = textureLoad(scene, xy, 0);
+    let source = textureLoad(picture, xy, 0);
     let z = textureLoad(depth, xy, 0);
     let uv = (pixel.xy - view.viewport.xy) / view.viewport.zw;
     let q = view.world_from_clip * vec4(uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0), max(z, 0.000001), 1.0);
@@ -939,34 +887,12 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             let count = u32(fog.direction_steps.w);
             let step_size = (distance - 10.0) / f32(count);
             var scatter = 0.0;
-            for (var light_index = 0u; light_index < lights.n_directional_lights; light_index += 1u) {
-                if ((lights.directional_lights[light_index].flags & 3u) != 3u) { continue; }
-                // No world caster in the map (`open_sky`): every sample would read lit, and the
-                // sum below is then the midpoint rule over `density * exp(-density * path)` — whose
-                // integral is exactly the haze's own opacity before the sky gate, because
-                // `fog_path` IS the integral of the density ramp.
-                if (fog.lamp_meta.z > 0.5) {
-                    scatter += 1.0 - exp(-optical_depth);
-                    continue;
-                }
-                // MONKEY (visualfix): a sample past the cascade (beyond shadowDistance) takes the
-                // mean of this ray's covered samples, not 0: a hard 0 cut the sun lobe into rings
-                // of the far-bound step. A ray that starts in a dark room stays dark.
-                var known = 0.0;
-                var known_count = 0.0;
-                for (var step = 0u; step < count; step += 1u) {
-                    // Fixed midpoint samples: no temporal noise in this gamma lane.
-                    let t = 10.0 + (f32(step) + 0.5) * step_size;
-                    let density = fog.color_density.w * smoothstep(10.0, 30.0, t);
-                    var seen = visibility(light_index, view.world_position + ray*t);
-                    if (seen >= 0.0) {
-                        known += seen;
-                        known_count += 1.0;
-                    } else {
-                        seen = select(0.0, known / known_count, known_count > 0.0);
-                    }
-                    scatter += seen * exp(-fog.color_density.w * fog_path(t)) * density * step_size;
-                }
+            for (var step = 0u; step < count; step += 1u) {
+                // Fixed midpoint samples: no temporal noise in this gamma lane.
+                let t = 10.0 + (f32(step) + 0.5) * step_size;
+                let density = fog.color_density.w * smoothstep(10.0, 30.0, t);
+                let seen = scene::air_visibility(view.world_position + ray * t);
+                scatter += seen * exp(-fog.color_density.w * fog_path(t)) * density * step_size;
             }
             let shafts = fog.sun_strength.rgb * fog.sun_strength.w * phase * scatter;
             haze += max(vec3(0.0), vec3(1.0) - haze) * (vec3(1.0) - exp(-shafts));
@@ -1034,7 +960,7 @@ mod tests {
         assert_eq!(low.colors[1].truncate(), Vec3::new(0.8, 0.4, 0.1));
     }
     #[test]
-    fn live_tiers_shadow_loss_inactive_camera_and_off() {
+    fn live_tiers_inactive_camera_and_off() {
         let mut app = App::new();
         app.init_resource::<VideoConfig>()
             .init_resource::<WowLighting>()
@@ -1056,43 +982,15 @@ mod tests {
             .world_mut()
             .spawn((Camera::default(), Camera3d::default()))
             .id();
-        let sun = app
-            .world_mut()
-            .spawn((
-                ShadowSun,
-                DirectionalLight {
-                    illuminance: 123.0,
-                    shadows_enabled: true,
-                    ..default()
-                },
-            ))
-            .id();
         app.update();
         let low = *app.world().get::<FogView>(camera).unwrap();
         assert_eq!(low.direction_steps.w, 24.0);
-        assert_eq!(
-            low.lamp_meta.z, 0.0,
-            "world casters are in the map: march it"
-        );
         assert!(app.world().get::<FogView>(preview).is_none());
-        assert!(app.world().get::<VolumetricLight>(sun).is_some());
         app.world_mut().resource_mut::<VideoConfig>().volumetric_fog = 2;
-        app.world_mut()
-            .get_mut::<DirectionalLight>(sun)
-            .unwrap()
-            .shadows_enabled = false;
         app.update();
         let high = *app.world().get::<FogView>(camera).unwrap();
         assert_eq!(high.direction_steps.w, 64.0);
         assert_eq!(high.color_density.w, low.color_density.w * 1.6);
-        assert!(app.world().get::<VolumetricLight>(sun).is_none());
-        assert_eq!(
-            app.world()
-                .get::<DirectionalLight>(sun)
-                .unwrap()
-                .illuminance,
-            123.0
-        );
         app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
         app.update();
         assert!(app.world().get::<FogView>(camera).is_none());
@@ -1103,44 +1001,5 @@ mod tests {
         app.world_mut().resource_mut::<FogOverride>().fog = None;
         app.update();
         assert!(app.world().get::<FogView>(camera).is_some());
-        // The world lane off leaves only bodies in the map: the shafts take the closed form.
-        app.world_mut().resource_mut::<VideoConfig>().world_shadows = false;
-        app.update();
-        let open = *app.world().get::<FogView>(camera).unwrap();
-        assert_eq!(open.lamp_meta.z, 1.0);
-    }
-
-    /// The shader's closed form is the limit of the sum it replaces: the 24-step midpoint rule
-    /// over `density * exp(-density * path)` with every sample lit, against `1 - exp(-density *
-    /// path(distance))`. Mirrored here in Rust, at the densities and distances the pass draws.
-    #[test]
-    fn the_open_sky_shafts_are_the_limit_of_the_march() {
-        fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
-        fn fog_path(distance: f32) -> f32 {
-            let d = distance.clamp(10.0, 150.0);
-            let u = ((d - 10.0) / 20.0).clamp(0.0, 1.0);
-            20.0 * (u * u * u - 0.5 * u * u * u * u) + (d - 30.0).max(0.0)
-        }
-        let noon = density(720.0, 0.0, false);
-        let dawn = density(390.0, 1.0, false);
-        for sigma in [noon, dawn, dawn * 1.6] {
-            for distance in [12.0_f32, 25.0, 40.0, 80.0, 150.0] {
-                let step = (distance - 10.0) / 24.0;
-                let march: f32 = (0..24)
-                    .map(|i| {
-                        let t = 10.0 + (i as f32 + 0.5) * step;
-                        (-sigma * fog_path(t)).exp() * sigma * smoothstep(10.0, 30.0, t) * step
-                    })
-                    .sum();
-                let closed = 1.0 - (-sigma * fog_path(distance)).exp();
-                assert!(
-                    (march - closed).abs() < 0.004,
-                    "sigma {sigma} at {distance} yd: march {march}, closed {closed}"
-                );
-            }
-        }
     }
 }

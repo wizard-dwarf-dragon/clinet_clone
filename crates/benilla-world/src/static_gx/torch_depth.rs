@@ -369,6 +369,7 @@ pub struct SharedTorchBuffer(pub Buffer);
 pub struct TorchShared<'w> {
     image: Option<Res<'w, TorchDepthImage>>,
     table: Option<Res<'w, SharedTorchBuffer>>,
+    near: Option<Res<'w, bevy_adapter::NearMap>>,
 }
 
 impl TorchShared<'_> {
@@ -377,6 +378,8 @@ impl TorchShared<'_> {
         Some(TorchBinds {
             depth: self.image.as_ref()?.0.clone(),
             table: self.table.as_ref()?.0.clone(),
+            near_map: self.near.as_ref()?.depth.clone(),
+            near_slices: self.near.as_ref()?.slices.clone(),
         })
     }
 }

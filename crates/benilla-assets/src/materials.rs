@@ -272,6 +272,10 @@ pub struct TorchBinds {
     pub depth: Handle<Image>,
     /// The shared light-shadow table buffer (→ `scene_shadow_table`).
     pub table: Buffer,
+    /// The sun's and moon's near map (→ `scene_near_map`).
+    pub near_map: Handle<Image>,
+    /// Where its slices are (→ `scene_near_slices`).
+    pub near_slices: Buffer,
 }
 
 impl MaterialExtension for WowModelExt {
@@ -776,7 +780,7 @@ impl StageCount {
 mod liquid_ext {
     use super::*;
 
-    crate::scene_material! { light:
+    crate::scene_material! { sun:
     /// Liquid inputs: the animated frames and the per-material lanes; all light comes off the shared
     /// global light. The `Vec4` uniforms pack into binding 102, in the WGSL struct's field order.
     #[derive(Asset, AsBindGroup, Clone, TypePath)]
@@ -1121,6 +1125,19 @@ mod tests {
                 SCENE_SHADOW_TABLE_BINDING,
                 "var<storage, read> shadow_table: TorchTable;",
             ),
+            (
+                SCENE_NEAR_MAP_BINDING,
+                "var near_map: texture_depth_2d_array;",
+            ),
+            (
+                SCENE_NEAR_SLICES_BINDING,
+                "var<storage, read> near_slices: NearSlices;",
+            ),
+            (SCENE_OLD_LIGHTS_BINDING, "var<uniform> old_lights: Lights;"),
+            (
+                SCENE_OLD_MAP_BINDING,
+                "var old_map: texture_depth_2d_array;",
+            ),
         ] {
             let line = format!("@group(#{{{SCENE_GROUP_DEF}}}) @binding({binding}) {decl}");
             assert!(layout.contains(&line), "scene_layout.wgsl lost `{line}`");
@@ -1144,6 +1161,9 @@ mod tests {
                 "struct TorchTable",
                 "struct TorchLight",
                 "wow_light",
+                "near_slices",
+                "@binding(88)",
+                "@binding(89)",
                 "@binding(90)",
                 "@binding(91)",
                 "@binding(92)",

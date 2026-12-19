@@ -3,26 +3,30 @@
 //!
 //! Once a frame the changes to the table are taken out of the [`Inbox`] and sent to the graphics
 //! card: only the rows that changed. The picker then goes through every row on the graphics card
-//! and writes, for each slice of the near map, the list of objects that slice needs. Step L3.2
-//! draws the map from those lists; until then nothing on screen reads them.
+//! and writes, for each slice of the near map, the list of objects that slice needs; the near map
+//! is drawn from those lists in the same breath (`near_map`).
 //!
 //! A shape is drawn from the memory it is already in, so objects are listed per block: one pair of
 //! vertex and index memory.
 
 use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bevy::mesh::Mesh;
 use bevy::prelude::*;
+use bevy::render::extract_resource::extract_resource;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use renderer::{CallCounts, MeshData, Meter};
 
-use crate::near_slices::{self, Slice, SLICES};
+use crate::near_map::{BlockDraws, Lie, Lists, NearMap, NearMapPass, Shown};
+use crate::near_slices::{self, Body, Quality, Slice, SLICES};
 use crate::world_table::{Changes, Held, InstanceRow};
 use crate::{Inbox, SceneLight};
 
@@ -51,7 +55,7 @@ struct Pick {
 }
 
 /// One indexed draw, as the graphics card reads it from a draw list.
-const DRAW_BYTES: u64 = 20;
+pub(crate) const DRAW_BYTES: u64 = 20;
 /// Objects per group of the picker (`picker.wgsl`).
 const GROUP: u32 = 64;
 /// Changed rows this close together are sent as one piece.
@@ -67,6 +71,16 @@ struct Place {
     base_vertex: u32,
     first_index: u32,
     index_count: u32,
+    lie: Lie,
+}
+
+/// A block in use: which memory, how its vertices lie, and a mesh that is in it, by which the
+/// allocator finds it.
+#[derive(Clone, Copy, Debug)]
+struct InUse {
+    block: Block,
+    lie: Lie,
+    mesh: AssetId<Mesh>,
 }
 
 /// Rows kept both here and on the graphics card.
@@ -150,7 +164,7 @@ struct Table {
     /// Meshes whose shape is not on the graphics card yet.
     waiting: BTreeSet<u32>,
     /// The blocks in use, by the number the rows carry; a hole is free to reuse.
-    blocks: Vec<Option<Block>>,
+    blocks: Vec<Option<InUse>>,
     /// The table changed, so the room for draws must be shared out again.
     stale: bool,
     /// Draws each slice has room for: every object that could be drawn.
@@ -212,10 +226,14 @@ impl Table {
         for (i, p) in found {
             self.waiting.remove(&i);
             self.stale = true;
-            let block = self.block_number(p.block);
-            let Some(shape) = &self.shapes[i as usize] else {
+            let Some(shape) = self.shapes[i as usize].clone() else {
                 continue;
             };
+            let block = self.block_number(InUse {
+                block: p.block,
+                lie: p.lie,
+                mesh: shape.shared.id(),
+            });
             let part = shape.indices.clone().unwrap_or(0..p.index_count);
             self.meshes.set(
                 i,
@@ -235,11 +253,11 @@ impl Table {
         }
     }
 
-    fn block_number(&mut self, block: Block) -> u32 {
+    fn block_number(&mut self, block: InUse) -> u32 {
         let at = self
             .blocks
             .iter()
-            .position(|b| *b == Some(block))
+            .position(|b| b.is_some_and(|b| b.block == block.block))
             .or_else(|| self.blocks.iter().position(Option::is_none))
             .unwrap_or_else(|| {
                 self.blocks.push(None);
@@ -252,14 +270,15 @@ impl Table {
     /// Gives each block room for every object in it, so a draw list can never overflow, and frees
     /// the blocks nothing is in.
     fn share_room(&mut self) {
-        let mut used = vec![false; self.blocks.len()];
-        for m in self.meshes.rows.iter().filter(|m| m.index_count > 0) {
-            used[m.block as usize] = true;
+        let mut used = vec![None; self.blocks.len()];
+        for (m, shape) in self.meshes.rows.iter().zip(&self.shapes) {
+            if let Some(shape) = shape.as_ref().filter(|_| m.index_count > 0) {
+                used[m.block as usize] = Some(shape.shared.id());
+            }
         }
         for (block, used) in self.blocks.iter_mut().zip(used) {
-            if !used {
-                *block = None;
-            }
+            // The mesh it was found by may be gone; one that is still there takes over.
+            *block = block.zip(used).map(|(b, mesh)| InUse { mesh, ..b });
         }
         let mut objects = vec![0u32; self.blocks.len()];
         for row in &self.instances.rows {
@@ -274,6 +293,34 @@ impl Table {
             self.block_starts.set(i as u32, self.room);
             self.room += n;
         }
+    }
+
+    /// Each block in use with its part of the draw lists. `memory` finds the vertex and index
+    /// memory a mesh is in.
+    fn block_draws(
+        &self,
+        memory: impl Fn(AssetId<Mesh>) -> Option<(wgpu::Buffer, wgpu::Buffer)>,
+    ) -> Vec<BlockDraws> {
+        let starts = &self.block_starts.rows;
+        let in_use = self.blocks.iter().enumerate();
+        in_use
+            .filter_map(|(i, b)| {
+                let b = (*b)?;
+                let (vertices, indices) = memory(b.mesh)?;
+                let end = starts[i + 1..self.blocks.len()]
+                    .first()
+                    .copied()
+                    .unwrap_or(self.room);
+                Some(BlockDraws {
+                    number: i as u32,
+                    lie: b.lie,
+                    vertices,
+                    indices,
+                    first: starts[i],
+                    room: end - starts[i],
+                })
+            })
+            .collect()
     }
 }
 
@@ -311,12 +358,13 @@ impl Picker {
         }
     }
 
-    /// Writes into `encoder` the work that fills each slice's draw list. `false` when there is
-    /// nothing to pick from.
+    /// Writes into `encoder` the work that fills each slice's draw list, which with `fresh` holds
+    /// nothing else. `false` when there is nothing to pick from.
     fn encode(
         &mut self,
         table: &mut Table,
         slices: [Slice; SLICES],
+        fresh: bool,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -382,6 +430,9 @@ impl Picker {
             entries: &entries,
         });
         encoder.clear_buffer(&counts, 0, None);
+        if fresh {
+            encoder.clear_buffer(&draws, 0, None);
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("world_table_picker"),
             timestamp_writes: None,
@@ -390,6 +441,17 @@ impl Picker {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 1);
         true
+    }
+
+    /// The lists as last written, for the pass that follows them.
+    fn lists<'a>(&'a self, table: &'a Table) -> Option<Lists<'a>> {
+        Some(Lists {
+            instances: table.instances.buffer.as_ref()?,
+            draws: self.draws.as_ref()?,
+            counts: self.counts.as_ref()?,
+            room: table.room,
+            blocks: table.blocks.len() as u32,
+        })
     }
 }
 
@@ -407,7 +469,15 @@ pub(crate) struct GpuWorld {
     meter: Option<Meter>,
     table: Table,
     picker: Option<Picker>,
-    slices: Option<[Slice; SLICES]>,
+    near_map: Option<NearMapPass>,
+    /// The graphics card cannot draw the near map, and it has been said.
+    cannot: bool,
+    /// The body the map is drawn from, and the direction toward it.
+    body: Option<(Body, Vec3)>,
+    /// Where the camera stands.
+    eye: [f32; 3],
+    /// What this frame's map shows.
+    shown: Option<(Shown, Quality)>,
     /// The counts did not add up, and it has been said.
     told: bool,
     /// `WOW_WORLD_TABLE=1`: print the table and the picks every [`READOUT_FRAMES`].
@@ -430,13 +500,17 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             meter,
             table: Table::default(),
             picker: None,
-            slices: None,
+            near_map: None,
+            cannot: false,
+            body: None,
+            eye: [0.0; 3],
+            shown: None,
             told: false,
             readout: std::env::var_os("WOW_WORLD_TABLE").is_some(),
             frame: 0,
             readback: None,
         })
-        .add_systems(ExtractSchedule, take_changes)
+        .add_systems(ExtractSchedule, (take_changes, extract_resource::<NearMap>))
         .add_systems(Render, pick.in_set(RenderSystems::PrepareResources));
 }
 
@@ -457,9 +531,21 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
         .inbox
         .with(|p| (p.world.take_changes(), p.world.held(), p.view.take()));
     w.table.apply(changes);
-    w.slices = view.and_then(|v| {
-        let toward = near_slices::body_up(&scene.frame.sun, &scene.frame.moon)?;
-        Some(near_slices::fit(&v, toward))
+    let light = &scene.frame;
+    w.body =
+        near_slices::body_up(&light.sun, &light.moon).map(|now| near_slices::steady(w.body, now));
+    w.eye = view.as_ref().map_or(w.eye, |v| v.position);
+    w.shown = view.zip(w.body).map(|(v, (body, toward))| {
+        let quality = Quality::of(light.sun_shadows);
+        let slices = near_slices::fit(&v, toward, quality.texels);
+        let source = match body {
+            Body::Sun => &light.sun,
+            Body::Moon => &light.moon,
+        };
+        (
+            Shown::new(slices, v.position, body, source, quality),
+            quality,
+        )
     });
     let Some(counted) = w.meter.as_ref().map(|m| expected(&m.counts())) else {
         return;
@@ -482,20 +568,45 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     }
 }
 
-/// Sends the changes to the graphics card and runs the picker.
+/// How a mesh's vertices and indices lie in memory; `None` for one that is not indexed.
+fn lie(mesh: &RenderMesh) -> Option<(Lie, u32)> {
+    let RenderMeshBufferInfo::Indexed {
+        count,
+        index_format,
+    } = mesh.buffer_info
+    else {
+        return None;
+    };
+    let layout = mesh.layout.0.layout();
+    let at = mesh
+        .layout
+        .0
+        .attribute_ids()
+        .iter()
+        .position(|id| *id == Mesh::ATTRIBUTE_POSITION.id)?;
+    let lie = Lie {
+        stride: layout.array_stride,
+        position: layout.attributes[at].offset,
+        indices: index_format,
+    };
+    Some((lie, count))
+}
+
+/// Sends the changes to the graphics card, runs the picker and draws the near map.
 fn pick(
     mut world: ResMut<GpuWorld>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     allocator: Res<MeshAllocator>,
     meshes: Res<RenderAssets<RenderMesh>>,
+    images: Res<RenderAssets<GpuImage>>,
+    // Required: without it no surface is drawn right, so a lost hand-over must not pass silently.
+    map: Res<NearMap>,
 ) {
     let w = &mut *world;
     w.frame = w.frame.wrapping_add(1);
     w.table.settle(|id| {
-        let RenderMeshBufferInfo::Indexed { count, .. } = meshes.get(id)?.buffer_info else {
-            return None;
-        };
+        let (lie, count) = lie(meshes.get(id)?)?;
         let (Some(vertex), Some(index)) = allocator.mesh_slabs(&id) else {
             return None;
         };
@@ -504,18 +615,55 @@ fn pick(
             base_vertex: allocator.mesh_vertex_slice(&id)?.range.start,
             first_index: allocator.mesh_index_slice(&id)?.range.start,
             index_count: count,
+            lie,
         })
     });
-    let Some(slices) = w.slices else {
+    let gpu = device.wgpu_device();
+    if w.near_map.is_none() && !w.cannot {
+        w.near_map = NearMapPass::new(gpu, &queue);
+        w.cannot = w.near_map.is_none();
+        if w.cannot {
+            error!("near map: this graphics card cannot draw it, so the sun and moon cast nothing");
+        }
+    }
+    // Until this frame's map is drawn below, nothing is in shadow.
+    let nothing = Shown {
+        eye: w.eye,
+        ..default()
+    };
+    let say = |shown: &Shown| queue.write_buffer(&map.slices, 0, bytemuck::bytes_of(shown));
+    let (Some((shown, quality)), Some(near_map), Some(picture)) =
+        (w.shown, w.near_map.as_mut(), images.get(&map.depth))
+    else {
+        say(&nothing);
         return;
     };
-    let gpu = device.wgpu_device();
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
     let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("world_table_picker"),
     });
-    if !picker.encode(&mut w.table, slices, gpu, &queue, &mut encoder) {
+    let fresh = near_map.follows_to_the_end();
+    if !picker.encode(&mut w.table, shown.slices, fresh, gpu, &queue, &mut encoder) {
+        say(&nothing);
         return;
+    }
+    say(&shown);
+    let blocks = w.table.block_draws(|mesh| {
+        Some((
+            allocator.mesh_vertex_slice(&mesh)?.buffer.deref().clone(),
+            allocator.mesh_index_slice(&mesh)?.buffer.deref().clone(),
+        ))
+    });
+    if let Some(lists) = picker.lists(&w.table) {
+        near_map.encode(
+            &lists,
+            &blocks,
+            &map.slices,
+            &picture.texture,
+            quality.texels,
+            gpu,
+            &mut encoder,
+        );
     }
     let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
     let asked = ask

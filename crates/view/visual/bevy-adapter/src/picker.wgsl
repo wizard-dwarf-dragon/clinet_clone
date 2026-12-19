@@ -31,8 +31,8 @@ struct Slice {
     toward: vec4<f32>,
     radius: f32,
     smallest: f32,
-    unused_0: f32,
-    unused_1: f32,
+    reach: f32,
+    texel: f32,
 }
 
 struct Pick {

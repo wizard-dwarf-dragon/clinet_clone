@@ -373,6 +373,17 @@ impl Default for ShadowDistance {
     }
 }
 
+/// What the sun's and moon's shadows may cost (the `sunShadows` setting), 0 (least) to 2, bridged
+/// from benilla-app. [`build_light_data`] submits it with the frame's light.
+#[derive(Resource, Clone, Copy, PartialEq, Eq)]
+pub struct SunShadows(pub u32);
+
+impl Default for SunShadows {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
 /// MONKEY (sun shadow perf): the live `shadowFilter` choice, bridged from benilla-app's shadow rig
 /// and extracted into the RENDER world.
 ///
@@ -433,6 +444,49 @@ impl Default for WowLightData {
 #[derive(Resource, Clone, ExtractResource)]
 pub struct SharedLightBuffer(pub Buffer);
 
+/// The scene group of a pass in the air (the fog, the light shafts), laid out by
+/// [`benilla_assets::scene_inputs::air_layout_entries`]: what `scene::sun_visibility` reads. Set it
+/// with the view's lights offset. `old_map` is the view's old shadow map (until step L3.3).
+/// `None` until everything in it is on the graphics card.
+pub fn air_scene_group(
+    world: &World,
+    layout: &bevy::render::render_resource::BindGroupLayoutDescriptor,
+    old_map: &bevy::render::render_resource::TextureView,
+) -> Option<bevy::render::render_resource::BindGroup> {
+    use benilla_assets::scene_inputs::*;
+    use bevy::render::{render_asset::RenderAssets, texture::GpuImage};
+    let light = world.get_resource::<SharedLightBuffer>()?;
+    let near = world.get_resource::<bevy_adapter::NearMap>()?;
+    let near_map = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+        world.resource::<RenderAssets<GpuImage>>(),
+        &near.depth,
+    )?;
+    let old_lights =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(
+            &world.resource::<bevy::pbr::LightMeta>().view_gpu_lights,
+        )?;
+    let cache = world.resource::<bevy::render::render_resource::PipelineCache>();
+    Some(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(
+        world.resource::<RenderDevice>(),
+        "air_scene",
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, layout),
+        &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_with_indices((
+            (SCENE_OLD_LIGHTS_BINDING, old_lights),
+            (SCENE_OLD_MAP_BINDING, old_map),
+            (SCENE_NEAR_MAP_BINDING, &near_map.texture_view),
+            (
+                SCENE_NEAR_SLICES_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&near.slices),
+            ),
+            (
+                SCENE_LIGHT_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&light.0),
+            ),
+            (SCENE_SHADOW_SAMPLER_BINDING, &near_map.sampler),
+        )),
+    ))
+}
+
 /// Registers the light pack, the probe publish, their extracts and the render-world uploads.
 pub(super) fn register(app: &mut App) {
     super::off_world::plugin(app);
@@ -441,6 +495,7 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
         .init_resource::<ShadowDistance>()
+        .init_resource::<SunShadows>()
         .init_resource::<ShadowHandover>()
         // GFX (normal maps): the normal-map strength dial (0 = flat normals, bit for bit).
         .init_resource::<super::normal_maps::NormalMapStrength>()
@@ -677,6 +732,8 @@ impl ShadowHandover {
 pub(super) struct ShadowLanes<'w> {
     /// MONKEY (distance slider): the realtime-shadow render distance, packed for the edge fade.
     distance: Res<'w, ShadowDistance>,
+    /// What the near map may cost.
+    quality: Res<'w, SunShadows>,
     /// MONKEY (moon shadows): the acknowledged signed weight, shared with the rig and blob.
     handover: Res<'w, ShadowHandover>,
 }
@@ -853,6 +910,7 @@ fn build_light_data(
         shadow_distance: shadow.distance.0,
         // MONKEY (post): the 0/1/2 glow tier.
         glow_tier: u32::from(emissive.0.min(2)),
+        sun_shadows: shadow.quality.0,
     };
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
@@ -1159,6 +1217,7 @@ fn pack_header_rows(
     // moon. Each body packs the light it sends and the direction it travels.
     let (sun, moon) = (light_of(&frame.sun), light_of(&frame.moon));
     pack_model_core_rows(&mut rows, frame.sky, sun, travel_of(&frame.sun));
+    rows[3] = [1.0, 0.0, 0.0, 0.0]; // 3.x in the world: the near map is of what is seen here
     rows[4] = [fog.color[0], fog.color[1], fog.color[2], fog_enable]; // 4 fog_color (w = enable)
                                                                       // 5 fog_params: z = the signed directional-shadow weight ([`pack_shadow_lane`]), w = farclip.
     rows[5] = [fog.start, fog.end, frame.directional_shadow, frame.far_clip];
@@ -1384,10 +1443,11 @@ mod tests {
         let (rs, rd, rsa, rda) = lit.water_colors(LiquidKind::Still);
         let (os, od, osa, oda) = lit.water_colors(LiquidKind::Ocean);
         let mut want = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        // Rows 0-2 the Model's sky and sun (linear), row 3 free, rows 6-7 the moon.
+        // Rows 0-2 the Model's sky and sun (linear), row 3 in the world, rows 6-7 the moon.
         want[0] = [0.07, 0.08, 0.09, 1.0];
         want[1] = [0.21, 0.22, 0.23, 1.0];
         want[2] = [0.6, -0.8, 0.0, 1.0];
+        want[3] = [1.0, 0.0, 0.0, 0.0];
         want[4] = [0.41, 0.42, 0.43, 1.0];
         want[5] = [-5.0, 450.0, -0.35, farclip];
         want[6] = [0.01, 0.02, 0.03, 0.0];
@@ -1470,6 +1530,7 @@ mod tests {
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
             .init_resource::<ShadowDistance>()
+            .init_resource::<SunShadows>()
             .init_resource::<ShadowHandover>()
             .init_resource::<DynamicInteriors>()
             .init_resource::<FireLightGain>()

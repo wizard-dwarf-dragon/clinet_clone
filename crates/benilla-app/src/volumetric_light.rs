@@ -28,13 +28,9 @@
 //!
 //! No temporal accumulation: the jitter is fixed per pixel and removed by the blur, so a still
 //! frame is stable and the pass has no history to invalidate on camera cuts.
-use crate::{
-    shadow_core::{ShadowSet, ShadowSun},
-    video::VideoConfig,
-    volumetric_fog::FogLabel,
-};
+use crate::{shadow_core::ShadowSet, video::VideoConfig, volumetric_fog::FogLabel};
 use benilla_world::{
-    lighting::{ShadowHandover, WorldTime, WowLighting},
+    lighting::{moon_shadow_weight, sun_shadow_strength, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -42,8 +38,6 @@ use benilla_world::{
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::pbr::GpuLights;
-use bevy::pbr::LightMeta;
 use bevy::pbr::ViewLightsUniformOffset;
 use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
@@ -62,9 +56,7 @@ use bevy::render::render_resource::BindGroupLayoutEntryBuilder;
 use bevy::render::render_resource::CachedRenderPipelineId;
 use bevy::render::render_resource::ColorTargetState;
 use bevy::render::render_resource::ColorWrites;
-use bevy::render::render_resource::CompareFunction;
 use bevy::render::render_resource::Extent3d;
-use bevy::render::render_resource::FilterMode;
 use bevy::render::render_resource::FragmentState;
 use bevy::render::render_resource::Operations;
 use bevy::render::render_resource::PipelineCache;
@@ -72,9 +64,6 @@ use bevy::render::render_resource::RenderPassColorAttachment;
 use bevy::render::render_resource::RenderPassDescriptor;
 use bevy::render::render_resource::RenderPipeline;
 use bevy::render::render_resource::RenderPipelineDescriptor;
-use bevy::render::render_resource::Sampler;
-use bevy::render::render_resource::SamplerBindingType;
-use bevy::render::render_resource::SamplerDescriptor;
 use bevy::render::render_resource::ShaderStages;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::render_resource::SpecializedRenderPipeline;
@@ -125,7 +114,7 @@ impl VolLightOverride {
 const STEPS: [f32; 3] = [0.0, 16.0, 32.0];
 /// The march starts this far from the eye (inside it the near plane clips geometry anyway).
 pub(crate) const MARCH_START: f32 = 0.35;
-/// Upper bound on the march length (yd); the cascade's own reach (`shadowDistance`) is lower.
+/// How far the march goes (yd).
 const MARCH_MAX: f32 = 160.0;
 /// Henyey-Greenstein anisotropy: forward-peaked, like air with a little haze.
 const ANISOTROPY: f32 = 0.6;
@@ -226,32 +215,26 @@ impl Plugin for VolumetricLightPlugin {
     }
 }
 
-/// The in-scatter colour and fade of the body the shadow rig holds this frame, or `None` when
-/// no body casts (the hand-over minutes around sunset and sunrise).
-/// GFX (froxel volumetrics) asks too: it needs to know whether a body casts at all, and this
-/// function IS the hand-over policy, so asking it is how the two lanes cannot disagree.
-pub(crate) fn light_body(
-    lighting: &WowLighting,
-    scene: &SceneLight,
-    handover: &ShadowHandover,
-) -> Option<(Vec3, Vec3)> {
-    if handover.weight > 0.0 {
-        // The sun: its lane weight already carries the elevation ramp and the hand-over ramp.
-        let dir = scene.to_sun().normalize_or_zero();
-        let colour = Vec3::from_array(lighting.diffuse).lerp(Vec3::ONE, 0.5)
-            * (SUN_SHAFT_GAIN * handover.weight.clamp(0.0, 1.0));
-        return (dir != Vec3::ZERO).then_some((dir, colour));
-    }
-    if handover.weight >= 0.0 {
-        return None;
+/// The direction toward the body whose light the air scatters and the in-scatter colour, by the
+/// light as delivered; `None` while neither stands high enough (around sunset and sunrise). The
+/// froxel volume asks too, so the two passes cannot disagree about whose hour it is.
+pub(crate) fn light_body(lighting: &WowLighting, scene: &SceneLight) -> Option<(Vec3, Vec3)> {
+    let (sun, moon) = (
+        scene.to_sun().normalize_or_zero(),
+        scene.to_moon().normalize_or_zero(),
+    );
+    let by_day = sun_shadow_strength(sun.y);
+    if by_day > 0.0 {
+        let colour =
+            Vec3::from_array(lighting.diffuse).lerp(Vec3::ONE, 0.5) * (SUN_SHAFT_GAIN * by_day);
+        return Some((sun, colour));
     }
     // The moon: the light it sends (the delivered record, linear), under the same gain and its own
-    // lane weight. LEFTOVERS row 18: W2's one froxel volume replaces both branches.
-    let dir = scene.to_moon().normalize_or_zero();
+    // height. LEFTOVERS row 18: W2's one froxel volume replaces both branches.
     let m = &scene.frame.moon;
     let colour = Vec3::from_array(m.colour)
-        * (m.strength * SUN_SHAFT_GAIN * (-handover.weight).clamp(0.0, 1.0));
-    (dir != Vec3::ZERO && colour.max_element() > 0.0).then_some((dir, colour))
+        * (m.strength * SUN_SHAFT_GAIN * moon_shadow_weight(sun.y, moon.y));
+    (colour.max_element() > 0.0).then_some((moon, colour))
 }
 
 /// Extinction per yard: the fog lane's density law, scaled by the zone's authored fog end.
@@ -281,12 +264,10 @@ fn update_views(
     tune: Option<Res<VolLightTune>>,
     lighting: Res<WowLighting>,
     scene: Res<SceneLight>,
-    handover: Res<ShadowHandover>,
     clock: Res<WorldTime>,
     weather: Res<WeatherState>,
     interior: Res<CameraInteriorClaim>,
     rendered: Option<Res<benilla_world::lighting::GameClock>>,
-    suns: Query<&DirectionalLight, With<ShadowSun>>,
     mut cameras: Query<(Entity, &Camera, &mut Camera3d, Option<&VolLightView>), With<WorldCamera>>,
 ) {
     let tier = override_tier.tier(&video);
@@ -300,9 +281,8 @@ fn update_views(
         |t| *t,
     );
     let strength = video.volumetric_light_strength.clamp(0.0, 2.0);
-    let rig_live = suns.iter().any(|sun| sun.shadows_enabled);
-    let body = (tier > 0 && strength > 0.0 && rig_live && interior.0.is_none())
-        .then(|| light_body(&lighting, &scene, &handover))
+    let body = (tier > 0 && strength > 0.0 && interior.0.is_none())
+        .then(|| light_body(&lighting, &scene))
         .flatten();
     for (entity, camera, mut camera3d, old) in &mut cameras {
         let Some((dir, colour)) = body.filter(|_| camera.is_active) else {
@@ -329,12 +309,7 @@ fn update_views(
         let next = VolLightView {
             dir_steps: dir.extend(STEPS[tier as usize]),
             colour: colour.extend(sigma),
-            range: Vec4::new(
-                video.shadow_distance.min(MARCH_MAX),
-                MARCH_START,
-                ANISOTROPY,
-                tune.height,
-            ),
+            range: Vec4::new(MARCH_MAX, MARCH_START, ANISOTROPY, tune.height),
             debug: Vec4::new(tune.debug, 0.0, 0.0, 0.0),
         };
         if old != Some(&next) {
@@ -353,12 +328,24 @@ const HALF_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 struct VolLightPipeline {
     /// `[single, multisampled]` depth: the march's and the composite's layouts.
     march_layouts: [BindGroupLayoutDescriptor; 2],
+    /// What `scene::sun_visibility` reads.
+    air_layout: BindGroupLayoutDescriptor,
     blur_layout: BindGroupLayoutDescriptor,
     composite_layouts: [BindGroupLayoutDescriptor; 2],
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
-    comparison: Sampler,
 }
+
+/// One stage's pass: its label, where it draws, its pipeline, its own inputs with their offsets,
+/// and what `scene::sun_visibility` reads, for the stage that asks.
+type Stage<'a> = (
+    &'static str,
+    &'a TextureView,
+    &'a RenderPipeline,
+    &'a BindGroup,
+    &'a [u32],
+    Option<&'a BindGroup>,
+);
 
 /// Which of the three stages, plus the keys each is specialised on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -402,7 +389,6 @@ fn depth_entry(multisampled: bool) -> BindGroupLayoutEntryBuilder {
 
 fn init_pipeline(
     mut commands: Commands,
-    device: Res<RenderDevice>,
     shader: Res<VolLightShader>,
     fullscreen: Res<FullscreenShader>,
 ) {
@@ -414,14 +400,16 @@ fn init_pipeline(
                 (
                     depth_entry(multisampled),
                     <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GpuLights>(true),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
-                    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
                     <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<VolLightView>(false),
                 ),
             ),
         )
     });
+    let air_layout =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
+            "air_scene_layout",
+            &benilla_assets::scene_inputs::air_layout_entries(),
+        );
     let blur_layout = <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
         "vol_light_blur_layout",
         &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
@@ -446,20 +434,11 @@ fn init_pipeline(
     });
     commands.insert_resource(VolLightPipeline {
         march_layouts,
+        air_layout,
         blur_layout,
         composite_layouts,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        comparison:
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
-                &device,
-                &SamplerDescriptor {
-                    compare: Some(CompareFunction::GreaterEqual),
-                    min_filter: FilterMode::Linear,
-                    mag_filter: FilterMode::Linear,
-                    ..default()
-                },
-            ),
     });
 }
 
@@ -481,12 +460,16 @@ impl SpecializedRenderPipeline for VolLightPipeline {
         let (label, layout, entry, format) = match key {
             VolLightKey::March { multisampled } => {
                 defs.push("VL_MARCH".into());
+                defs.extend(crate::froxel::air_defs());
                 if multisampled {
                     defs.push("MULTISAMPLED".into());
                 }
                 (
                     "vol_light_march",
-                    self.march_layouts[multisampled as usize].clone(),
+                    vec![
+                        self.march_layouts[multisampled as usize].clone(),
+                        self.air_layout.clone(),
+                    ],
                     "fs_march",
                     HALF_FORMAT,
                 )
@@ -495,7 +478,7 @@ impl SpecializedRenderPipeline for VolLightPipeline {
                 defs.push("VL_BLUR".into());
                 (
                     "vol_light_blur",
-                    self.blur_layout.clone(),
+                    vec![self.blur_layout.clone()],
                     "fs_blur",
                     HALF_FORMAT,
                 )
@@ -510,7 +493,7 @@ impl SpecializedRenderPipeline for VolLightPipeline {
                 }
                 (
                     "vol_light_composite",
-                    self.composite_layouts[multisampled as usize].clone(),
+                    vec![self.composite_layouts[multisampled as usize].clone()],
                     "fs_composite",
                     format,
                 )
@@ -518,7 +501,7 @@ impl SpecializedRenderPipeline for VolLightPipeline {
         };
         RenderPipelineDescriptor {
             label: Some(label.into()),
-            layout: vec![layout],
+            layout,
             vertex: <active_renderer::ActiveRenderer as ::renderer::Renderer>::fullscreen_shader_to_vertex_state(&self.fullscreen),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
@@ -673,9 +656,8 @@ impl ViewNode for VolLightNode {
         ) {
             return Ok(());
         }
-        let (Some(view), Some(lights), Some(params)) = (
+        let (Some(view), Some(params)) = (
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<LightMeta>().view_gpu_lights),
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&uniform.0),
         ) else {
             return Ok(());
@@ -689,14 +671,18 @@ impl ViewNode for VolLightNode {
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
                 context,
             );
+        let Some(air) = benilla_world::lighting::air_scene_group(
+            world,
+            &settings.air_layout,
+            &shadows.directional_light_depth_texture_view,
+        ) else {
+            return Ok(());
+        };
         let march_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "vol_light_march",
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.march_layouts[multisampled]),
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_depth_texture_view(depth),
                 view.clone(),
-                lights,
-                &shadows.directional_light_depth_texture_view,
-                &settings.comparison,
                 params.clone(),
             )),
         );
@@ -716,13 +702,14 @@ impl ViewNode for VolLightNode {
             )),
         );
         let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
-        let stages: [(&str, &TextureView, &RenderPipeline, &BindGroup, &[u32]); 3] = [
+        let stages: [Stage; 3] = [
             (
                 "vol_light_march",
                 &half.march.default_view,
                 march,
                 &march_bind,
-                &[view_offset.offset, light_offset.offset],
+                &[view_offset.offset],
+                Some(&air),
             ),
             (
                 "vol_light_blur",
@@ -730,6 +717,7 @@ impl ViewNode for VolLightNode {
                 blur,
                 &blur_bind,
                 &[],
+                None,
             ),
             (
                 "vol_light_composite",
@@ -737,9 +725,10 @@ impl ViewNode for VolLightNode {
                 composite,
                 &composite_bind,
                 &[view_offset.offset],
+                None,
             ),
         ];
-        for (label, destination, pipeline, bind, offsets) in stages {
+        for (label, destination, pipeline, bind, offsets, air) in stages {
             let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(RenderPassColorAttachment {
@@ -759,6 +748,14 @@ impl ViewNode for VolLightNode {
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
                 &mut pass, 0, bind, offsets,
             );
+            if let Some(air) = air {
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_bind_group(
+                    &mut pass,
+                    1,
+                    air,
+                    &[light_offset.offset],
+                );
+            }
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
                 &mut pass,
                 0..3,
@@ -774,19 +771,25 @@ impl ViewNode for VolLightNode {
 mod tests {
     use super::*;
 
-    fn handover_sun(weight: f32) -> ShadowHandover {
-        let mut h = ShadowHandover::default();
-        h.weight = weight;
-        h
-    }
-
     #[test]
-    fn the_sun_body_fades_with_its_lane_weight_and_none_casts_nothing() {
+    fn the_air_takes_the_light_of_the_body_that_is_up() {
         let lighting = WowLighting::default();
         // No sky delivered yet: no direction, nothing to scatter.
-        let scene = SceneLight::default();
-        assert!(light_body(&lighting, &scene, &handover_sun(1.0)).is_none());
-        assert!(light_body(&lighting, &scene, &handover_sun(0.0)).is_none());
+        let mut scene = SceneLight::default();
+        assert!(light_body(&lighting, &scene).is_none());
+        scene.frame.sun.direction = [0.0, 0.8, 0.6];
+        let (toward, high) = light_body(&lighting, &scene).unwrap();
+        assert!(toward.distance(Vec3::new(0.0, 0.8, 0.6)) < 1e-5);
+        scene.frame.sun.direction = [0.995, 0.1, 0.0];
+        let (_, low) = light_body(&lighting, &scene).unwrap();
+        assert!(low.x < high.x, "a low sun lights the air less");
+        scene.frame.sun.direction = [0.0, -0.8, 0.6];
+        assert!(light_body(&lighting, &scene).is_none(), "no moon sent");
+        scene.frame.moon.direction = [0.0, 0.8, -0.6];
+        scene.frame.moon.colour = [0.2, 0.3, 0.5];
+        scene.frame.moon.strength = 1.0;
+        let (toward, _) = light_body(&lighting, &scene).unwrap();
+        assert!(toward.distance(Vec3::new(0.0, 0.8, -0.6)) < 1e-5);
     }
 
     #[test]

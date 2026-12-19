@@ -140,7 +140,13 @@ const GROUPS: &[(&str, &[Knob])] = &[
         "Sun shadows",
         &[
             knob!(flag "characterShadows", character_shadows, "Realtime character silhouettes instead of blobs."),
-            knob!(flag "worldShadows", world_shadows, "Realtime static-world shadows instead of baked terrain shadows."),
+            knob!(
+                "sunShadows",
+                sun_shadows,
+                Integer(0.0..=2.0),
+                "Detail of the shadows of ground, buildings and scenery; never off."
+            ),
+            knob!(flag "worldShadows", world_shadows, "Shadows of foliage and of models drawn one by one."),
             knob!(
                 "shadowDistance",
                 shadow_distance,

@@ -7,9 +7,14 @@
 // The bindings live in the group the pipeline names with the shader def `SCENE_GROUP`: a Bevy
 // material's own group (`MATERIAL_BIND_GROUP`), the static pass's group 2, the effect pass's
 // group 1. Their numbers are the same everywhere (`benilla_assets::scene_inputs`):
+//   88 the near map (sun and moon), 89 where its slices are,
 //   90 the light blob, 91 the light-shadow atlas, 92 its comparison sampler, 93 its table.
 // A pipeline binds only what its shaders use; the static pass and the surface materials bind all
-// four, the far terrain and the particle pass the blob alone.
+// of them, the water and the passes in the air what the sun's shadow needs, the far terrain and the
+// particle pass the blob alone.
+//
+// A pass without Bevy's view group binds the old shadow map here too (84, 85), under
+// `OLD_MAP_IN_SCENE_GROUP`; both go with that map in step L3.3.
 //
 // The blob is packed by `lighting::global_light` (header + point rows, `pack_header_rows` /
 // `pack_point_rows`, from `render_records::{FrameLight, LightTable}`), the `MonkeyFrame` block
@@ -19,6 +24,10 @@
 
 #import benilla::monkey_frame::MonkeyFrame
 #import benilla::light_shadow::TorchTable
+#import benilla::shadow_hook::NearSlices
+#ifdef OLD_MAP_IN_SCENE_GROUP
+#import bevy_pbr::mesh_view_types::Lights
+#endif
 
 // The frame's light: rows 0-20, the point table, the frame settings and the rain shelter grid.
 // Row 17, field by field.
@@ -33,7 +42,7 @@ struct FrameRows {
     sky: vec4<f32>,          // 0  rgb the sky's light (linear); w unread
     sun: vec4<f32>,          // 1  rgb the sun's light (linear, after the air); w unread
     sun_dir: vec4<f32>,      // 2  xyz the sun's TRAVEL direction (to-sun = −xyz); w directional on
-    _free: vec4<f32>,        // 3  free (the retired celestial specular colour)
+    world: vec4<f32>,        // 3  x 1 in the world, 0 in an off-world view (no near map there)
     fog: vec4<f32>,          // 4  rgb the scene fog (gamma); w fog on (> 0.5)
     fog_params: vec4<f32>,   // 5  x start yd, y end yd, z the signed +sun/−moon shadow weight, w farclip
     moon: vec4<f32>,         // 6  rgb the moon's light (linear, after the air); w unread
@@ -84,6 +93,12 @@ struct LightBlob {
 
 @group(#{SCENE_GROUP}) @binding(90) var<storage, read> blob: LightBlob;
 // The light-shadow atlas (Depth32, reverse-Z), its comparison sampler and its table.
+@group(#{SCENE_GROUP}) @binding(88) var near_map: texture_depth_2d_array;
+@group(#{SCENE_GROUP}) @binding(89) var<storage, read> near_slices: NearSlices;
+#ifdef OLD_MAP_IN_SCENE_GROUP
+@group(#{SCENE_GROUP}) @binding(84) var<uniform> old_lights: Lights;
+@group(#{SCENE_GROUP}) @binding(85) var old_map: texture_depth_2d_array;
+#endif
 @group(#{SCENE_GROUP}) @binding(91) var shadow_atlas: texture_depth_2d_array;
 @group(#{SCENE_GROUP}) @binding(92) var shadow_sampler: sampler_comparison;
 @group(#{SCENE_GROUP}) @binding(93) var<storage, read> shadow_table: TorchTable;

@@ -10,8 +10,8 @@
 //! The calls that describe the world's objects go into the adapter's world table
 //! (`world_table`), which the [`Inbox`] holds beside the light. Bevy's render world takes the
 //! changes out once a frame and keeps the table on the graphics card, where the picker chooses what
-//! each slice of the sun's shadow map needs (`picker`, `near_slices`;
-//! docs/architecture/l3-sun-shadows.md).
+//! each slice of the sun's shadow map needs (`picker`, `near_slices`) and the map is drawn from its
+//! lists (`near_map`; docs/architecture/l3-sun-shadows.md). Shaders read it through [`NearMap`].
 //!
 //! The adapter cannot know where in the game's frame its calls are made, so program start-up
 //! hands it one [`Slot`] per delivery step: the place in the frame, after the call is made and
@@ -33,9 +33,12 @@ use render_records::{
 };
 use renderer::{MeshData, Meter, Renderer};
 
+mod near_map;
 mod near_slices;
 mod picker;
 mod world_table;
+
+pub use near_map::NearMap;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
 /// packer, the fog effects, the sky, the clouds, the water, the shadow rig).
@@ -161,6 +164,7 @@ impl Plugin for BevyAdapterPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.inbox.clone())
             .init_resource::<SceneLight>()
+            .add_systems(PreStartup, near_map::make)
             .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
             .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));
     }

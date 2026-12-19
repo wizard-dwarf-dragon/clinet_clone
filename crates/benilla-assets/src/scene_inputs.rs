@@ -10,14 +10,28 @@ use bevy::render::render_resource::RenderPipelineDescriptor;
 use bevy::render::render_resource::SamplerBindingType;
 use bevy::render::render_resource::ShaderStages;
 use bevy::render::render_resource::TextureSampleType;
+use bevy::shader::ShaderDefVal;
 
 /// The shader def naming the group the scene inputs are bound in (`scene_layout.wgsl`).
 pub const SCENE_GROUP_DEF: &str = "SCENE_GROUP";
+/// The shader def that gives a pipeline `scene::sun_visibility` (`scene.wgsl`).
+pub const SUN_VISIBILITY_DEF: &str = "SUN_VISIBILITY";
+/// The shader def of a pass without Bevy's view group, which binds the old shadow map in the scene
+/// group. Goes with that map (step L3.3), and the two bindings with it.
+pub const OLD_MAP_DEF: &str = "OLD_MAP_IN_SCENE_GROUP";
+/// The old map's light (`var<uniform>`, at the view's offset).
+pub const SCENE_OLD_LIGHTS_BINDING: u32 = 84;
+/// The old map (`texture_depth_2d_array`).
+pub const SCENE_OLD_MAP_BINDING: u32 = 85;
+/// The near map (`texture_depth_2d_array`, fragment).
+pub const SCENE_NEAR_MAP_BINDING: u32 = 88;
+/// Where the near map's slices are (`var<storage, read>`, fragment).
+pub const SCENE_NEAR_SLICES_BINDING: u32 = 89;
 /// The light blob (`var<storage, read>`, vertex + fragment).
 pub const SCENE_LIGHT_BINDING: u32 = 90;
 /// The light-shadow atlas (`texture_depth_2d_array`, fragment).
 pub const SCENE_SHADOW_ATLAS_BINDING: u32 = 91;
-/// The atlas's comparison sampler (fragment).
+/// The comparison sampler of the atlas and the near map (fragment).
 pub const SCENE_SHADOW_SAMPLER_BINDING: u32 = 92;
 /// The light-shadow table (`var<storage, read>`, fragment).
 pub const SCENE_SHADOW_TABLE_BINDING: u32 = 93;
@@ -25,11 +39,18 @@ pub const SCENE_SHADOW_TABLE_BINDING: u32 = 93;
 /// Tell both stages of `descriptor` which bind group holds the scene inputs. Every pipeline whose
 /// shaders import `benilla::scene` calls this once; a missing def fails the shader's composition.
 pub fn set_scene_group(descriptor: &mut RenderPipelineDescriptor, group: u32) {
-    let def = || bevy::shader::ShaderDefVal::UInt(SCENE_GROUP_DEF.into(), group);
-    descriptor.vertex.shader_defs.push(def());
+    descriptor.vertex.shader_defs.extend(sun_defs(group));
     if let Some(fragment) = descriptor.fragment.as_mut() {
-        fragment.shader_defs.push(def());
+        fragment.shader_defs.extend(sun_defs(group));
     }
+}
+
+/// The defs of a pipeline that asks `scene::sun_visibility`, with its scene inputs in `group`.
+pub fn sun_defs(group: u32) -> [ShaderDefVal; 2] {
+    [
+        ShaderDefVal::UInt(SCENE_GROUP_DEF.into(), group),
+        ShaderDefVal::Bool(SUN_VISIBILITY_DEF.into(), true),
+    ]
 }
 
 /// [`set_scene_group`] for a Bevy material, whose scene inputs sit in its own group.
@@ -37,10 +58,10 @@ pub fn set_material_scene_group(descriptor: &mut RenderPipelineDescriptor) {
     set_scene_group(descriptor, bevy::pbr::MATERIAL_BIND_GROUP_INDEX as u32);
 }
 
-/// The scene group's layout for a hand-built pipeline (the static pass): all four inputs at their
+/// The scene group's layout for a hand-built pipeline (the static pass): all the inputs at their
 /// numbers. The blob is read by both stages (the vertex stage's wind, waterlines and skins); the
 /// shadow atlas, sampler and table by the fragment stage only.
-pub fn scene_layout_entries() -> BindGroupLayoutEntries<4> {
+pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
         ShaderStages::FRAGMENT,
         (
@@ -60,6 +81,48 @@ pub fn scene_layout_entries() -> BindGroupLayoutEntries<4> {
                 SCENE_SHADOW_TABLE_BINDING,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
             ),
+            (
+                SCENE_NEAR_MAP_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
+            ),
+            (
+                SCENE_NEAR_SLICES_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+            ),
+        ),
+    )
+}
+
+/// The scene group's layout for a pass in the air (the fog, the light shafts): what
+/// `scene::sun_visibility` reads, with the old map, whose light sits at the view's offset.
+pub fn air_layout_entries() -> BindGroupLayoutEntries<6> {
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
+        ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+        (
+            (
+                SCENE_OLD_LIGHTS_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<bevy::pbr::GpuLights>(true),
+            ),
+            (
+                SCENE_OLD_MAP_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
+            ),
+            (
+                SCENE_NEAR_MAP_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
+            ),
+            (
+                SCENE_NEAR_SLICES_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+            ),
+            (
+                SCENE_LIGHT_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+            ),
+            (
+                SCENE_SHADOW_SAMPLER_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
+            ),
         ),
     )
 }
@@ -70,8 +133,9 @@ pub fn scene_layout_entries() -> BindGroupLayoutEntries<4> {
 /// `the_material_fields_use_the_scene_numbers` checks).
 ///
 /// `scene_material! { light: <struct> }` adds the light blob alone (`scene_light`), for materials
-/// whose shaders ask no shadow question (the far terrain, the water); `scene_material! { full:
-/// <struct> }` adds the light-shadow atlas, its comparison sampler and its table as well
+/// whose shaders ask no shadow question (the far terrain); `scene_material! { sun: <struct> }` adds
+/// what `scene::sun_visibility` reads as well (`scene_near_map`, `scene_near_slices`; the water);
+/// `scene_material! { full: <struct> }` adds the light-shadow atlas, its comparison sampler and its table as well
 /// (`scene_shadow_atlas`, `scene_shadow_table`). The atlas image and the table buffer are created
 /// once at startup and always bound: a material built against a missing image never gets a bind
 /// group, and every surface drawn with it blanks.
@@ -85,6 +149,24 @@ macro_rules! scene_material {
             /// place once a frame; both stages read it.
             #[storage(90, read_only, buffer, visibility(vertex, fragment))]
             pub scene_light: bevy::render::render_resource::Buffer,
+        }
+    };
+    (sun: $(#[$meta:meta])* $vis:vis struct $name:ident { $($body:tt)* }) => {
+        $(#[$meta])*
+        $vis struct $name {
+            $($body)*
+            /// The scene light blob (`benilla::scene`), shared by every material and rewritten in
+            /// place once a frame; both stages read it.
+            #[storage(90, read_only, buffer, visibility(vertex, fragment))]
+            pub scene_light: bevy::render::render_resource::Buffer,
+            /// The near map: the depth of the world as seen from the sun or the moon, one layer a
+            /// slice (the adapter draws it every frame).
+            #[texture(88, dimension = "2d_array", sample_type = "depth", visibility(fragment))]
+            #[sampler(92, sampler_type = "comparison", visibility(fragment))]
+            pub scene_near_map: bevy::asset::Handle<bevy::image::Image>,
+            /// Where the near map's slices are, rewritten in place every frame.
+            #[storage(89, read_only, buffer, visibility(fragment))]
+            pub scene_near_slices: bevy::render::render_resource::Buffer,
         }
     };
     (full: $(#[$meta:meta])* $vis:vis struct $name:ident { $($body:tt)* }) => {
@@ -104,6 +186,13 @@ macro_rules! scene_material {
             /// a frame.
             #[storage(93, read_only, buffer, visibility(fragment))]
             pub scene_shadow_table: bevy::render::render_resource::Buffer,
+            /// The near map: the depth of the world as seen from the sun or the moon, one layer a
+            /// slice (the adapter draws it every frame).
+            #[texture(88, dimension = "2d_array", sample_type = "depth", visibility(fragment))]
+            pub scene_near_map: bevy::asset::Handle<bevy::image::Image>,
+            /// Where the near map's slices are, rewritten in place every frame.
+            #[storage(89, read_only, buffer, visibility(fragment))]
+            pub scene_near_slices: bevy::render::render_resource::Buffer,
         }
     };
 }
@@ -117,6 +206,8 @@ mod tests {
     fn the_material_fields_use_the_scene_numbers() {
         let src = include_str!("scene_inputs.rs");
         for attr in [
+            format!("#[texture({SCENE_NEAR_MAP_BINDING}, dimension = \"2d_array\""),
+            format!("#[storage({SCENE_NEAR_SLICES_BINDING}, read_only, buffer, visibility(fragment))]"),
             format!("#[storage({SCENE_LIGHT_BINDING}, read_only, buffer, visibility(vertex, fragment))]"),
             format!("#[texture({SCENE_SHADOW_ATLAS_BINDING}, dimension = \"2d_array\""),
             format!("#[sampler({SCENE_SHADOW_SAMPLER_BINDING}, sampler_type = \"comparison\""),

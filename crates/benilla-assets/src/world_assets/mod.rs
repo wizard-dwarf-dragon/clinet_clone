@@ -653,6 +653,8 @@ impl WorldAssets {
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: self.torch.depth.clone(),
                 scene_shadow_table: self.torch.table.clone(),
+                scene_near_map: self.torch.near_map.clone(),
+                scene_near_slices: self.torch.near_slices.clone(),
             },
         });
         self.model_materials.insert(key, handle.clone());

@@ -182,7 +182,9 @@ pub(crate) struct VideoConfig {
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
-    /// Whether the STATIC WORLD (trees, buildings, foliage) casts realtime shadows. Independent of [`Self::character_shadows`] — either drives
+    /// What the sun's and moon's shadows of the world may cost (`sunShadows`), 0 (least) to 2.
+    pub(crate) sun_shadows: u32,
+    /// Whether FOLIAGE and models drawn one by one cast realtime shadows. Independent of [`Self::character_shadows`] — either drives
     /// the shared shadow rig (`character_shadow` / `world_shadow`).
     pub(crate) world_shadows: bool,
     /// Whether CHARACTERS (players, NPCs, creatures, mounts) cast realtime silhouettes instead of
@@ -309,6 +311,7 @@ impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             vsync: !novsync_env(),
+            sun_shadows: 1,
             world_shadows: true,
             character_shadows: true,
             shadow_distance: crate::shadow_core::DEFAULT_SHADOW_DISTANCE,
@@ -507,6 +510,7 @@ pub(crate) fn on_cvar(
         "parallaxshadows" => cfg.parallax_shadows = v.clamp(0.0, 1.0),
         "parallaxocclusion" => cfg.parallax_occlusion = v.clamp(0.0, 1.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
+        "sunshadows" => cfg.sun_shadows = (v.max(0.0) as u32).min(2),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),
         "shadowdistance" => {

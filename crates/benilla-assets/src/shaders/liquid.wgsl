@@ -19,7 +19,6 @@
     mesh_view_bindings::{view, globals},
 }
 // The sun's shadow map (the same fetch every surface reads).
-#import benilla::shadow_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission and magma fog resistance.
@@ -5108,16 +5107,7 @@ fn body_lift(a_g: vec3<f32>, lift: f32) -> vec3<f32> {
 fn water_sun_vis(world_pos: vec3<f32>, column: f32) -> f32 {
     let l = normalize(scene::shadow_travel());
     let g = world_pos + l * (min(max(column, 0.0), 16.0) / max(-l.y, 0.2));
-    let p = vec4<f32>(g, 1.0);
-    let vis = shadow_hook::realtime_shadow_bodies(
-        p,
-        vec3<f32>(0.0, 1.0, 0.0),
-        (view.view_from_world * p).z,
-        distance(g, view.world_position),
-        scene::shadow_reach(),
-        scene::sun_shadow_weight(),
-        scene::moon_shadow_weight(),
-    );
+    let vis = scene::sun_visibility(g, vec3<f32>(0.0, 1.0, 0.0));
     return select(vis.y, vis.x, scene::sun_up());
 }
 

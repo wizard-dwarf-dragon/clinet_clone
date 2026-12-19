@@ -38,13 +38,13 @@
 //! - The grid is a fixed froxel BUDGET, not a fixed divisor, so 1080p and 4K both solve about
 //!   160x90x64 froxels and the cost and the volume's memory are the same on every monitor.
 use crate::{
-    shadow_core::{ShadowSet, ShadowSun},
+    shadow_core::ShadowSet,
     video::VideoConfig,
     volumetric_fog::{self, FogLabel, FogLamps, MAX_FOG_LAMPS},
     volumetric_light,
 };
 use benilla_world::{
-    lighting::{ShadowHandover, WorldTime, WowLighting},
+    lighting::{WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -53,8 +53,6 @@ use bevy::camera::primitives::Frustum;
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::pbr::GpuLights;
-use bevy::pbr::LightMeta;
 use bevy::pbr::ViewLightsUniformOffset;
 use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
@@ -73,7 +71,6 @@ use bevy::render::render_resource::CachedComputePipelineId;
 use bevy::render::render_resource::CachedRenderPipelineId;
 use bevy::render::render_resource::ColorTargetState;
 use bevy::render::render_resource::ColorWrites;
-use bevy::render::render_resource::CompareFunction;
 use bevy::render::render_resource::ComputePassDescriptor;
 use bevy::render::render_resource::ComputePipelineDescriptor;
 use bevy::render::render_resource::Extent3d;
@@ -416,13 +413,11 @@ fn update_views(
     fog_override: Option<Res<volumetric_fog::FogOverride>>,
     tune: Res<FroxelTune>,
     lighting: Res<WowLighting>,
-    handover: Res<ShadowHandover>,
     clock: Res<WorldTime>,
     weather: Res<WeatherState>,
     interior: Res<CameraInteriorClaim>,
     scene_light: Res<bevy_adapter::SceneLight>,
     rendered: Option<Res<benilla_world::lighting::GameClock>>,
-    suns: Query<&DirectionalLight, With<ShadowSun>>,
     mut cameras: Query<
         (
             Entity,
@@ -435,16 +430,14 @@ fn update_views(
     >,
 ) {
     let live = live_tier(&video, fog_override.as_deref()) == FROXEL_TIER;
-    let rig_live = suns.iter().any(|sun| sun.shadows_enabled);
     let indoors = interior.0.is_some();
-    // The lit share needs a body that actually casts, and the same hand-over policy the shaft lane
-    // uses, so the two can never disagree about whether it is the sun's hour or the moon's. In a
+    // The lit share needs a body that is up, by the same rule the shaft lane uses, so the two can
+    // never disagree about whether it is the sun's hour or the moon's. In a
     // room there is nothing for the sky's haze to stand in the shadow of.
     let body = live
-        && rig_live
         && !indoors
         && tune.debug != 3
-        && volumetric_light::light_body(&lighting, &scene_light, &handover).is_some();
+        && volumetric_light::light_body(&lighting, &scene_light).is_some();
     let weather_amount = weather
         .sky_density
         .max(weather.effect_density)
@@ -514,11 +507,12 @@ struct FroxelLabel;
 #[derive(Resource)]
 struct FroxelPipeline {
     solve_layout: BindGroupLayoutDescriptor,
+    /// What `scene::sun_visibility` reads.
+    air_layout: BindGroupLayoutDescriptor,
     /// `[single, multisampled]` depth.
     composite_layouts: [BindGroupLayoutDescriptor; 2],
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
-    comparison: Sampler,
     linear: Sampler,
     solve: CachedComputePipelineId,
 }
@@ -533,6 +527,13 @@ struct FroxelKey {
 
 #[derive(Component)]
 struct ViewFroxelPipeline(CachedRenderPipelineId);
+
+/// The defs of a pass in the air that asks `scene::sun_visibility`, its scene inputs in group 1.
+pub(crate) fn air_defs() -> impl Iterator<Item = ShaderDefVal> {
+    benilla_assets::scene_inputs::sun_defs(1)
+        .into_iter()
+        .chain([benilla_assets::scene_inputs::OLD_MAP_DEF.into()])
+}
 
 fn light_defs() -> Vec<ShaderDefVal> {
     vec![
@@ -562,9 +563,6 @@ fn init_pipeline(
             (
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<FroxelView>(false),
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<ViewUniform>(true),
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<GpuLights>(true),
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::sampler(SamplerBindingType::Comparison),
                 // The previous frame's volume, read through a trilinear sampler at a reprojected
                 // position that is never texel-aligned.
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_3d(TextureSampleType::Float { filterable: true }),
@@ -574,6 +572,11 @@ fn init_pipeline(
             ),
         ),
     );
+    let air_layout =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
+            "air_scene_layout",
+            &benilla_assets::scene_inputs::air_layout_entries(),
+        );
     let composite_layouts = [false, true].map(|multisampled| {
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
             "froxel_composite_layout",
@@ -596,9 +599,10 @@ fn init_pipeline(
     });
     let mut defs = light_defs();
     defs.push("FROXEL_SOLVE".into());
+    defs.extend(air_defs());
     let solve = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_queue_compute_pipeline(&cache, ComputePipelineDescriptor {
         label: Some("froxel_solve".into()),
-        layout: vec![solve_layout.clone()],
+        layout: vec![solve_layout.clone(), air_layout.clone()],
         push_constant_ranges: vec![],
         shader: shader.0.clone(),
         shader_defs: defs,
@@ -608,19 +612,10 @@ fn init_pipeline(
     });
     commands.insert_resource(FroxelPipeline {
         solve_layout,
+        air_layout,
         composite_layouts,
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
-        comparison:
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
-                &device,
-                &SamplerDescriptor {
-                    compare: Some(CompareFunction::GreaterEqual),
-                    min_filter: FilterMode::Linear,
-                    mag_filter: FilterMode::Linear,
-                    ..default()
-                },
-            ),
         linear:
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
                 &device,
@@ -887,10 +882,16 @@ impl ViewNode for FroxelSolveNode {
         let Some(solve) = <active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_compute_pipeline(cache, settings.solve) else {
             return Ok(());
         };
-        let (Some(view), Some(lights), Some(params)) = (
+        let (Some(view), Some(params)) = (
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<ViewUniforms>().uniforms),
-            <active_renderer::ActiveRenderer as ::renderer::Renderer>::dynamic_uniform_buffer_binding(&world.resource::<LightMeta>().view_gpu_lights),
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer_binding(&uniform.0),
+        ) else {
+            return Ok(());
+        };
+        let Some(air) = benilla_world::lighting::air_scene_group(
+            world,
+            &settings.air_layout,
+            &shadows.directional_light_depth_texture_view,
         ) else {
             return Ok(());
         };
@@ -900,9 +901,6 @@ impl ViewNode for FroxelSolveNode {
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
                 params,
                 view,
-                lights,
-                &shadows.directional_light_depth_texture_view,
-                &settings.comparison,
                 &volumes.history[1 - current],
                 &settings.linear,
                 &volumes.history[current],
@@ -924,7 +922,13 @@ impl ViewNode for FroxelSolveNode {
             &mut pass,
             0,
             &bind,
-            &[view_offset.offset, light_offset.offset],
+            &[view_offset.offset],
+        );
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_set_bind_group(
+            &mut pass,
+            1,
+            &air,
+            &[light_offset.offset],
         );
         // One thread per screen column of froxels; each walks every slice.
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(

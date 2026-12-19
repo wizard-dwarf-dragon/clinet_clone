@@ -1,6 +1,6 @@
 //! The WGSL tripwire for every shader that reads the scene inputs (`benilla::scene`):
 //! `wow_model.wgsl`, `terrain.wgsl`, `wdl.wgsl`, `liquid.wgsl`, and in `benilla-world` the static
-//! pass's `static_gx.wgsl` and the effect pass's `wow_effect.wgsl`, composed with naga_oil and
+//! pass's `static_gx.wgsl` and the effect pass's `wow_effect.wgsl`, and in `benilla-app` the light shafts and the froxel volume, composed with naga_oil and
 //! validated with naga,
 //! as Bevy's shader cache composes them ([`wgsl`]), over the vertex layouts and material defs
 //! their pipelines take. A shader error otherwise shows only at
@@ -29,13 +29,17 @@ fn check(file: &str, variants: &[&[&str]]) {
 }
 
 fn check_at(path: &Path, scene_group: u32, variants: &[&[&str]]) {
+    let source = std::fs::read_to_string(path).expect("the shader file");
+    check_source(path, source, scene_group, variants);
+}
+
+fn check_source(path: &Path, source: String, scene_group: u32, variants: &[&[&str]]) {
     let Some(modules) = wgsl::bevy_modules() else {
         return;
     };
     let path = path.to_path_buf();
     let file = path.file_name().unwrap().to_string_lossy().into_owned();
     let file = file.as_str();
-    let source = std::fs::read_to_string(&path).expect(file);
     let mut composer = wgsl::composer_for(&source, &modules)
         .unwrap_or_else(|e| panic!("{file}'s imports do not compose: {e}"));
     let mut failures = Vec::new();
@@ -144,4 +148,30 @@ fn wow_effect_wgsl_compiles() {
     let refs: Vec<&[&str]> = sets.iter().map(Vec::as_slice).collect();
     // The effect pass binds the scene's light blob in its group 1 (particles/render.rs).
     check_at(&path, 1, &refs);
+}
+
+/// The passes in the air that ask `scene::air_visibility`, their scene inputs in group 1 with the
+/// old map beside them (`scene_inputs::air_layout_entries`).
+#[test]
+fn the_air_shaders_compile() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benilla-app/src");
+    check_at(
+        &app.join("volumetric_light.wgsl"),
+        1,
+        &[&["OLD_MAP_IN_SCENE_GROUP", "VL_MARCH"]],
+    );
+    check_at(
+        &app.join("froxel.wgsl"),
+        1,
+        &[&["OLD_MAP_IN_SCENE_GROUP", "FROXEL_SOLVE"]],
+    );
+    // The fog pass keeps its shader in its Rust file, as one raw string.
+    let path = app.join("volumetric_fog.rs");
+    let code = std::fs::read_to_string(&path).expect("the fog pass");
+    let shader = code
+        .split_once("const FOG_SHADER: &str = r#\"")
+        .and_then(|(_, rest)| rest.split_once("\"#;"))
+        .expect("the fog pass's shader")
+        .0;
+    check_source(&path, shader.into(), 1, &[&["OLD_MAP_IN_SCENE_GROUP"]]);
 }
