@@ -58,7 +58,7 @@ pub struct WorldFeeder<K> {
 }
 
 /// A number equal for equal materials. Every field is named, so a new one cannot be left out.
-fn mark_of(m: &MaterialData) -> u64 {
+pub fn mark_of(m: &MaterialData) -> u64 {
     let MaterialData {
         blend,
         two_sided,
@@ -167,6 +167,29 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
                     },
                 );
             }
+        }
+    }
+
+    /// Moves each object of a region: `placement` is asked by the object's place in it.
+    pub fn place(
+        &mut self,
+        renderer: &mut dyn Renderer,
+        region: K,
+        placement: impl Fn(usize) -> Placement,
+    ) {
+        let Some(fed) = self.regions.get_mut(&region) else {
+            return;
+        };
+        for (i, object) in fed.objects.iter_mut().enumerate() {
+            let Some(object) = object else { continue };
+            renderer.update_instance(
+                object.instance,
+                InstanceChange {
+                    changed: InstanceChange::PLACEMENT,
+                    placement: placement(i),
+                    ..Default::default()
+                },
+            );
         }
     }
 

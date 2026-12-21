@@ -163,6 +163,11 @@ fn unit_sun_visibility(p: vec3<f32>, n: vec3<f32>, place: vec3<f32>) -> vec2<f32
     return near_visibility(p, n) * old_visibility(at, p, vec3<f32>(0.0, 1.0, 0.0));
 }
 
+// The layer that shows slice `i`: its kept picture, or, with movers in it, the copy they are drawn on.
+fn near_layer(i: u32) -> i32 {
+    return i32(i + shadow_hook::NEAR_SLICES * ((near_slices.movers >> i) & 1u));
+}
+
 // How much of the body reaches `p`, whose finest slice is `first`: 1 all of it, 0 none. An edge is as
 // soft as the body is wide at the distance of what stands in the way, no more and no less
 // (l3-sun-shadows.md, section 9). A wide edge is read from a coarser slice, one that holds the point
@@ -170,7 +175,7 @@ fn unit_sun_visibility(p: vec3<f32>, n: vec3<f32>, place: vec3<f32>) -> vec2<f32
 fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let taps = near_slices.taps;
     if (dot(n, n) < 0.25) {
-        return shadow_hook::near_air(near_slices.slices[first], i32(first), p, near_slices.used,
+        return shadow_hook::near_air(near_slices.slices[first], near_layer(first), p, near_slices.used,
             near_map, shadow_sampler);
     }
     let cone = 0.5 * near_slices.width;
@@ -178,11 +183,11 @@ fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     var face = shadow_hook::near_face(s, p, n);
     // First as wide as the disc could be at the far end of the map, then only as wide as it is at the
     // farthest thing found there.
-    let widest = shadow_hook::near_in_the_way(s, i32(first), face, cone, cone * (s.reach + s.radius),
+    let widest = shadow_hook::near_in_the_way(s, near_layer(first), face, cone, cone * (s.reach + s.radius),
         near_map);
     var soft = 0.0;
     if (widest.y > 0.0) {
-        let found = shadow_hook::near_in_the_way(s, i32(first), face, cone, cone * widest.z, near_map);
+        let found = shadow_hook::near_in_the_way(s, near_layer(first), face, cone, cone * widest.z, near_map);
         soft = cone * found.x / max(found.y, 1.0);
     }
     // Nothing found: a thin thing between the cells is still met at the point itself.
@@ -203,7 +208,7 @@ fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     // A single texel is averaged with few samples where the surface does not stretch it.
     let small = soft <= s.texel && !shadow_hook::near_grazed(face);
-    return shadow_hook::near_seen(s, i32(i), face, soft, select(taps, min(taps, 4u), small), near_map);
+    return shadow_hook::near_seen(s, near_layer(i), face, soft, select(taps, min(taps, 4u), small), near_map);
 }
 
 fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {

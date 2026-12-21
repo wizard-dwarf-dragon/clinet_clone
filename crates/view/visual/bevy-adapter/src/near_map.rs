@@ -23,8 +23,9 @@ pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float
 /// What a shader needs to ask the near map: made once at start-up and bound by every surface.
 #[derive(Resource, Clone, ExtractResource)]
 pub struct NearMap {
-    /// The depth pictures, one layer a slice, each with its pyramid as the smaller levels. Greater is
-    /// nearer the body; its sampler compares.
+    /// The depth pictures, each with its pyramid as the smaller levels: layer `i` is slice `i`'s kept
+    /// picture of the still things, layer `SLICES + i` a copy of it with the movers drawn on top.
+    /// Greater is nearer the body; its sampler compares.
     pub depth: Handle<Image>,
     /// Where each slice is and which body it holds ([`Shown`]), rewritten in place every frame.
     pub slices: Buffer,
@@ -45,7 +46,8 @@ pub(crate) struct Shown {
     pub used: f32,
     /// Samples the edge filter takes.
     pub taps: u32,
-    pub unused: u32,
+    /// Bit `i`: slice `i` has movers drawn on top, in layer `SLICES + i`.
+    pub movers: u32,
 }
 
 impl Shown {
@@ -63,7 +65,7 @@ impl Shown {
             width: 2.0 * (source.angular_size * 0.5).to_radians().tan(),
             used: quality.texels * (1.0 + MARGIN) / PICTURE_TEXELS,
             taps: quality.taps,
-            unused: 0,
+            movers: 0,
         }
     }
 }
@@ -86,14 +88,16 @@ pub(crate) fn make(
                 size: wgpu::Extent3d {
                     width: edge,
                     height: edge,
-                    depth_or_array_layers: SLICES as u32,
+                    depth_or_array_layers: 2 * SLICES as u32,
                 },
                 mip_level_count: LEVELS,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             sampler: ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -238,8 +242,10 @@ impl NearMapPass {
         self.counted = false;
     }
 
-    /// Draws each slice of `picture` in `redraw` (bit `i` for slice `i`) into `encoder`, then its
-    /// pyramid; `texels` is what a slice needs at this quality.
+    /// Draws the still things of each slice of `picture` in `redraw` (bit `i` for slice `i`) into
+    /// its kept picture, then its pyramid; then, for each slice in `movers`, copies the kept picture
+    /// to the shown one, draws the movers on top and builds that pyramid. `texels` is what a slice
+    /// needs at this quality.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -248,6 +254,7 @@ impl NearMapPass {
         slices: &wgpu::Buffer,
         picture: &wgpu::Texture,
         redraw: u32,
+        movers: u32,
         texels: f32,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -283,41 +290,81 @@ impl NearMapPass {
         // A slice is drawn with its margin, at the same texel.
         let used = texels * (1.0 + MARGIN);
         for slice in (0..SLICES as u32).filter(|i| redraw & (1 << i) != 0) {
-            let view = level_view(picture, slice, 0);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("near_map"),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_viewport(0.0, 0.0, used, used, 0.0, 1.0);
-            pass.set_bind_group(0, &group, &[slice * self.number_step]);
-            for block in blocks.iter().filter(|b| b.room > 0) {
-                pass.set_pipeline(&self.pipelines[&block.lie]);
-                pass.set_vertex_buffer(0, block.vertices.slice(..));
-                pass.set_index_buffer(block.indices.slice(..), block.lie.indices);
-                let first = u64::from(slice * lists.room + block.first) * crate::picker::DRAW_BYTES;
-                if self.counted {
-                    let count = u64::from(slice * lists.blocks + block.number) * 4;
-                    pass.multi_draw_indexed_indirect_count(
-                        lists.draws,
-                        first,
-                        lists.counts,
-                        count,
-                        block.room,
-                    );
-                } else {
-                    pass.multi_draw_indexed_indirect(lists.draws, first, block.room);
-                }
-            }
-            drop(pass);
+            self.draw_list(lists, blocks, &group, picture, slice, slice, used, encoder);
             self.pyramid.encode(picture, slice, used, device, encoder);
+        }
+        let side = picture.width();
+        for slice in (0..SLICES as u32).filter(|i| movers & (1 << i) != 0) {
+            let shown = SLICES as u32 + slice;
+            let layer = |z| wgpu::TexelCopyTextureInfo {
+                texture: picture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z },
+                aspect: wgpu::TextureAspect::All,
+            };
+            let size = wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(layer(slice), layer(shown), size);
+            self.draw_list(lists, blocks, &group, picture, slice, shown, used, encoder);
+            self.pyramid.encode(picture, shown, used, device, encoder);
+        }
+    }
+
+    /// Draws list `list` (a slice's still things, or `SLICES` on, its movers) of `slice` into layer
+    /// `layer` of `picture`: cleared first for the still things, on top for the movers.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_list(
+        &self,
+        lists: &Lists,
+        blocks: &[BlockDraws],
+        group: &wgpu::BindGroup,
+        picture: &wgpu::Texture,
+        slice: u32,
+        layer: u32,
+        used: f32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let list = layer;
+        let load = if layer < SLICES as u32 {
+            wgpu::LoadOp::Clear(0.0)
+        } else {
+            wgpu::LoadOp::Load
+        };
+        let view = level_view(picture, layer, 0);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("near_map"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_viewport(0.0, 0.0, used, used, 0.0, 1.0);
+        pass.set_bind_group(0, group, &[slice * self.number_step]);
+        for block in blocks.iter().filter(|b| b.room > 0) {
+            pass.set_pipeline(&self.pipelines[&block.lie]);
+            pass.set_vertex_buffer(0, block.vertices.slice(..));
+            pass.set_index_buffer(block.indices.slice(..), block.lie.indices);
+            let first = u64::from(list * lists.room + block.first) * crate::picker::DRAW_BYTES;
+            if self.counted {
+                let count = u64::from(list * lists.blocks + block.number) * 4;
+                pass.multi_draw_indexed_indirect_count(
+                    lists.draws,
+                    first,
+                    lists.counts,
+                    count,
+                    block.room,
+                );
+            } else {
+                pass.multi_draw_indexed_indirect(lists.draws, first, block.room);
+            }
         }
     }
 

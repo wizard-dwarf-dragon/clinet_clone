@@ -21,7 +21,8 @@ pub(crate) struct InstanceRow {
     pub mesh: u32,
     pub material: u32,
     pub visible: u32,
-    pub unused: u32,
+    /// 1 for a mover (set by the picker's table, `picker.rs`): drawn each frame on top of the kept picture.
+    pub mover: u32,
 }
 
 /// What changed since the last time: each row's number and what it holds now.
@@ -237,7 +238,7 @@ impl WorldTable {
                     mesh: d.mesh.index,
                     material: d.material.index,
                     visible: u32::from(*visible),
-                    unused: 0,
+                    mover: 0,
                 })
             }),
         }

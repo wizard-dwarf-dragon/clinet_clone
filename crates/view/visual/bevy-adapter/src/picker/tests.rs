@@ -169,13 +169,14 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
     let slices = near_slices::fit(&view, Vec3::new(0.4, 0.5, 0.3).normalize(), 2048.0);
 
     let mut table = Table::default();
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     let mut picker = Picker::new(&device);
     let mut encoder = device.create_command_encoder(&Default::default());
     assert!(!picker.encode(
         &mut table,
         slices,
         ALL,
+        0,
         false,
         &device,
         &queue,
@@ -197,6 +198,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         &mut table,
         slices,
         ALL,
+        0,
         false,
         &device,
         &queue,
@@ -273,7 +275,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
         })
         .unwrap();
     let mut table = Table::default();
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     table.settle(|_| None);
     assert_eq!((table.waiting.len(), table.room), (1, 0));
     let place = Place {
@@ -288,7 +290,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
     assert_eq!(table.meshes.rows[0].index_count, 12, "all of the mesh");
     world.release_instance(object);
     world.release_mesh(mesh);
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     table.settle(|_| None);
     assert_eq!(table.room, 0);
     assert!(table.blocks[0].is_none(), "an empty block is given back");
@@ -349,8 +351,9 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         })
         .unwrap();
     let middle = Vec3::new(9006.0, 0.0, -3000.0);
+    let mut small = None;
     for (size, height) in [(2000.0, 0.0), (2.0, 40.0)] {
-        world
+        small = world
             .create_instance(InstanceData {
                 mesh,
                 material: solid,
@@ -362,20 +365,22 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
                     ],
                 },
             })
-            .unwrap();
+            .ok();
     }
     let picture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
             width: 512,
             height: 512,
-            depth_or_array_layers: SLICES as u32,
+            depth_or_array_layers: 2 * SLICES as u32,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let mut pass = NearMapPass::new(&device, &queue).expect("the card follows lists");
@@ -385,7 +390,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
     };
     let where_slices = hold(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
     let mut table = Table::default();
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     table.settle(|_| {
         Some(Place {
             block: (0, 0),
@@ -406,6 +411,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             &mut table,
             slices,
             ALL,
+            0,
             fresh,
             &device,
             &queue,
@@ -419,6 +425,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             &where_slices,
             &picture,
             ALL,
+            0,
             texels,
             &device,
             &mut encoder,
@@ -462,6 +469,114 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         let beside = middle + Vec3::new(3.0, 0.0, 0.0);
         assert!(height(beside).abs() < 0.05, "{}", height(beside));
     }
+
+    // The small square moves: a mover now. The kept picture is drawn without it, and its slice's
+    // shown picture is that picture with the mover on top.
+    let small = small.expect("the small square");
+    world.update_instance(
+        small,
+        InstanceChange {
+            changed: InstanceChange::PLACEMENT,
+            placement: render_records::Placement {
+                rows: [
+                    [2.0, 0.0, 0.0, middle.x],
+                    [0.0, 1.0, 0.0, 30.0],
+                    [0.0, 0.0, 2.0, middle.z],
+                ],
+            },
+            ..Default::default()
+        },
+    );
+    table.apply(world.take_changes(), 0.0);
+    let regions = table.mover_regions();
+    assert_eq!(regions.len(), 1, "one mover");
+    assert!(regions[0].touches(&slices[0]));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let fresh = pass.follows_to_the_end();
+    assert!(picker.encode(
+        &mut table,
+        slices,
+        1,
+        1,
+        fresh,
+        &device,
+        &queue,
+        &mut encoder
+    ));
+    let blocks = table.block_draws(|_| Some((vertices.clone(), indices.clone())));
+    let lists = picker.lists(&table).unwrap();
+    pass.encode(
+        &lists,
+        &blocks,
+        &where_slices,
+        &picture,
+        1,
+        1,
+        texels,
+        &device,
+        &mut encoder,
+    );
+    let out = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 2 * 512 * 512 * 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for (n, layer) in [0, SLICES as u32].into_iter().enumerate() {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &picture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: n as u64 * 512 * 512 * 4,
+                    bytes_per_row: Some(512 * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    queue.submit([encoder.finish()]);
+    out.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let depths: Vec<f32> = bytemuck::cast_slice(&out.slice(..).get_mapped_range()).to_vec();
+    let s = &slices[0];
+    let height = |picture: usize, p: Vec3| {
+        let on = |r: &[f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
+        let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * 512.0;
+        let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * 512.0;
+        let depth = depths[picture * 512 * 512 + y as usize * 512 + x as usize];
+        depth * (s.radius + s.reach) - s.radius - s.rows[2][3]
+    };
+    assert!(
+        height(0, middle).abs() < 0.05,
+        "kept: {}",
+        height(0, middle)
+    );
+    assert!(
+        (height(1, middle) - 30.0).abs() < 0.05,
+        "shown: {}",
+        height(1, middle)
+    );
+    let beside = middle + Vec3::new(3.0, 0.0, 0.0);
+    assert!(
+        height(1, beside).abs() < 0.05,
+        "shown beside: {}",
+        height(1, beside)
+    );
 }
 
 /// A placement that only moves, as the interface's rows.
@@ -472,7 +587,7 @@ fn at(x: f32, y: f32, z: f32) -> render_records::Placement {
 }
 
 #[test]
-fn the_table_notes_where_each_drawn_object_appears_moves_hides_and_goes() {
+fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_movers_out() {
     let mut world = WorldTable::default();
     let material = world.create_material(MaterialData::default()).unwrap();
     let mut shapes = bevy::asset::Assets::<Mesh>::default();
@@ -505,7 +620,7 @@ fn the_table_notes_where_each_drawn_object_appears_moves_hides_and_goes() {
             .map(|r| r.centre.to_array())
             .collect()
     };
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     // Its shape is not on the graphics card yet, so it draws nothing anywhere.
     assert!(centres(&mut table).is_empty());
     let place = Place {
@@ -519,46 +634,76 @@ fn the_table_notes_where_each_drawn_object_appears_moves_hides_and_goes() {
     assert_eq!(centres(&mut table), [[10.0, 1.0, 0.0]], "it now draws");
     assert!(centres(&mut table).is_empty(), "taken once");
 
+    // It moves: a mover now. It leaves the kept picture where it was, and nothing else is noted
+    // while it is one.
     let moved = InstanceChange {
         changed: InstanceChange::PLACEMENT,
         placement: at(30.0, 0.0, 0.0),
         ..Default::default()
     };
     world.update_instance(object, moved);
-    table.apply(world.take_changes());
+    table.apply(world.take_changes(), 0.0);
     assert_eq!(
         centres(&mut table),
-        [[10.0, 1.0, 0.0], [30.0, 1.0, 0.0]],
-        "where it was and where it is"
+        [[10.0, 1.0, 0.0]],
+        "it leaves where it was"
     );
-
+    assert_eq!(table.instances.rows[0].mover, 1);
     let hidden = InstanceChange {
         changed: InstanceChange::VISIBLE,
         visible: false,
         ..Default::default()
     };
-    world.update_instance(object, hidden);
-    table.apply(world.take_changes());
-    assert_eq!(
-        centres(&mut table),
-        [[30.0, 1.0, 0.0]],
-        "hidden: where it was"
-    );
-
     let shown = InstanceChange {
         changed: InstanceChange::VISIBLE,
         visible: true,
         ..Default::default()
     };
-    world.update_instance(object, shown);
-    table.apply(world.take_changes());
-    assert_eq!(centres(&mut table), [[30.0, 1.0, 0.0]], "shown again");
-
-    world.release_instance(object);
-    table.apply(world.take_changes());
+    for (change, at_time) in [(hidden, 0.2), (shown, 0.3)] {
+        world.update_instance(object, change);
+        table.apply(world.take_changes(), at_time);
+        assert!(
+            centres(&mut table).is_empty(),
+            "a mover touches no kept picture"
+        );
+    }
+    table.settle_movers(0.9);
+    assert!(centres(&mut table).is_empty(), "not still for long enough");
+    table.settle_movers(1.4);
     assert_eq!(
         centres(&mut table),
         [[30.0, 1.0, 0.0]],
-        "gone: where it was"
+        "still again: kept where it is"
     );
+    assert_eq!(table.instances.rows[0].mover, 0);
+
+    world.update_instance(object, hidden);
+    table.apply(world.take_changes(), 1.5);
+    assert_eq!(
+        centres(&mut table),
+        [[30.0, 1.0, 0.0]],
+        "hidden: where it was"
+    );
+    world.update_instance(object, shown);
+    table.apply(world.take_changes(), 1.6);
+    assert_eq!(centres(&mut table), [[30.0, 1.0, 0.0]], "shown again");
+
+    // A mover that goes leaves nothing behind in the kept picture.
+    world.update_instance(
+        object,
+        InstanceChange {
+            placement: at(40.0, 0.0, 0.0),
+            ..moved
+        },
+    );
+    table.apply(world.take_changes(), 2.0);
+    assert_eq!(
+        centres(&mut table),
+        [[30.0, 1.0, 0.0]],
+        "it leaves where it was"
+    );
+    world.release_instance(object);
+    table.apply(world.take_changes(), 2.1);
+    assert!(centres(&mut table).is_empty(), "gone, as a mover");
+    assert!(table.mover_regions().is_empty());
 }

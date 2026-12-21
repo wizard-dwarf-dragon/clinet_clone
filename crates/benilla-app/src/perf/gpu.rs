@@ -1,5 +1,5 @@
-//! `WOW_GPU_MS=1`: the whole-frame GPU meter. Two sentinel render passes bracket the camera
-//! driver and write a timestamp pair at their pass boundaries, which Apple GPUs can sample where
+//! `WOW_GPU_MS=1`: the whole-frame GPU meter. Two sentinel render passes bracket the adapter's near
+//! map and the camera driver and write a timestamp pair at their pass boundaries, which Apple GPUs can sample where
 //! bevy's in-pass diagnostics cannot.
 //!
 //! Resolving the query set in the same command buffer as the timed work reads zeros on Metal, so
@@ -411,6 +411,18 @@ pub(crate) fn plugin(app: &mut App) {
             .chain()
             .in_set(RenderSystems::Cleanup),
     );
+}
+
+/// Puts the meter's two stamps in the render graph around the cameras and the adapter's near map.
+/// At `finish`: the adapter puts its node there when the render world exists, which in the game is
+/// only once every plugin is built.
+pub(crate) fn finish(app: &mut App) {
+    if !enabled() {
+        return;
+    }
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
     let mut graph = render_app.world_mut().resource_mut::<RenderGraph>();
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node(
         &mut graph,
@@ -426,6 +438,12 @@ pub(crate) fn plugin(app: &mut App) {
         &mut graph,
         GpuStampBeginLabel,
         CameraDriverLabel,
+    );
+    // The adapter's near map runs in front of the cameras: the frame's GPU time includes it.
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node_edge(
+        &mut graph,
+        GpuStampBeginLabel,
+        bevy_adapter::NearMapLabel,
     );
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_graph_add_node_edge(
         &mut graph,

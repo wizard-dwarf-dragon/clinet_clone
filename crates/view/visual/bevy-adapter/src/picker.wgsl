@@ -9,7 +9,8 @@ struct Instance {
     mesh: u32,
     material: u32,
     visible: u32,
-    unused: u32,
+    // 1 for a mover: drawn each frame over a copy of the kept picture, never into it.
+    mover: u32,
 }
 
 struct Mesh {
@@ -40,8 +41,13 @@ struct Pick {
     blocks: u32,
     // Room for draws in each slice.
     room: u32,
-    // Which slices to pick for: bit i for slice i. The others keep their pictures.
+    // Which slices to pick still things for: bit i for slice i. The others keep their pictures.
     redraw: u32,
+    // Which slices to pick movers for.
+    movers: u32,
+    unused_0: u32,
+    unused_1: u32,
+    unused_2: u32,
     slices: array<Slice, 4>,
 }
 
@@ -62,13 +68,15 @@ struct Draw {
 @group(0) @binding(5) var<storage, read_write> draws: array<Draw>;
 @group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>>;
 
+// Two lists a slice: id.z 0 the still things, 1 the movers.
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= pick.instances || ((pick.redraw >> id.y) & 1u) == 0u {
+    let wanted = select(pick.redraw, pick.movers, id.z == 1u);
+    if id.x >= pick.instances || ((wanted >> id.y) & 1u) == 0u {
         return;
     }
     let object = instances[id.x];
-    if object.visible == 0u || material_casts[object.material] == 0u {
+    if object.visible == 0u || material_casts[object.material] == 0u || object.mover != id.z {
         return;
     }
     let mesh = meshes[object.mesh];
@@ -110,7 +118,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         || at.z + reach.z < -slice.radius {
         return;
     }
-    let n = atomicAdd(&counts[id.y * pick.blocks + mesh.block], 1u);
-    draws[id.y * pick.room + block_start[mesh.block] + n] =
+    let list = id.z * 4u + id.y;
+    let n = atomicAdd(&counts[list * pick.blocks + mesh.block], 1u);
+    draws[list * pick.room + block_start[mesh.block] + n] =
         Draw(mesh.index_count, 1u, mesh.first_index, mesh.base_vertex, id.x);
 }

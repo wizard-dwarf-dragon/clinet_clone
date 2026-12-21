@@ -25,6 +25,8 @@ pub(crate) enum Region {
     Props(Entity),
     /// A cell of the ground.
     Ground(Entity),
+    /// A model part drawn on its own.
+    Model(Entity),
 }
 
 /// What the renderer has been told.
@@ -104,13 +106,14 @@ fn describe_view(
     });
 }
 
-/// The frame's calls about the world, in order: the ground, the scenery, then the camera. They
-/// follow the whole light's: the scenery is baked after the visibility step, which waits for the
-/// sun's disc, which waits for the light.
+/// The frame's calls about the world, in order: the ground, the scenery, the models drawn one by
+/// one, then the camera. They follow the whole light's: the scenery is baked after the visibility
+/// step, which waits for the sun's disc, which waits for the light.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum FeedWorld {
     Ground,
     Scenery,
+    Models,
     View,
 }
 
@@ -118,10 +121,16 @@ pub(crate) struct WorldFeedPlugin;
 
 impl Plugin for WorldFeedPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldFed>()
+        app.add_plugins(crate::model_render::feed::ModelFeedPlugin)
+            .init_resource::<WorldFed>()
             .configure_sets(
                 PostUpdate,
-                (FeedWorld::Ground, FeedWorld::Scenery, FeedWorld::View)
+                (
+                    FeedWorld::Ground,
+                    FeedWorld::Scenery,
+                    FeedWorld::Models,
+                    FeedWorld::View,
+                )
                     .chain()
                     .after(crate::lighting::LightPack),
             )

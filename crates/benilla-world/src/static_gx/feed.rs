@@ -38,7 +38,7 @@ pub(super) fn feed_scenery(
         Region::Cell(k) => world.cells.contains_key(k),
         Region::Building(e) => world.wmos.contains_key(e),
         Region::Props(e) => world.props.contains_key(e),
-        Region::Ground(_) => true,
+        Region::Ground(_) | Region::Model(_) => true,
     });
     fades.retain(|k, _| world.cells.contains_key(k));
     let cells = world.cells.iter().map(|(k, d)| (Region::Cell(*k), d));

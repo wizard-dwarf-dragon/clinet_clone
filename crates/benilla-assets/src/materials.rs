@@ -255,6 +255,10 @@ mod wow_model_ext {
         #[texture(94)]
         #[sampler(95)]
         pub stage1_texture: Option<Handle<Image>>,
+        /// The general record this material translates, kept so the renderer feeder can describe
+        /// the surface to the rendering interface (docs/architecture/l3-sun-shadows.md, L3.3).
+        /// Not bound: no shader reads it.
+        pub record: render_records::MaterialData,
     }
     }
 }

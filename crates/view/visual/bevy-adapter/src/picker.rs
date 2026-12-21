@@ -9,7 +9,7 @@
 //! A shape is drawn from the memory it is already in, so objects are listed per block: one pair of
 //! vertex and index memory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -51,10 +51,16 @@ struct Pick {
     instances: u32,
     blocks: u32,
     room: u32,
-    /// Which slices to pick for: bit `i` for slice `i`.
+    /// Which slices to pick still things for: bit `i` for slice `i`.
     redraw: u32,
+    /// Which slices to pick movers for.
+    movers: u32,
+    unused: [u32; 3],
     slices: [Slice; SLICES],
 }
+
+/// Two lists a slice: the still things, then the movers (`picker.wgsl`).
+pub(crate) const LISTS: u32 = 2 * SLICES as u32;
 
 /// One indexed draw, as the graphics card reads it from a draw list.
 pub(crate) const DRAW_BYTES: u64 = 20;
@@ -173,7 +179,12 @@ struct Table {
     room: u32,
     /// The boxes of the objects added, moved or taken away since the slice keeper last asked.
     changed: Vec<Region>,
+    /// The movers, by row, with when each last moved (seconds on the adapter's clock).
+    movers: HashMap<u32, f64>,
 }
+
+/// A mover that has not moved for this long (seconds) is still again, and goes into the kept picture.
+pub(crate) const STILL_AFTER: f64 = 1.0;
 
 impl Default for Table {
     fn default() -> Self {
@@ -188,13 +199,49 @@ impl Default for Table {
             stale: false,
             room: 0,
             changed: Vec::new(),
+            movers: HashMap::new(),
         }
     }
 }
 
 impl Table {
-    fn apply(&mut self, changes: Changes) {
+    /// Takes in the frame's changes; `now` is the adapter's clock, in seconds.
+    fn apply(&mut self, mut changes: Changes, now: f64) {
         self.stale |= !changes.meshes.is_empty() || !changes.instances.is_empty();
+        // An object whose place alone changed is a mover: it leaves the kept picture once, and is
+        // then drawn on top of it each frame. A mover's changes touch no kept picture.
+        let mut movers = BTreeSet::new();
+        for (i, row) in &mut changes.instances {
+            let old = self.instances.rows.get(*i as usize).copied();
+            let was = self.movers.contains_key(i);
+            if *row == InstanceRow::default() {
+                if was {
+                    self.movers.remove(i);
+                    self.instances.set(*i, *row);
+                    movers.insert(*i);
+                }
+                continue;
+            }
+            let moved = old.is_some_and(|o| {
+                o.placement != row.placement
+                    && (o.mesh, o.material, o.visible) == (row.mesh, row.material, row.visible)
+            });
+            if !(was || moved) {
+                continue;
+            }
+            if !was {
+                if let Some(old) = old {
+                    self.note(&old);
+                }
+            }
+            if moved || !was {
+                self.movers.insert(*i, now);
+            }
+            row.mover = 1;
+            self.instances.set(*i, *row);
+            movers.insert(*i);
+        }
+        changes.instances.retain(|(i, _)| !movers.contains(i));
         // Where something leaves or changes, while the rows still say what was drawn there.
         let meshes: BTreeSet<u32> = changes.meshes.iter().map(|(i, _)| *i).collect();
         let materials: BTreeSet<u32> = changes
@@ -236,6 +283,31 @@ impl Table {
         }
         // A material that now casts, or casts no more, changes what its users draw.
         self.note_users(|row| materials.contains(&row.material));
+    }
+
+    /// Movers that have been still for [`STILL_AFTER`] go into the kept picture.
+    fn settle_movers(&mut self, now: f64) {
+        let still: Vec<u32> = (self.movers.iter())
+            .filter(|(_, at)| now - **at > STILL_AFTER)
+            .map(|(i, _)| *i)
+            .collect();
+        for i in still {
+            self.movers.remove(&i);
+            let Some(mut row) = self.instances.rows.get(i as usize).copied() else {
+                continue;
+            };
+            row.mover = 0;
+            self.instances.set(i, row);
+            self.note(&row);
+        }
+    }
+
+    /// The boxes of the movers that are drawn.
+    fn mover_regions(&self) -> Vec<Region> {
+        (self.movers.keys())
+            .filter_map(|i| self.instances.rows.get(*i as usize))
+            .filter_map(|row| self.region(row))
+            .collect()
     }
 
     /// Notes the box of an object that is drawn, as its row says.
@@ -432,13 +504,16 @@ impl Picker {
         }
     }
 
-    /// Writes into `encoder` the work that fills the draw list of each slice in `redraw` (bit `i` for
-    /// slice `i`), which with `fresh` holds nothing else. `false` when there is nothing to pick from.
+    /// Writes into `encoder` the work that fills the still list of each slice in `redraw` (bit `i`
+    /// for slice `i`) and the movers list of each in `movers`, which with `fresh` hold nothing else.
+    /// `false` when there is nothing to pick from.
+    #[allow(clippy::too_many_arguments)]
     fn encode(
         &mut self,
         table: &mut Table,
         slices: [Slice; SLICES],
         redraw: u32,
+        movers: u32,
         fresh: bool,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -456,7 +531,7 @@ impl Picker {
         if table.room == 0 {
             return false;
         }
-        if redraw == 0 {
+        if redraw == 0 && movers == 0 {
             return true;
         }
         let pick = Pick {
@@ -464,6 +539,8 @@ impl Picker {
             blocks,
             room: table.room,
             redraw,
+            movers,
+            unused: [0; 3],
             slices,
         };
         queue.write_buffer(&self.pick, 0, bytemuck::bytes_of(&pick));
@@ -481,9 +558,9 @@ impl Picker {
             }
             held.clone().expect("made above")
         };
-        let room = SLICES as u64 * u64::from(table.room) * DRAW_BYTES;
+        let room = u64::from(LISTS) * u64::from(table.room) * DRAW_BYTES;
         let draws = list(&mut self.draws, "world_table_draws", room);
-        let kinds = SLICES as u64 * u64::from(blocks) * 4;
+        let kinds = u64::from(LISTS) * u64::from(blocks) * 4;
         let counts = list(&mut self.counts, "world_table_draw_counts", kinds);
         let bound = [
             &self.pick,
@@ -517,7 +594,7 @@ impl Picker {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 1);
+        pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 2);
         true
     }
 
@@ -537,6 +614,8 @@ impl Picker {
 struct Readback {
     buffer: wgpu::Buffer,
     blocks: usize,
+    /// Its map was asked for, once the frame that fills it was sent.
+    mapping: bool,
     arrived: Arc<AtomicBool>,
 }
 
@@ -566,6 +645,39 @@ pub(crate) struct GpuWorld {
     readout: bool,
     frame: u32,
     readback: Option<Readback>,
+    /// The adapter's clock, for how long a mover has been still.
+    clock: std::time::Instant,
+}
+
+/// The frame's near map work, handed to the render graph by [`NearMapNode`] in front of the
+/// cameras, so the frame's GPU time includes it.
+#[derive(Resource, Default)]
+struct NearMapWork(std::sync::Mutex<Option<wgpu::CommandBuffer>>);
+
+/// The render graph's node for the near map: it runs before the cameras draw.
+#[derive(Debug, Hash, PartialEq, Eq, Clone, bevy::render::render_graph::RenderLabel)]
+pub struct NearMapLabel;
+
+struct NearMapNode;
+
+impl bevy::render::render_graph::Node for NearMapNode {
+    fn run(
+        &self,
+        _graph: &mut bevy::render::render_graph::RenderGraphContext,
+        context: &mut bevy::render::renderer::RenderContext,
+        world: &World,
+    ) -> Result<(), bevy::render::render_graph::NodeRunError> {
+        let work = world
+            .resource::<NearMapWork>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut w| w.take());
+        if let Some(work) = work {
+            context.add_command_buffer(work);
+        }
+        Ok(())
+    }
 }
 
 const READOUT_FRAMES: u32 = 120;
@@ -602,9 +714,28 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             readout: std::env::var_os("WOW_WORLD_TABLE").is_some(),
             frame: 0,
             readback: None,
+            clock: std::time::Instant::now(),
         })
         .add_systems(ExtractSchedule, (take_changes, extract_resource::<NearMap>))
         .add_systems(Render, pick.in_set(RenderSystems::PrepareResources));
+    build_graph(app);
+}
+
+/// Puts the near map's node in front of the cameras. A plugin that orders its own nodes by it (the
+/// GPU meter) does so at its `finish`, after ours. A render world without a graph draws no cameras,
+/// and has nothing to put the near map before.
+fn build_graph(app: &mut App) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    let world = render_app.world_mut();
+    world.init_resource::<NearMapWork>();
+    let Some(mut graph) = world.get_resource_mut::<bevy::render::render_graph::RenderGraph>()
+    else {
+        return;
+    };
+    graph.add_node(NearMapLabel, NearMapNode);
+    graph.add_node_edge(NearMapLabel, bevy::render::graph::CameraDriverLabel);
 }
 
 /// What the interface's counts say the table holds.
@@ -623,7 +754,9 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     let (changes, held, view) = w
         .inbox
         .with(|p| (p.world.take_changes(), p.world.held(), p.view.take()));
-    w.table.apply(changes);
+    let now = w.clock.elapsed().as_secs_f64();
+    w.table.apply(changes, now);
+    w.table.settle_movers(now);
     let light = &scene.frame;
     w.body =
         near_slices::body_up(&light.sun, &light.moon).map(|now| near_slices::steady(w.body, now));
@@ -693,9 +826,20 @@ fn pick(
     images: Res<RenderAssets<GpuImage>>,
     // Required: without it no surface is drawn right, so a lost hand-over must not pass silently.
     map: Res<NearMap>,
+    work: Res<NearMapWork>,
 ) {
     let w = &mut *world;
     w.frame = w.frame.wrapping_add(1);
+    // Last frame's copy of the counts was sent with the frame's graph: now it can be read.
+    if let Some(r) = w.readback.as_mut().filter(|r| !r.mapping) {
+        r.mapping = true;
+        let arrived = r.arrived.clone();
+        r.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |done| {
+                arrived.store(done.is_ok(), Ordering::Release);
+            });
+    }
     w.table.settle(|id| {
         let (lie, count) = lie(meshes.get(id)?)?;
         let (Some(vertex), Some(index)) = allocator.mesh_slabs(&id) else {
@@ -746,13 +890,21 @@ fn pick(
         quality.texels,
         &changed,
     );
-    let shown = Shown::new(
-        slices,
-        wanted.view.position,
-        wanted.body,
-        &wanted.source,
-        quality,
-    );
+    // Each slice a mover's shadow can fall into shows the movers on top.
+    let mover_regions = w.table.mover_regions();
+    let movers = (0..SLICES)
+        .filter(|&i| mover_regions.iter().any(|r| r.touches(&slices[i])))
+        .fold(0u32, |mask, i| mask | (1 << i));
+    let shown = Shown {
+        movers,
+        ..Shown::new(
+            slices,
+            wanted.view.position,
+            wanted.body,
+            &wanted.source,
+            quality,
+        )
+    };
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
     let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("world_table_picker"),
@@ -762,6 +914,7 @@ fn pick(
         &mut w.table,
         slices,
         redraw,
+        movers,
         fresh,
         gpu,
         &queue,
@@ -790,6 +943,7 @@ fn pick(
             &map.slices,
             &picture.texture,
             redraw,
+            movers,
             quality.texels,
             gpu,
             &mut encoder,
@@ -799,14 +953,10 @@ fn pick(
     let asked = ask
         .then(|| copy_counts(picker, w.table.blocks.len(), gpu, &mut encoder))
         .flatten();
-    queue.submit([encoder.finish()]);
+    if let Ok(mut work) = work.0.lock() {
+        *work = Some(encoder.finish());
+    }
     if let Some(r) = asked {
-        let arrived = r.arrived.clone();
-        r.buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |done| {
-                arrived.store(done.is_ok(), Ordering::Release);
-            });
         w.readback = Some(r);
     }
     if let Some(r) = w.readback.take_if(|r| r.arrived.load(Ordering::Acquire)) {
@@ -815,7 +965,10 @@ fn pick(
             let counts: &[u32] = bytemuck::cast_slice(&bytes);
             counts.chunks(r.blocks).map(|s| s.iter().sum()).collect()
         };
-        info!("world table: objects picked for each slice, near to far: {picked:?}");
+        let (still, movers) = picked.split_at(SLICES.min(picked.len()));
+        info!(
+            "world table: objects picked for each slice, near to far: {still:?}, movers {movers:?}"
+        );
     }
 }
 
@@ -825,7 +978,7 @@ fn copy_counts(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
 ) -> Option<Readback> {
-    let size = (SLICES * blocks * 4) as u64;
+    let size = u64::from(LISTS) * blocks as u64 * 4;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("world_table_readout"),
         size,
@@ -836,6 +989,7 @@ fn copy_counts(
     Some(Readback {
         buffer,
         blocks,
+        mapping: false,
         arrived: Arc::default(),
     })
 }

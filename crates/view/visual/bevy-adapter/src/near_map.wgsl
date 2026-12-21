@@ -8,7 +8,7 @@ struct Instance {
     mesh: u32,
     material: u32,
     visible: u32,
-    unused: u32,
+    mover: u32,
 }
 
 struct Slice {

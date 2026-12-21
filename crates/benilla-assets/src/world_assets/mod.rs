@@ -650,6 +650,7 @@ impl WorldAssets {
                 stage1_texture: None,
                 scene_light: self.shared_light.clone(),
                 normal_texture: None,
+                record,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: self.torch.depth.clone(),
                 scene_shadow_table: self.torch.table.clone(),

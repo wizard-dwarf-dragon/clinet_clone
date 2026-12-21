@@ -76,9 +76,16 @@ struct Edge {
 /// The lookup as the surfaces have it, with this test's own bindings.
 fn lookup() -> String {
     let hook = HOOK.split_once('\n').expect("the import path").1;
-    let from = SCENE.find("fn near_lit(").expect("the lookup");
-    let to = from + SCENE[from..].find("\n}\n").expect("its end") + 3;
-    format!("{hook}\n{}", SCENE[from..to].replace("shadow_hook::", ""))
+    let function = |name: &str| {
+        let from = SCENE.find(&format!("fn {name}(")).expect("the lookup");
+        let to = from + SCENE[from..].find("\n}\n").expect("its end") + 3;
+        SCENE[from..to].replace("shadow_hook::", "")
+    };
+    format!(
+        "{hook}\n{}\n{}",
+        function("near_layer"),
+        function("near_lit")
+    )
 }
 
 /// The share of the body's disc (radius `soft`) a point `u` across the edge sees, where the plate is

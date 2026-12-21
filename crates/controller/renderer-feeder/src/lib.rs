@@ -14,7 +14,7 @@
 #![allow(clippy::disallowed_methods)]
 
 mod world;
-pub use world::{Object, WorldFeeder};
+pub use world::{mark_of, Object, WorldFeeder};
 
 /// The renderer feeder. The game makes its scene-describing calls through it, never on Bevy's
 /// types directly.

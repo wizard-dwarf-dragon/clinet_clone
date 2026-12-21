@@ -39,6 +39,7 @@ mod picker;
 mod world_table;
 
 pub use near_map::NearMap;
+pub use picker::NearMapLabel;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
 /// packer, the fog effects, the sky, the clouds, the water, the shadow rig).

@@ -24,7 +24,7 @@ struct NearSlices {
     width: f32,  // the width of the body's disc at one yard
     used: f32,   // the share of each picture's side in use
     taps: u32,   // samples the edge filter takes
-    unused: u32,
+    movers: u32, // bit i: slice i has movers drawn on top, in layer NEAR_SLICES + i
 }
 
 const NEAR_SLICES: u32 = 4u;

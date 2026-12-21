@@ -19,6 +19,7 @@ use benilla_assets::materials::{
 };
 
 mod batch;
+pub(crate) mod feed;
 pub mod lazy;
 pub mod park;
 mod visibility;
@@ -222,6 +223,7 @@ pub fn model_material(
                 stage1_texture: None,
                 scene_light: light.clone(),
                 normal_texture: normal_tex,
+                record: *material,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
                 scene_shadow_table: torch.table.clone(),
@@ -323,6 +325,7 @@ pub fn zfill_material(
                 stage1_texture: None,
                 scene_light: light.clone(),
                 normal_texture: None,
+                record,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 scene_shadow_atlas: torch.depth.clone(),
                 scene_shadow_table: torch.table.clone(),

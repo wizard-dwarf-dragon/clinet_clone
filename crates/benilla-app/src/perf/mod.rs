@@ -79,6 +79,11 @@ pub struct PerfPlugin;
 
 #[cfg(feature = "dev")]
 impl Plugin for PerfPlugin {
+    /// The GPU meter's stamps go around nodes that exist only once every plugin is built.
+    fn finish(&self, app: &mut App) {
+        gpu::finish(app);
+    }
+
     fn build(&self, app: &mut App) {
         // Bevy's render-pass diagnostics are registered by `FpsJournalPlugin`, in every build.
         main_split::plugin(app);
