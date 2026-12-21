@@ -28,7 +28,7 @@ flowchart LR
     subgraph AD["Bevy adapter"]
       TABLE[(World table, on the GPU<br/>every object that can cast:<br/>mesh, material, place, bounds, pose)]
       PICK[Picker, on the GPU<br/>which objects each map needs]
-      NEAR[(Near map<br/>depth as seen from the sun<br/>or the moon, every frame)]
+      NEAR[(Near map<br/>depth as seen from the sun<br/>or the moon, true every frame)]
     end
     Q["scene.wgsl<br/>sun_visibility(point)"]
     SURF[Every surface, fog,<br/>light shafts, water]
@@ -69,7 +69,7 @@ sequenceDiagram
   G->>I: update_instance (only what moved)
   I->>A: the same calls
   A->>A: which body is up? fit the map's slices to the view
-  A->>GPU: one command per slice
+  A->>GPU: one command per slice that is no longer true (section 9)
   GPU->>GPU: pick the objects, pose the characters, draw depth
   GPU->>GPU: shade: each surface asks sun_visibility
 ```
@@ -289,6 +289,9 @@ flowchart LR
   L3.3 deletes the old one, so L3.3 changes one place.
 - **Water, fog and light shafts ask it in this step,** not in L3.3. They read only the old map
   today, so they would lose the shadows of buildings the moment those leave it.
+- **The body not in the map gives no direct light** (rules 1 and 2): around sunset and sunrise, while
+  both discs are partly up, the lower one is not drawn in. The fog's sun glow and the sun's shafts
+  end when its disc has set.
 - **No fade at low sun in the near map** (rule 1). The old map keeps its fade and its
   `shadowDistance` until it goes.
 - **`sunShadows` arrives here** and scales the near map's cost; it has no off position.
@@ -302,13 +305,13 @@ flowchart LR
 |---|---|
 | Sky, World, Renderer feeder, Renderer | As in L3.1 (section 7). No call was added. The setting `sunShadows` travels in the light record, as `FrameLight.sun_shadows` |
 | World table, on the GPU | `bevy-adapter/src/world_table.rs`, uploaded by `picker.rs` |
-| Near slices | `near_slices.rs`: `body_up`, `fit` |
+| Near slices | `near_slices.rs`: `body_up`, `needs`, `Need::slice` (kept by `SliceKeeper`, section 9) |
 | Picker, draw lists | `picker.rs`, `picker.wgsl` |
 | Near map pass | `near_map.rs` (`NearMapPass`), `near_map.wgsl` |
 | Near map | `near_map.rs` (`NearMap`): one depth picture with 4 layers |
 | `sun_visibility` | `benilla-assets/src/shaders/scene.wgsl`; the lookup in a slice is `shadow_hook.wgsl` |
-| Every surface | `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl` |
-| Water | `liquid.wgsl` |
+| Every surface | `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl`. Not yet: lit particles (`wow_effect.wgsl`), ledger row L7 |
+| Water | `liquid.wgsl`, its surface and its mist |
 | Fog, light shafts | `volumetric_fog.rs`, `froxel.wgsl`, `volumetric_light.wgsl`, through `air_visibility`: the same question for a point in the air |
 | Old shadow map | `shadow_core.rs`, `character_shadow.rs`, `world_shadow.rs`, `static_gx/shadow.rs`: leafy cards, models drawn one by one and characters only |
 
@@ -397,7 +400,10 @@ flowchart TB
   texel. The picture is that much larger, so the shadows look the same and the camera can move
   inside the box before the slice must be redrawn.
 - **A slice is never shown untrue.** If the view has left its box or something changed in it, it is
-  redrawn in the same frame. Only the body's slow move is spread out, one slice a frame.
+  redrawn in the same frame. Only the body's slow move is spread out, one slice a frame. A redraw
+  that could not reach every block of memory, or a new picture, is drawn again the next frame.
+- **A wide edge is read from a coarser slice** only if that slice holds the point and the whole disc
+  around it; otherwise from the finest slice that does.
 - **The softness comes from the calculation alone.** The pyramid level and the slice only choose
   which picture is read. The last average is at least one texel wide: the picture knows nothing
   finer.

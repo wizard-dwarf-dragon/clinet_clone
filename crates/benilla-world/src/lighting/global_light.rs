@@ -629,7 +629,7 @@ pub fn sun_shadow_strength(sun_height: f32) -> f32 {
 /// elevation, Bevy space. Returns how much the moon is allowed to cast.
 ///
 /// **Why a hard gate and not a crossfade.** benilla's receivers sample ONE shadow-mapped
-/// directional light (the loop in `shadow_hook.wgsl` ASSIGNS — last light wins), so at any instant
+/// directional light (the old shadow map, read in `scene.wgsl`'s `old_visibility`), so at any instant
 /// the map holds exactly one body's depth. A weight that overlapped the sun's would be a weight
 /// applied to the WRONG body's map for the duration of the overlap. So the moon's weight is
 /// strictly zero while the sun still has any, and the rig re-aims in the window where BOTH are
@@ -750,8 +750,8 @@ pub(super) struct ShadowLanes<'w> {
 /// `+w` = the sun's weight, `-w` = the moon's, `0` = neither (the minutes around sunset and
 /// sunrise, when neither body has cleared the hand-over ramp).
 ///
-/// **The shader end** decodes with `max(z, 0)` / `max(-z, 0)` (`shadow_hook.wgsl`'s `sun_shadow_w`
-/// / `moon_shadow_w`). Every pre-existing reader of this lane is either one of those two calls or
+/// **The shader end** decodes with `max(z, 0)` / `max(-z, 0)` (`scene.wgsl`'s `sun_shadow_weight`
+/// / `moon_shadow_weight`). Every pre-existing reader of this lane is either one of those two calls or
 /// already clamped — `clamp(1 - z, 0, 1)` (the three `ext_night_w` decodes) returns 1 for any
 /// negative `z`, which is the same 1 it returned for the 0 that used to be there, so the exterior
 /// torch lane is bit-identical under the new sign. **Keep in sync with those two WGSL functions.**

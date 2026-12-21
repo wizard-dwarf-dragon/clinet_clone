@@ -463,3 +463,102 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         assert!(height(beside).abs() < 0.05, "{}", height(beside));
     }
 }
+
+/// A placement that only moves, as the interface's rows.
+fn at(x: f32, y: f32, z: f32) -> render_records::Placement {
+    render_records::Placement {
+        rows: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]],
+    }
+}
+
+#[test]
+fn the_table_notes_where_each_drawn_object_appears_moves_hides_and_goes() {
+    let mut world = WorldTable::default();
+    let material = world.create_material(MaterialData::default()).unwrap();
+    let mut shapes = bevy::asset::Assets::<Mesh>::default();
+    let shared = shapes.add(Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ));
+    let mesh = world
+        .create_mesh(MeshData {
+            shared,
+            indices: None,
+            bounds: Bounds {
+                min: [-1.0, 0.0, -1.0],
+                max: [1.0, 2.0, 1.0],
+            },
+        })
+        .unwrap();
+    let object = world
+        .create_instance(InstanceData {
+            mesh,
+            material,
+            placement: at(10.0, 0.0, 0.0),
+        })
+        .unwrap();
+    let mut table = Table::default();
+    let centres = |table: &mut Table| -> Vec<[f32; 3]> {
+        table
+            .take_changed()
+            .iter()
+            .map(|r| r.centre.to_array())
+            .collect()
+    };
+    table.apply(world.take_changes());
+    // Its shape is not on the graphics card yet, so it draws nothing anywhere.
+    assert!(centres(&mut table).is_empty());
+    let place = Place {
+        block: (0, 0),
+        base_vertex: 0,
+        first_index: 0,
+        index_count: 3,
+        lie: LIE,
+    };
+    table.settle(|_| Some(place));
+    assert_eq!(centres(&mut table), [[10.0, 1.0, 0.0]], "it now draws");
+    assert!(centres(&mut table).is_empty(), "taken once");
+
+    let moved = InstanceChange {
+        changed: InstanceChange::PLACEMENT,
+        placement: at(30.0, 0.0, 0.0),
+        ..Default::default()
+    };
+    world.update_instance(object, moved);
+    table.apply(world.take_changes());
+    assert_eq!(
+        centres(&mut table),
+        [[10.0, 1.0, 0.0], [30.0, 1.0, 0.0]],
+        "where it was and where it is"
+    );
+
+    let hidden = InstanceChange {
+        changed: InstanceChange::VISIBLE,
+        visible: false,
+        ..Default::default()
+    };
+    world.update_instance(object, hidden);
+    table.apply(world.take_changes());
+    assert_eq!(
+        centres(&mut table),
+        [[30.0, 1.0, 0.0]],
+        "hidden: where it was"
+    );
+
+    let shown = InstanceChange {
+        changed: InstanceChange::VISIBLE,
+        visible: true,
+        ..Default::default()
+    };
+    world.update_instance(object, shown);
+    table.apply(world.take_changes());
+    assert_eq!(centres(&mut table), [[30.0, 1.0, 0.0]], "shown again");
+
+    world.release_instance(object);
+    table.apply(world.take_changes());
+    assert_eq!(
+        centres(&mut table),
+        [[30.0, 1.0, 0.0]],
+        "gone: where it was"
+    );
+}

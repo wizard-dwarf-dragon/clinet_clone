@@ -5,9 +5,7 @@
 
 #import bevy_pbr::{
     mesh_view_bindings::{lights, view},
-    shadows,
 }
-// MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
 // GFX (moonlight): the additive moon term.
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook

@@ -149,8 +149,10 @@ fn face_normal(dpx: vec3<f32>, dpy: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 // For a point in the air: how much of the body that is up reaches it.
 fn air_visibility(p: vec3<f32>) -> f32 {
+    // The body not in the map answers 0 (it gives no direct light), so the one that is up is the
+    // larger.
     let both = sun_visibility(p, vec3<f32>(0.0));
-    return min(both.x, both.y);
+    return max(both.x, both.y);
 }
 
 // The same for a skinned unit, which asks the old map once, at its place between the feet, nudged
@@ -163,8 +165,8 @@ fn unit_sun_visibility(p: vec3<f32>, n: vec3<f32>, place: vec3<f32>) -> vec2<f32
 
 // How much of the body reaches `p`, whose finest slice is `first`: 1 all of it, 0 none. An edge is as
 // soft as the body is wide at the distance of what stands in the way, no more and no less
-// (l3-sun-shadows.md, section 9). Each slice holds the ones before it, so a wide edge is read from a
-// coarser one.
+// (l3-sun-shadows.md, section 9). A wide edge is read from a coarser slice, one that holds the point
+// and the whole disc around it.
 fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let taps = near_slices.taps;
     if (dot(n, n) < 0.25) {
@@ -185,7 +187,14 @@ fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     // Nothing found: a thin thing between the cells is still met at the point itself.
     var i = first;
-    while (i < shadow_hook::NEAR_SLICES - 1u && soft > shadow_hook::BLEND * near_slices.slices[i].texel) {
+    loop {
+        if (i == shadow_hook::NEAR_SLICES - 1u || soft <= shadow_hook::BLEND * near_slices.slices[i].texel) {
+            break;
+        }
+        let next = near_slices.slices[i + 1u];
+        if (shadow_hook::near_edge(next, shadow_hook::near_place(next, p)) + soft / next.radius >= 1.0) {
+            break;
+        }
         i += 1u;
     }
     if (i != first) {
@@ -219,7 +228,9 @@ fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
             break;
         }
     }
-    return select(vec2<f32>(1.0, lit), vec2<f32>(lit, 1.0), body == 1u);
+    // The other body gives no direct light without its shadow (rule 1): it is at the horizon, its
+    // disc partly up only while the map changes hands.
+    return select(vec2<f32>(0.0, lit), vec2<f32>(lit, 0.0), body == 1u);
 }
 
 // The old map's answer at `at`, for a point seen at `p`: it fades out over the last yards of its

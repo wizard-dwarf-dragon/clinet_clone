@@ -200,16 +200,16 @@ pub(crate) struct Region {
 
 impl Region {
     /// Whether what is in it shows in a slice's picture: beside the slice, or wholly past it as the
-    /// light travels, it does not. Between the slice and the body it does, however far.
+    /// light travels, it does not. Between the slice and the body it does, however far. A texel
+    /// wider than `picker.wgsl`'s own test, so that rounding can only draw a slice again.
     pub fn touches(&self, slice: &Slice) -> bool {
         let at = place(slice, self.centre);
         let reach = Vec3::from_array(slice.rows.map(|r| {
             let axis = Vec3::new(r[0], r[1], r[2]);
             self.sides.iter().map(|s| axis.dot(*s).abs()).sum()
         }));
-        at.x.abs() <= slice.radius + reach.x
-            && at.y.abs() <= slice.radius + reach.y
-            && at.z + reach.z >= -slice.radius
+        let r = slice.radius + slice.texel;
+        at.x.abs() <= r + reach.x && at.y.abs() <= r + reach.y && at.z + reach.z >= -r
     }
 }
 

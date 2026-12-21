@@ -11,10 +11,8 @@
     pbr_bindings,
     forward_io::VertexOutput,
     mesh_view_bindings::{lights, view},
-    shadows,
     mesh_functions,
 }
-// MONKEY (shadow hook): the realtime directional-shadow term (fetch + edge/night fade) lives here.
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.

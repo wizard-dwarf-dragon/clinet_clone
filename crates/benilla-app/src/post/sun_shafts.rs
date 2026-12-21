@@ -163,7 +163,9 @@ fn update_views(
         )
         .max_element();
         let edge_fade = 1.0 - smoothstep(0.0, 0.18, outside);
-        let daylight = smoothstep(-0.02, 0.16, to_sun.y)
+        // The sun's own shafts end when its disc has set: its light, and its shadow, are gone.
+        let shines = if scene.sun_shines() { 1.0 } else { 0.0 };
+        let daylight = (shines * smoothstep(-0.02, 0.16, to_sun.y))
             .max(force.clamp(0.0, 1.0) * smoothstep(-0.12, -0.02, to_sun.y));
         let strength = edge_fade * daylight;
         if strength <= 0.001 {

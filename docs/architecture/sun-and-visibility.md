@@ -1,6 +1,7 @@
 # One sun, and how far light and rain reach (design)
 
-Status: **Draft, 2026-12-14; decisions accepted.** Nothing here is done. It is built when the lighting
+Status: **Draft, 2026-12-14; decisions accepted.** The near map is built (L3.1 and L3.2,
+[l3-sun-shadows.md](l3-sun-shadows.md)); the rest is not yet. It is built when the lighting
 resumes, inside the Bevy adapter and through the rendering interface
 ([restructure-plan.md](restructure-plan.md), phase 5); M4's part was built around the interface and
 does not count as done. Every diagram is Mermaid (GitHub draws it).
@@ -102,8 +103,10 @@ and the volumetric fog's light shafts stop with them.
 5. **Rays go from the source, and only the first hit counts.** Everything behind the first hit is
    in shadow (or dry) without further work, so the cost depends on the number of rays, never on
    what lies behind them.
-6. **Near the camera: everything, every frame.** A dense map, recalculated each frame, handles the
-   area around the camera and every moving thing.
+6. **Near the camera: everything, every frame.** A dense map handles the area around the camera and
+   every moving thing. Each frame's answers are worked out fresh from it; its pictures are kept
+   while nothing in them changes and drawn again the moment anything does (l3-sun-shadows.md,
+   section 9).
 7. **Further out: the rotating disc.** Sparse rays land in a ring around the camera out to the view
    distance, denser where the camera looks and sparser further away. Each frame sends a different
    subset of ray lanes, the disc turned by the golden angle (about 137.5°) so the pattern never
@@ -128,7 +131,8 @@ and the volumetric fog's light shafts stop with them.
    between frames, so the **far map uses (c)**: the far world is static, the answers are kept on
    the ground, and the edge softens as the disc turns, with no extra work. **Near the player**
    things move (characters, swaying trees, the camera), so answers kept from earlier frames would
-   go stale; the near map is computed whole every frame and uses **(a)**, the same code as the
+   go stale; the near map's answers are worked out every frame, from pictures drawn again whenever
+   what they hold changes (l3-sun-shadows.md, section 9), and use **(a)**, the same code as the
    torches. If near edges ever look wrong, the near map upgrades to several disc points every
    frame (exact, no history, a few near maps' cost); (b) waits for temporal anti-aliasing.
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
@@ -199,7 +203,7 @@ flowchart LR
         RIF{{"«interface» Renderer<br/>records: FrameLight, FrameWeather"}}
         subgraph Adapter["the adapter (Bevy today, ours later)"]
             VIS[Visibility<br/>answers V for each source]
-            NEAR[Near map<br/>every frame]
+            NEAR[Near map<br/>true every frame:<br/>drawn again on any change]
             FAR[Far map<br/>rotating disc, built up]
             SCENE[scene.wgsl<br/>visibility P, source]
             SHADERS[Every surface shader,<br/>fog shafts, rain]

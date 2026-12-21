@@ -161,18 +161,23 @@ fn near_in_the_way(
     let top = i32(textureNumLevels(map)) - 1;
     let level = clamp(i32(ceil(log2(max(2.0 * look / (f32(CELLS - 1) * s.texel), 1.0)))), 0, top);
     let size = f32(1 << u32(level));
-    let half = 0.5 * size * s.texel;
-    let rise = half * (abs(f.plane.x) + abs(f.plane.y));
-    let last = min((f.last + vec2<i32>(i32(size))) >> vec2<u32>(u32(level)),
-        vec2<i32>(textureDimensions(map, level))) - vec2<i32>(1);
-    let start = vec2<i32>(floor(near_texel(s, f.at.xy) / size - 0.5 * f32(CELLS)));
+    let dims = vec2<i32>(textureDimensions(map, level));
+    let side = vec2<f32>(textureDimensions(map, 0));
+    let last = min((f.last + vec2<i32>(i32(size))) >> vec2<u32>(u32(level)), dims) - vec2<i32>(1);
+    // The cells around the point reach at least 1.5 cells to each side, as far as the look.
+    let start = vec2<i32>(floor(near_texel(s, f.at.xy) / size - 0.5 * f32(CELLS - 1)));
     var found = vec3<f32>(0.0);
     for (var i = 0; i < CELLS * CELLS; i += 1) {
         let c = clamp(start + vec2<i32>(i % CELLS, i / CELLS), vec2<i32>(0), last);
-        let d = near_middle(s, (vec2<f32>(c) + 0.5) * size - 0.5) - f.at.xy;
+        // The texels a cell covers: the last of a level also holds what was left over below it.
+        let low = vec2<f32>(c) * size;
+        let high = select(low + size, side, c == dims - vec2<i32>(1));
+        let half = 0.5 * (high - low) * s.texel;
+        let d = near_middle(s, 0.5 * (low + high) - 0.5) - f.at.xy;
+        let rise = dot(half, abs(f.plane));
         let away = textureLoad(map, c, layer, level) * span - s.radius - f.at.z - dot(f.plane, d) - rise;
         // The nearest the square comes to the line; what a texel holds may stand half of one nearer.
-        let near = length(max(abs(d) - vec2<f32>(half), vec2<f32>(0.0)));
+        let near = length(max(abs(d) - half, vec2<f32>(0.0)));
         if (away > 0.0 && near <= cone * away + 0.5 * s.texel) {
             found += vec3<f32>(away, 1.0, 0.0);
             found.z = max(found.z, away);

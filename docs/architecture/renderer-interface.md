@@ -159,8 +159,9 @@ adapter. **Content loaders may use the records**: they fill them in general term
 mod's glTF material becomes a `MaterialData`), and never see the interface (decided 2026-12-15).
 The app's start-up code is the one place that plugs the chosen adapter in behind the rendering
 interface. **Until the mixed crates are split**, they may call the interface, and their rendering
-code may use the adapter; every file of theirs that uses an adapter is counted, and the count may
-only go down (decided 2026-12-15). The build fails if any of these is broken, so the rule cannot slowly
+code may use the adapter; every file of theirs that uses an adapter is counted in the ledger
+(rows L1 and L1b). Since 2026-12-18 the routing rule, not a falling count, keeps this from eroding
+([ledger.md](ledger.md), "How the rows are kept honest"). The build fails if any of these is broken, so the rule cannot slowly
 erode.
 
 Crate names follow this design's names, with no prefix (the table in

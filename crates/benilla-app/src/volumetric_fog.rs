@@ -339,7 +339,13 @@ fn update_fog(
                 &TextureUsages::TEXTURE_BINDING,
             );
         let sun = scene_light.to_sun();
-        let daylight = ((sun.y + 0.02) / 0.15).clamp(0.0, 1.0);
+        // The sun's glow in the haze is its own light: none once its disc has set (rule 1 of
+        // l3-sun-shadows.md, no light without its shadow).
+        let daylight = if scene_light.sun_shines() {
+            ((sun.y + 0.02) / 0.15).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let weather_amount = weather
             .sky_density
             .max(weather.effect_density)

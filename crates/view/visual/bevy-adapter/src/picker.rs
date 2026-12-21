@@ -2,9 +2,9 @@
 //! (docs/architecture/l3-sun-shadows.md, step L3.1).
 //!
 //! Once a frame the changes to the table are taken out of the [`Inbox`] and sent to the graphics
-//! card: only the rows that changed. The picker then goes through every row on the graphics card
-//! and writes, for each slice of the near map, the list of objects that slice needs; the near map
-//! is drawn from those lists in the same breath (`near_map`).
+//! card: only the rows that changed. For each slice of the near map the slice keeper finds no longer
+//! true, the picker then goes through every row on the graphics card and writes the list of objects
+//! that slice needs; those slices are drawn from the lists in the same breath (`near_map`).
 //!
 //! A shape is drawn from the memory it is already in, so objects are listed per block: one pair of
 //! vertex and index memory.
@@ -44,7 +44,7 @@ struct MeshRow {
     unused: [u32; 2],
 }
 
-/// What the picker is asked, each frame.
+/// What the picker is asked, in a frame that draws a slice again.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Pick {
@@ -558,6 +558,8 @@ pub(crate) struct GpuWorld {
     wanted: Option<Wanted>,
     /// Which slices are still true from earlier frames.
     keeper: SliceKeeper,
+    /// The picture the kept slices are in: another one holds none of them.
+    picture: Option<wgpu::Texture>,
     /// The counts did not add up, and it has been said.
     told: bool,
     /// `WOW_WORLD_TABLE=1`: print the table and the picks every [`READOUT_FRAMES`].
@@ -595,6 +597,7 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             eye: [0.0; 3],
             wanted: None,
             keeper: SliceKeeper::default(),
+            picture: None,
             told: false,
             readout: std::env::var_os("WOW_WORLD_TABLE").is_some(),
             frame: 0,
@@ -730,6 +733,11 @@ fn pick(
         say(&nothing);
         return;
     };
+    let texture: &wgpu::Texture = &picture.texture;
+    if w.picture.as_ref() != Some(texture) {
+        w.picture = Some(texture.clone());
+        w.keeper.forget();
+    }
     let quality = wanted.quality;
     let (slices, redraw) = w.keeper.keep(
         &wanted.view,
@@ -770,6 +778,11 @@ fn pick(
             allocator.mesh_index_slice(&mesh)?.buffer.deref().clone(),
         ))
     });
+    // A block whose memory was not found is not drawn: the slices drawn now are not true, so the
+    // next frame draws them again.
+    if blocks.len() != w.table.blocks.iter().flatten().count() {
+        w.keeper.forget();
+    }
     if let Some(lists) = picker.lists(&w.table) {
         near_map.encode(
             &lists,

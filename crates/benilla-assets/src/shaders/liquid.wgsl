@@ -8040,9 +8040,11 @@ fn nwg_mist(world_pos: vec3<f32>, to_view: vec3<f32>, to_shore: f32) -> vec4<f32
         * smoothstep(0.0, 6.0, to_shore);
     // Round 2: a veil lit by the scene's light, whiter than the fog behind it, and glowing toward
     // a low sun (the fog's own colour alone gave it no contrast against the fogged far water).
-    let forward = pow(saturate(dot(-to_view, sun_l)), 6.0) * low * sun.w;
+    // The sun's part of the veil's light reaches it only where the sun does (the near map).
+    let sunlit = scene::sun_visibility(world_pos, vec3<f32>(0.0)).x;
+    let forward = pow(saturate(dot(-to_view, sun_l)), 6.0) * low * sun.w * sunlit;
     let b = water_reflect.look.body;
-    let lit = b.e_sky_foam.rgb + b.e_sun_foam.rgb;
+    let lit = b.e_sky_foam.rgb + b.e_sun_foam.rgb * sunlit;
     var colour = water_dec(fog.color) * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
         + scene::sun().colour * (0.9 * forward);
     if (pv_grade()) {

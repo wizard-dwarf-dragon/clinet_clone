@@ -56,6 +56,13 @@ impl SceneLight {
         Vec3::from_array(self.frame.sun.direction)
     }
 
+    /// Whether the delivered sun sends any light: part of its disc is above the horizon. Its
+    /// shadow is in the near map exactly then, unless the moon is higher.
+    pub fn sun_shines(&self) -> bool {
+        let sun = &self.frame.sun;
+        sun.strength > 0.0 && sun.colour.iter().any(|c| *c > 0.0)
+    }
+
     /// The delivered moon's direction, toward the moon.
     pub fn to_moon(&self) -> Vec3 {
         Vec3::from_array(self.frame.moon.direction)

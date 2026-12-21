@@ -48,7 +48,8 @@ the shadow **cost settings** become a record. Sun shadows are always on.
 4. **One softening law, taking the source's size.** L3 changes the torches' soft-edge code to take
    the light's size. The sun passes its real 0.53°. Torches pass today's tuned softness written as
    a size, recorded as a leftovers row that L4 closes when lamps get their real size from data.
-5. **Settings after L3:** `shadowDistance` (the near map's reach, until L3b), `shadowMapSize` (each
+5. **Settings after L3:** `shadowDistance` (the old map's reach; the near map reaches the view
+   distance, docs/architecture/l3-sun-shadows.md), `shadowMapSize` (each
    cascade's edge) and `shadowFilter` (the filter's sample count). Deleted: `worldShadows`,
    `characterShadows`, `worldShadowRate`, `characterShadowRate`, `shadowCasterReach`.
 
