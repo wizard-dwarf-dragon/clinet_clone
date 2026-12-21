@@ -6,6 +6,8 @@
 //
 // The records match the adapter's `near_slices.rs` (`Slice`) and `near_map.rs` (`Shown`).
 
+#import benilla::wind_hook
+
 // One slice: a box around a piece of the view, its third axis pointing at the body.
 struct NearSlice {
     across: vec4<f32>, // world to slice; the slice's middle is at zero
@@ -25,6 +27,7 @@ struct NearSlices {
     used: f32,   // the share of each picture's side in use
     taps: u32,   // samples the edge filter takes
     movers: u32, // bit i: slice i has movers drawn on top, in layer NEAR_SLICES + i
+    wind: wind_hook::Wind, // the frame's wind (`scene::wind()`)
 }
 
 const NEAR_SLICES: u32 = 4u;

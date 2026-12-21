@@ -25,7 +25,8 @@ pub const SCENE_OLD_LIGHTS_BINDING: u32 = 84;
 pub const SCENE_OLD_MAP_BINDING: u32 = 85;
 /// The near map (`texture_depth_2d_array`, fragment).
 pub const SCENE_NEAR_MAP_BINDING: u32 = 88;
-/// Where the near map's slices are (`var<storage, read>`, fragment).
+/// What the adapter tells every surface: where the near map's slices are, and the wind
+/// (`var<storage, read>`, vertex + fragment).
 pub const SCENE_NEAR_SLICES_BINDING: u32 = 89;
 /// The light blob (`var<storage, read>`, vertex + fragment).
 pub const SCENE_LIGHT_BINDING: u32 = 90;
@@ -59,8 +60,8 @@ pub fn set_material_scene_group(descriptor: &mut RenderPipelineDescriptor) {
 }
 
 /// The scene group's layout for a hand-built pipeline (the static pass): all the inputs at their
-/// numbers. The blob is read by both stages (the vertex stage's wind, waterlines and skins); the
-/// shadow atlas, sampler and table by the fragment stage only.
+/// numbers. The blob and the adapter's slices and wind are read by both stages (the vertex stage's
+/// sway, waterlines and skins); the shadow atlas, sampler and table by the fragment stage only.
 pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
         ShaderStages::FRAGMENT,
@@ -87,7 +88,7 @@ pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
             ),
             (
                 SCENE_NEAR_SLICES_BINDING,
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None),
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entry_builder_visibility(<active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None), ShaderStages::VERTEX_FRAGMENT),
             ),
         ),
     )
@@ -164,8 +165,9 @@ macro_rules! scene_material {
             #[texture(88, dimension = "2d_array", sample_type = "depth", visibility(fragment))]
             #[sampler(92, sampler_type = "comparison", visibility(fragment))]
             pub scene_near_map: bevy::asset::Handle<bevy::image::Image>,
-            /// Where the near map's slices are, rewritten in place every frame.
-            #[storage(89, read_only, buffer, visibility(fragment))]
+            /// Where the near map's slices are and the wind, rewritten in place every frame; both stages
+            /// read it.
+            #[storage(89, read_only, buffer, visibility(vertex, fragment))]
             pub scene_near_slices: bevy::render::render_resource::Buffer,
         }
     };
@@ -190,8 +192,9 @@ macro_rules! scene_material {
             /// slice (the adapter draws it every frame).
             #[texture(88, dimension = "2d_array", sample_type = "depth", visibility(fragment))]
             pub scene_near_map: bevy::asset::Handle<bevy::image::Image>,
-            /// Where the near map's slices are, rewritten in place every frame.
-            #[storage(89, read_only, buffer, visibility(fragment))]
+            /// Where the near map's slices are and the wind, rewritten in place every frame; both stages
+            /// read it.
+            #[storage(89, read_only, buffer, visibility(vertex, fragment))]
             pub scene_near_slices: bevy::render::render_resource::Buffer,
         }
     };
@@ -207,7 +210,7 @@ mod tests {
         let src = include_str!("scene_inputs.rs");
         for attr in [
             format!("#[texture({SCENE_NEAR_MAP_BINDING}, dimension = \"2d_array\""),
-            format!("#[storage({SCENE_NEAR_SLICES_BINDING}, read_only, buffer, visibility(fragment))]"),
+            format!("#[storage({SCENE_NEAR_SLICES_BINDING}, read_only, buffer, visibility(vertex, fragment))]"),
             format!("#[storage({SCENE_LIGHT_BINDING}, read_only, buffer, visibility(vertex, fragment))]"),
             format!("#[texture({SCENE_SHADOW_ATLAS_BINDING}, dimension = \"2d_array\""),
             format!("#[sampler({SCENE_SHADOW_SAMPLER_BINDING}, sampler_type = \"comparison\""),

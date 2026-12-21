@@ -313,7 +313,7 @@ flowchart LR
 | Every surface | `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl`. Not yet: lit particles (`wow_effect.wgsl`), ledger row L7 |
 | Water | `liquid.wgsl`, its surface and its mist |
 | Fog, light shafts | `volumetric_fog.rs`, `froxel.wgsl`, `volumetric_light.wgsl`, through `air_visibility`: the same question for a point in the air |
-| Old shadow map | `shadow_core.rs`, `character_shadow.rs`, `world_shadow.rs`, `static_gx/shadow.rs`: leafy cards, models drawn one by one and characters only |
+| Old shadow map | `shadow_core.rs`, `character_shadow.rs`, `world_shadow.rs`: characters and posed objects only, since leafy cards moved to the near map (section 10) |
 
 - **A surface and its own shadow.** The map holds true depths. The lookup compares each texel with
   the depth the surface itself has there, from the true direction of its face, so it needs to ask
@@ -432,7 +432,8 @@ the models drawn one by one (game objects, doors, distance-faded scenery, props 
 the leafy cards. Then the old map and Bevy's shadow light are deleted, with every setting that
 steered them. After this step `sun_visibility` has one answer, the near map's.
 
-No call is added to the rendering interface. The step uses calls it already lists (section 3b of
+One call is added to the rendering interface, `submit_weather`, which carries the wind ("The wind",
+below). The rest of the step uses calls the interface already lists (section 3b of
 [renderer-interface.md](renderer-interface.md)) that the game has not used yet: `create_texture`,
 a material's base colour texture, and an instance's pose.
 
@@ -449,7 +450,7 @@ flowchart LR
     FEED["Renderer feeder<br/>NEW: models drawn one by one,<br/>leafy cards with their texture"]
   end
   subgraph View["View, Visual half"]
-    IF{{"«interface» Renderer<br/>no new calls; first use of<br/>create_texture, material texture,<br/>instance pose"}}
+    IF{{"«interface» Renderer<br/>NEW: submit_weather; first use of<br/>create_texture, material texture,<br/>instance pose"}}
     subgraph AD["Bevy adapter"]
       TABLE[("World table, on the GPU<br/>NEW: textures, poses")]
       KEEP[Slice keeper<br/>which slices are still true]
@@ -521,6 +522,111 @@ sequenceDiagram
   end
   GPU->>GPU: draw the world: each point asks sun_visibility
 ```
+
+### The wind (approved 2026-12-21)
+
+The leaves' shadows need the wind the leaves themselves move in. It travels in `FrameWeather`, the
+record [sun-and-visibility.md](sun-and-visibility.md), section 4, already names; rain and wetness
+join it with the steps that need them.
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    WEATHER["Weather<br/>one wind field:<br/>heading, gusts, distance travelled"]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED["Renderer feeder<br/>NEW: describes the weather,<br/>once a frame"]
+  end
+  subgraph View["View, Visual half"]
+    IF{{"«interface» Renderer<br/>NEW: submit_weather(FrameWeather)"}}
+    subgraph AD["Bevy adapter"]
+      HELD[("Delivered weather<br/>NEW: this frame's wind,<br/>the only copy the shaders read")]
+      PICK["Picker<br/>NEW: a swaying object's box<br/>grows by the widest sway"]
+      DRAW["Near map pass<br/>moves each leaf,<br/>then draws its shadow"]
+    end
+    LAW["wind_hook.wgsl<br/>the one sway law"]
+    PICTURE["Leaves and grass<br/>in the picture"]
+  end
+  WEATHER --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  HELD -- how wide --> PICK
+  PICK --> DRAW
+  HELD -- wind --> DRAW
+  HELD -- wind --> PICTURE
+  DRAW -- asks --> LAW
+  PICTURE -- asks --> LAW
+```
+
+```mermaid
+classDiagram
+  direction LR
+  class Renderer {
+    <<interface>>
+    submit_sky(...)
+    submit_light(...)
+    submit_view(...)
+    submit_weather(FrameWeather) NEW
+  }
+  class FrameWeather {
+    wind : WindState
+  }
+  class WindState {
+    direction : where it blows now
+    prevailing : its usual direction
+    gust : 0 lull, 1 peak
+    travelled : yards the air has moved
+    grass sway : how far grass swings, 0 none
+    leaf sway : how far leaves swing, 0 none
+  }
+  class MaterialData {
+    wind : none, grass or tree (exists)
+  }
+  Renderer ..> FrameWeather : submit_weather
+  FrameWeather *-- WindState
+  MaterialData ..> WindState : says which sway applies
+```
+
+```mermaid
+sequenceDiagram
+  participant W as Weather (Model)
+  participant F as Renderer feeder
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant G as GPU
+  W->>W: move the wind on by this frame's time
+  F->>W: read the wind
+  F->>I: submit_weather(FrameWeather)
+  I->>A: the same call
+  A->>G: write this frame's wind, once
+  A->>G: near map: leaves moved by the sway law, drawn on top of the kept picture
+  A->>G: picture: the same leaves moved by the same law and the same wind
+```
+
+- **One wind for everything that sways.** The picture's leaves and grass and the leaves' shadows
+  read the adapter's one copy and ask one sway law. The game's own road for the wind goes.
+- **Room to swing.** The picker grows a swaying object's box by the widest sway, so a shadow is not
+  cut off at a slice's edge.
+- **Grass parting around characters** is about where units stand, not the wind, and stays as it is.
+- **What a leaf's shadow needs besides the wind.** The sway law turns on the point a plant stands on,
+  so each instance carries it, its `foot`. A cutout's material names its texture, and the shadow is
+  cut where the picture is cut.
+- **While the wind blows, what sways is a mover:** it is in no kept picture and is drawn on top each
+  frame. When the wind stops it goes back into the kept pictures.
+- **One draw command per slice, per memory block, for solid shapes, and one for cutouts.** All cutout
+  textures are bound as one list. A graphics card without such lists draws no cutout shadows, and the
+  log says so.
+
+| In the wind diagrams | In the code |
+|---|---|
+| Weather | `benilla-world/src/wind/mod.rs` (`WindField`) |
+| Renderer feeder, describes the weather | `benilla-world/src/world_feed.rs` (`describe_weather`) |
+| `submit_weather`, `FrameWeather`, `WindState` | `renderer/src/lib.rs`, `render-records/src/weather.rs` |
+| Delivered weather | `near_map.rs` (`Shown.wind`), the buffer every surface already reads |
+| Picker, room to swing | `picker.rs`, `picker.wgsl` (`Pick.sway`), `near_map.rs` (`widest_sway`) |
+| Near map pass, moves each leaf | `near_map.rs` (`Cutouts`), `near_map.wgsl` (`card_vertex`, `card_fragment`) |
+| The one sway law | `bevy-adapter/src/wind_hook.wgsl` |
+| Leaves and grass in the picture | `wow_model.wgsl`, `static_gx.wgsl`, through `scene::wind()` |
 
 ### What changes hands
 

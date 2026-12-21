@@ -55,11 +55,16 @@ fn placement(at: &GlobalTransform) -> render_records::Placement {
     }
 }
 
-/// A mark that differs when the part's mesh or its material's record does.
-fn version_of(mesh: &Mesh3d, record: &render_records::MaterialData) -> u64 {
+/// A mark that differs when the part's mesh, its material's record or its cutout's texture does.
+fn version_of(
+    mesh: &Mesh3d,
+    record: &render_records::MaterialData,
+    cutout: Option<&Handle<Image>>,
+) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     mesh.id().hash(&mut h);
     renderer_feeder::mark_of(record).hash(&mut h);
+    cutout.map(Handle::id).hash(&mut h);
     h.finish()
 }
 
@@ -110,8 +115,10 @@ fn feed_models(
         let (Some(record), Some(bounds)) = (materials.get(&material.0), bounds) else {
             return true;
         };
-        let record = record.extension.record;
-        let version = version_of(mesh, &record);
+        let cutout = (record.base.base_color_texture.as_ref())
+            .filter(|_| record.extension.record.blend == render_records::Blend::Cutout);
+        let record = &record.extension.record;
+        let version = version_of(mesh, record, cutout);
         if !feeder.has(Region::Model(e), version) {
             let low = renderer_feeder::RendererFeeder::aabb_min(bounds);
             let high = renderer_feeder::RendererFeeder::aabb_max(bounds);
@@ -124,8 +131,12 @@ fn feed_models(
                         max: high.to_array(),
                     },
                 },
-                material: record,
+                material: *record,
+                cutout: cutout
+                    .cloned()
+                    .map(|shared| renderer::TextureData { shared }),
                 placement: placement(at),
+                foot: at.translation().to_array(),
             };
             feeder.feed(renderer, Region::Model(e), version, [object]);
             feeder.show(renderer, Region::Model(e), |_| occluder.0);
@@ -135,7 +146,7 @@ fn feed_models(
     });
     for e in moved.iter().filter(|e| fed.contains(e)) {
         if let Ok((.., at, _, _)) = parts.get(e) {
-            let place = placement(at);
+            let place = (placement(at), at.translation().to_array());
             feeder.place(renderer, Region::Model(e), |_| place);
         }
     }

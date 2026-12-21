@@ -221,6 +221,25 @@ fn wow_skin_normals(frame_from_local: mat4x4<f32>, normal: vec3<f32>) -> vec3<f3
 
 // Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning. A `MaterialExtension`
 // replaces the whole stage, so this must track Bevy's on upgrades.
+// Grass leans away from the units standing in it (`MonkeyFrame`'s benders): about where they stand,
+// not the wind.
+fn grass_parting(world: vec3<f32>, bend_height: f32) -> vec2<f32> {
+    let frame = scene::settings();
+    let weight = wind_hook::grass_weight(bend_height);
+    let count = min(u32(frame.misc.x), 8u);
+    var xz = vec2<f32>(0.0);
+    for (var i = 0u; i < count; i += 1u) {
+        let bender = frame.benders[i];
+        let away = world.xz - bender.xz;
+        let r = length(away);
+        let radial = away / max(r, 1.0e-3);
+        let edge = 1.0 - smoothstep(0.0, max(bender.w, 0.01), r);
+        let cone = smoothstep(0.30, 0.80, world.y - bender.y);
+        xz += radial * 0.50 * edge * cone * weight;
+    }
+    return xz;
+}
+
 @vertex
 fn vertex(vertex: WowVertex) -> WowVsOut {
     var out: WowVsOut;
@@ -263,8 +282,10 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 #ifdef VERTEX_UVS_B
     if (sb::has(m.surface.x, sb::GROUND_COVER)) {
         let world = p_cam + view.world_position;
-        p_cam += wind_hook::grass_offset(
-            world, vertex.uv_b.x, vertex.uv_b.y, view.world_position, scene::settings()
+        p_cam += wind_hook::grass_bend(
+            wind_hook::grass_sway(
+                world, vertex.uv_b.x, vertex.uv_b.y, view.world_position, scene::wind()
+            ) + grass_parting(world, vertex.uv_b.x)
         );
     }
 #endif
@@ -275,7 +296,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     if (sb::has(m.surface.x, sb::WIND_TREE) && !sb::has(m.surface.x, sb::GROUND_COVER)) {
         let world = p_cam + view.world_position;
         p_cam += wind_hook::tree_offset(
-            world, frame_origin, view.world_position, scene::settings()
+            world, frame_origin, view.world_position, scene::wind()
         );
     }
     out.world_position = vec4<f32>(p_cam + view.world_position, 1.0);

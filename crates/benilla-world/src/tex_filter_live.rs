@@ -144,16 +144,14 @@ fn refresh_policy_samplers(
 /// bind group is built again against the samplers [`refresh_policy_samplers`] has just replaced.
 ///
 /// **Register this for every material whose `AsBindGroup` names a policy-governed image**, in the
-/// crate that owns it — `register_invalidation` does it for the four world-art types here, and
-/// `benilla_app::world_shadow` for the cutout shadow caster, which deliberately reuses the forward
-/// pass's own leaf handle.
+/// crate that owns it — `register_invalidation` does it for the four world-art types here.
 ///
 /// An omission is silent in the worst way: the texture is re-sampled, so a *newly* built bind group
 /// is right and the one already in the cache is wrong, which means part of the frame changes and
 /// part does not. Finding one is a measurement, not an assertion — the boot-vs-late capture A/B in
-/// `docs/upstream/GRAPHICS.md` is what caught the shadow caster, as a dapple of stale tree shadow on an
-/// otherwise correct road.
-pub fn invalidate_materials<A: Asset>(mut seen: Local<Option<u32>>, mut assets: ResMut<Assets<A>>) {
+/// `docs/upstream/GRAPHICS.md` is what caught one, as a dapple of stale tree shadow on an otherwise correct
+/// road.
+fn invalidate_materials<A: Asset>(mut seen: Local<Option<u32>>, mut assets: ResMut<Assets<A>>) {
     if !revision_moved(&mut seen) {
         return;
     }

@@ -25,6 +25,10 @@ handle! {
     MeshHandle
 }
 handle! {
+    /// A texture the renderer holds.
+    TextureHandle
+}
+handle! {
     /// A material the renderer holds.
     MaterialHandle
 }
@@ -33,12 +37,28 @@ handle! {
     InstanceHandle
 }
 
+impl TextureHandle {
+    /// No texture.
+    pub const NONE: Self = Self {
+        index: u32::MAX,
+        generation: u32::MAX,
+    };
+}
+
+impl Default for TextureHandle {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// Why a call that creates something failed. Nothing was created.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateError {
     /// The mesh has no triangles.
     EmptyMesh,
+    /// The material names a texture that was released, or never existed.
+    StaleTexture,
     /// The instance names a mesh that was released, or never existed.
     StaleMesh,
     /// The instance names a material that was released, or never existed.
@@ -88,6 +108,8 @@ pub struct InstanceData {
     pub material: MaterialHandle,
     /// Where it stands.
     pub placement: Placement,
+    /// The point it sways about when the wind moves it, in the world: the plant's foot.
+    pub foot: [f32; 3],
 }
 
 /// What changed about an instance. Only the fields named in `changed` are read.
@@ -98,12 +120,14 @@ pub struct InstanceChange {
     pub changed: u32,
     /// Where it stands now.
     pub placement: Placement,
+    /// The point it sways about now; it changes with `placement`.
+    pub foot: [f32; 3],
     /// Whether it is there to be seen (and to cast a shadow).
     pub visible: bool,
 }
 
 impl InstanceChange {
-    /// `placement` changed.
+    /// `placement` changed, and `foot` with it.
     pub const PLACEMENT: u32 = 1;
     /// `visible` changed.
     pub const VISIBLE: u32 = 2;
@@ -141,8 +165,8 @@ mod tests {
         assert_eq!(size_of::<MeshHandle>(), 8);
         assert_eq!(size_of::<Bounds>(), 24);
         assert_eq!(size_of::<Placement>(), 48);
-        assert_eq!(size_of::<InstanceData>(), 64);
-        assert_eq!(size_of::<InstanceChange>(), 56);
+        assert_eq!(size_of::<InstanceData>(), 76);
+        assert_eq!(size_of::<InstanceChange>(), 68);
         assert_eq!(size_of::<CameraView>(), 52);
     }
 }

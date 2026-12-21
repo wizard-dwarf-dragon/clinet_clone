@@ -1,5 +1,6 @@
 // Draws one slice of the near map (near_map.rs): the depth of every object the picker listed, as
-// seen from the sun or the moon. The records match world_table.rs and near_slices.rs.
+// seen from the sun or the moon. The records match world_table.rs, near_slices.rs and near_map.rs.
+// The one sway law (`wind_hook.wgsl`) is put in front of this text, and `Wind` is its record.
 
 struct Instance {
     place_x: vec4<f32>,
@@ -9,6 +10,15 @@ struct Instance {
     material: u32,
     visible: u32,
     mover: u32,
+    foot: vec3<f32>,
+    unused: u32,
+}
+
+struct Material {
+    casts: u32, // 0 nothing, 1 the whole surface, 2 where its texture is not see-through
+    texture: u32,
+    sways: u32,
+    unused: u32,
 }
 
 struct Slice {
@@ -21,23 +31,81 @@ struct Slice {
     texel: f32,
 }
 
+struct Shown {
+    slices: array<Slice, 4>,
+    eye: vec3<f32>,
+    body: u32,
+    width: f32,
+    used: f32,
+    taps: u32,
+    movers: u32,
+    wind: Wind,
+}
+
 @group(0) @binding(0) var<storage, read> instances: array<Instance>;
-@group(0) @binding(1) var<storage, read> slices: array<Slice, 4>;
+@group(0) @binding(1) var<storage, read> shown: Shown;
 @group(0) @binding(2) var<uniform> number: vec4<u32>;
+
+@group(0) @binding(3) var<storage, read> materials: array<Material>;
+// Every texture a cutout is cut to, with the way it repeats, by its row in the world table.
+@group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;
+@group(1) @binding(1) var samplers: binding_array<sampler>;
+
+// The alpha under which a cutout is see-through, the picture's own (224 / 255).
+const SEE_THROUGH: f32 = 0.8784314;
+
+// A point of an object's mesh, in the world.
+fn in_world(object: u32, position: vec3<f32>) -> vec3<f32> {
+    let p = vec4(position, 1.0);
+    return vec3(
+        dot(instances[object].place_x, p),
+        dot(instances[object].place_y, p),
+        dot(instances[object].place_z, p),
+    );
+}
+
+// Where a point of the world falls in the slice's picture.
+fn in_slice(point: vec3<f32>) -> vec4<f32> {
+    let world = vec4(point, 1.0);
+    let slice = shown.slices[number.x];
+    let at = vec3(dot(slice.across, world), dot(slice.along, world), dot(slice.toward, world));
+    // 1 nearest the body. What stands beyond the reach is drawn at it, and still casts.
+    let depth = min((at.z + slice.radius) / (slice.radius + slice.reach), 1.0);
+    return vec4(at.xy / slice.radius, depth, 1.0);
+}
 
 @vertex
 fn vertex(
     @location(0) position: vec3<f32>,
     @builtin(instance_index) object: u32,
 ) -> @builtin(position) vec4<f32> {
-    let p = vec4(position, 1.0);
-    let place_x = instances[object].place_x;
-    let place_y = instances[object].place_y;
-    let place_z = instances[object].place_z;
-    let world = vec4(dot(place_x, p), dot(place_y, p), dot(place_z, p), 1.0);
-    let slice = slices[number.x];
-    let at = vec3(dot(slice.across, world), dot(slice.along, world), dot(slice.toward, world));
-    // 1 nearest the body. What stands beyond the reach is drawn at it, and still casts.
-    let depth = min((at.z + slice.radius) / (slice.radius + slice.reach), 1.0);
-    return vec4(at.xy / slice.radius, depth, 1.0);
+    return in_slice(in_world(object, position));
+}
+
+struct Card {
+    @builtin(position) at: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) texture: u32,
+}
+
+// A cutout: moved as the wind moves it in the picture, then cut to its texture's shape.
+@vertex
+fn card_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @builtin(instance_index) object: u32,
+) -> Card {
+    let material = materials[instances[object].material];
+    var point = in_world(object, position);
+    if material.sways == 1u {
+        point += tree_offset(point, instances[object].foot, shown.eye, shown.wind);
+    }
+    return Card(in_slice(point), uv, material.texture);
+}
+
+@fragment
+fn card_fragment(card: Card) {
+    if textureSample(textures[card.texture], samplers[card.texture], card.uv).a < SEE_THROUGH {
+        discard;
+    }
 }

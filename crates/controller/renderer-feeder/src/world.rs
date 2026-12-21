@@ -8,21 +8,27 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use bevy::asset::AssetId;
+use bevy::image::Image;
 use bevy::log::warn;
 use render_records::{
     CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialData, MaterialHandle,
-    MeshHandle, Placement,
+    MeshHandle, Placement, TextureHandle,
 };
-use renderer::{MeshData, Renderer};
+use renderer::{MeshData, Renderer, TextureData};
 
 /// One object of a region.
 pub struct Object {
     /// Its shape.
     pub mesh: MeshData,
-    /// Its surface.
+    /// Its surface; the feeder names its texture in it.
     pub material: MaterialData,
+    /// The texture that cuts it out, when it is a cutout.
+    pub cutout: Option<TextureData>,
     /// Where it stands.
     pub placement: Placement,
+    /// The point it sways about in the wind, in the world.
+    pub foot: [f32; 3],
 }
 
 struct Fed {
@@ -43,6 +49,13 @@ struct FedObject {
 struct FedMaterial {
     data: MaterialData,
     handle: MaterialHandle,
+    /// The texture it names, by [`WorldFeeder::textures`]' key.
+    texture: Option<AssetId<Image>>,
+    users: u32,
+}
+
+struct FedTexture {
+    handle: TextureHandle,
     users: u32,
 }
 
@@ -55,11 +68,14 @@ pub struct WorldFeeder<K> {
     free: Vec<usize>,
     /// Where to look for a material, by [`mark_of`].
     by_mark: HashMap<u64, Vec<usize>>,
+    /// Each texture is registered once, while a material uses it.
+    textures: HashMap<AssetId<Image>, FedTexture>,
 }
 
 /// A number equal for equal materials. Every field is named, so a new one cannot be left out.
 pub fn mark_of(m: &MaterialData) -> u64 {
     let MaterialData {
+        base_color_texture,
         blend,
         two_sided,
         depth_write,
@@ -84,6 +100,7 @@ pub fn mark_of(m: &MaterialData) -> u64 {
         indoors,
     } = m;
     let mut h = DefaultHasher::new();
+    base_color_texture.hash(&mut h);
     (blend, two_sided, depth_write, depth_test, unlit).hash(&mut h);
     (vertex_colors, fog, uv_source, second_layer, relief, wind).hash(&mut h);
     (emission_when, emission_mask, emission_bloom).hash(&mut h);
@@ -103,6 +120,7 @@ impl<K> Default for WorldFeeder<K> {
             materials: Vec::new(),
             free: Vec::new(),
             by_mark: HashMap::new(),
+            textures: HashMap::new(),
         }
     }
 }
@@ -170,23 +188,26 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
         }
     }
 
-    /// Moves each object of a region: `placement` is asked by the object's place in it.
+    /// Moves each object of a region: `placement` is asked by the object's place in it, for where it
+    /// stands and the point it sways about.
     pub fn place(
         &mut self,
         renderer: &mut dyn Renderer,
         region: K,
-        placement: impl Fn(usize) -> Placement,
+        placement: impl Fn(usize) -> (Placement, [f32; 3]),
     ) {
         let Some(fed) = self.regions.get_mut(&region) else {
             return;
         };
         for (i, object) in fed.objects.iter_mut().enumerate() {
             let Some(object) = object else { continue };
+            let (placement, foot) = placement(i);
             renderer.update_instance(
                 object.instance,
                 InstanceChange {
                     changed: InstanceChange::PLACEMENT,
-                    placement: placement(i),
+                    placement,
+                    foot,
                     ..Default::default()
                 },
             );
@@ -219,7 +240,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
         object: Object,
     ) -> Result<FedObject, CreateError> {
         let mesh = renderer.create_mesh(object.mesh)?;
-        let material = match self.material(renderer, object.material) {
+        let material = match self.material(renderer, object.material, object.cutout) {
             Ok(m) => m,
             Err(e) => {
                 renderer.release_mesh(mesh);
@@ -232,6 +253,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
                 mesh,
                 material: handle,
                 placement: object.placement,
+                foot: object.foot,
             })
         });
         match instance {
@@ -253,18 +275,33 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
     fn material(
         &mut self,
         renderer: &mut dyn Renderer,
-        data: MaterialData,
+        mut data: MaterialData,
+        texture: Option<TextureData>,
     ) -> Result<usize, CreateError> {
+        // Held while the material is looked for, so an equal one is found by its texture's handle.
+        let key = texture.as_ref().map(|t| t.shared.id());
+        if let Some(texture) = texture {
+            data.base_color_texture = self.texture(renderer, texture)?;
+        }
         let mark = mark_of(&data);
         for &i in self.by_mark.get(&mark).into_iter().flatten() {
             if let Some(m) = self.materials[i].as_mut().filter(|m| m.data == data) {
                 m.users += 1;
+                self.let_texture_go(renderer, key);
                 return Ok(i);
             }
         }
+        let handle = match renderer.create_material(data) {
+            Ok(handle) => handle,
+            Err(e) => {
+                self.let_texture_go(renderer, key);
+                return Err(e);
+            }
+        };
         let made = Some(FedMaterial {
             data,
-            handle: renderer.create_material(data)?,
+            handle,
+            texture: key,
             users: 1,
         });
         let at = match self.free.pop() {
@@ -290,7 +327,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
             return;
         }
         renderer.release_material(m.handle);
-        let mark = mark_of(&m.data);
+        let (mark, texture) = (mark_of(&m.data), m.texture);
         if let Some(places) = self.by_mark.get_mut(&mark) {
             places.retain(|&i| i != material);
             if places.is_empty() {
@@ -299,6 +336,35 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
         }
         self.materials[material] = None;
         self.free.push(material);
+        self.let_texture_go(renderer, texture);
+    }
+
+    /// The handle of this texture, registered now if no material uses it yet; one more user.
+    fn texture(
+        &mut self,
+        renderer: &mut dyn Renderer,
+        texture: TextureData,
+    ) -> Result<TextureHandle, CreateError> {
+        let key = texture.shared.id();
+        if let Some(t) = self.textures.get_mut(&key) {
+            t.users += 1;
+            return Ok(t.handle);
+        }
+        let handle = renderer.create_texture(texture)?;
+        self.textures.insert(key, FedTexture { handle, users: 1 });
+        Ok(handle)
+    }
+
+    fn let_texture_go(&mut self, renderer: &mut dyn Renderer, texture: Option<AssetId<Image>>) {
+        let Some(key) = texture else { return };
+        let Some(t) = self.textures.get_mut(&key) else {
+            return;
+        };
+        t.users -= 1;
+        if t.users == 0 {
+            renderer.release_texture(t.handle);
+            self.textures.remove(&key);
+        }
     }
 }
 

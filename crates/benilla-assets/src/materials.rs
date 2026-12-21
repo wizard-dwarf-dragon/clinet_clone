@@ -75,8 +75,6 @@ pub fn register_shaders(app: &mut App) {
     load_shader_library!(app, "shaders/fog_hook.wgsl");
     // MONKEY (post): shared opt-in HDR multipliers; tier 0 is an exact identity.
     load_shader_library!(app, "shaders/emissive_hook.wgsl");
-    // MONKEY (wind): `benilla::wind_hook`, shared vertex displacement for grass and foliage.
-    load_shader_library!(app, "shaders/wind_hook.wgsl");
     // MONKEY (wet): `benilla::wet_hook`, the rain-on-surfaces look terrain/model/static_gx call.
     load_shader_library!(app, "shaders/wet_hook.wgsl");
     // GFX (parallax): `benilla::parallax_hook`, the relief march terrain, static_gx and wow_model call.

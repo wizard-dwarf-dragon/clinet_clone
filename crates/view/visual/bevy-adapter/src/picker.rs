@@ -7,7 +7,8 @@
 //! that slice needs; those slices are drawn from the lists in the same breath (`near_map`).
 //!
 //! A shape is drawn from the memory it is already in, so objects are listed per block: one pair of
-//! vertex and index memory.
+//! vertex and index memory. Each block has two parts, its solid shapes and its cutouts, which are
+//! drawn by different programs.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
@@ -23,12 +24,12 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
-use render_records::{CameraView, SkySource};
-use renderer::{CallCounts, MeshData, Meter};
+use render_records::{CameraView, FrameWeather, SkySource};
+use renderer::{CallCounts, MeshData, Meter, TextureData};
 
-use crate::near_map::{BlockDraws, Lie, Lists, NearMap, NearMapPass, Shown};
+use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
 use crate::near_slices::{self, Body, Quality, Region, Slice, SliceKeeper, SLICES};
-use crate::world_table::{Changes, Held, InstanceRow};
+use crate::world_table::{Changes, Held, InstanceRow, MaterialRow, CUTOUT};
 use crate::{Inbox, SceneLight};
 
 /// A mesh's row on the graphics card. No indices: nothing to draw (yet).
@@ -49,13 +50,15 @@ struct MeshRow {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Pick {
     instances: u32,
-    blocks: u32,
+    parts: u32,
     room: u32,
     /// Which slices to pick still things for: bit `i` for slice `i`.
     redraw: u32,
     /// Which slices to pick movers for.
     movers: u32,
-    unused: [u32; 3],
+    /// The farthest the wind carries a leaf (yards); 0 while leaves hang still.
+    sway: f32,
+    unused: [u32; 2],
     slices: [Slice; SLICES],
 }
 
@@ -163,10 +166,15 @@ impl<T: bytemuck::Pod + Default + PartialEq> Rows<T> {
 /// The world table on the graphics card.
 struct Table {
     meshes: Rows<MeshRow>,
-    materials: Rows<u32>,
+    materials: Rows<MaterialRow>,
     instances: Rows<InstanceRow>,
-    /// Each block's first draw within a slice's room.
-    block_starts: Rows<u32>,
+    /// Each part's first draw within a slice's room.
+    part_starts: Rows<u32>,
+    /// What the calls say of each material. Its row in `materials` casts nothing until its texture
+    /// is on the graphics card.
+    surfaces: Vec<MaterialRow>,
+    /// The textures, by row, and whether each is on the graphics card.
+    textures: Vec<Option<(TextureData, bool)>>,
     /// The shapes behind `meshes`.
     shapes: Vec<Option<MeshData>>,
     /// Meshes whose shape is not on the graphics card yet.
@@ -181,6 +189,10 @@ struct Table {
     changed: Vec<Region>,
     /// The movers, by row, with when each last moved (seconds on the adapter's clock).
     movers: HashMap<u32, f64>,
+    /// The objects whose material sways, by row. While the wind blows they are movers too.
+    swaying: BTreeSet<u32>,
+    /// The farthest the wind carries a leaf now (yards); 0 while leaves hang still.
+    sway: f32,
 }
 
 /// A mover that has not moved for this long (seconds) is still again, and goes into the kept picture.
@@ -192,7 +204,9 @@ impl Default for Table {
             meshes: Rows::new("world_table_meshes"),
             materials: Rows::new("world_table_materials"),
             instances: Rows::new("world_table_instances"),
-            block_starts: Rows::new("world_table_block_starts"),
+            part_starts: Rows::new("world_table_part_starts"),
+            surfaces: Vec::new(),
+            textures: Vec::new(),
             shapes: Vec::new(),
             waiting: BTreeSet::new(),
             blocks: Vec::new(),
@@ -200,6 +214,8 @@ impl Default for Table {
             room: 0,
             changed: Vec::new(),
             movers: HashMap::new(),
+            swaying: BTreeSet::new(),
+            sway: 0.0,
         }
     }
 }
@@ -207,7 +223,13 @@ impl Default for Table {
 impl Table {
     /// Takes in the frame's changes; `now` is the adapter's clock, in seconds.
     fn apply(&mut self, mut changes: Changes, now: f64) {
-        self.stale |= !changes.meshes.is_empty() || !changes.instances.is_empty();
+        self.stale |= !changes.meshes.is_empty()
+            || !changes.materials.is_empty()
+            || !changes.instances.is_empty();
+        for (i, texture) in std::mem::take(&mut changes.textures) {
+            put(&mut self.textures, i, texture.map(|t| (t, false)));
+        }
+        let touched: Vec<u32> = changes.instances.iter().map(|(i, _)| *i).collect();
         // An object whose place alone changed is a mover: it leaves the kept picture once, and is
         // then drawn on top of it each frame. A mover's changes touch no kept picture.
         let mut movers = BTreeSet::new();
@@ -247,7 +269,7 @@ impl Table {
         let materials: BTreeSet<u32> = changes
             .materials
             .iter()
-            .filter(|(i, casts)| self.materials.rows.get(*i as usize) != Some(casts))
+            .filter(|(i, row)| self.surfaces.get(*i as usize) != Some(row))
             .map(|(i, _)| *i)
             .collect();
         self.note_users(|row| meshes.contains(&row.mesh) || materials.contains(&row.material));
@@ -266,14 +288,11 @@ impl Table {
             } else {
                 self.waiting.remove(&i);
             }
-            let at = i as usize;
-            if at >= self.shapes.len() {
-                self.shapes.resize(at + 1, None);
-            }
-            self.shapes[at] = shape;
+            put(&mut self.shapes, i, shape);
         }
-        for (i, casts) in changes.materials {
-            self.materials.set(i, casts);
+        for (i, row) in changes.materials {
+            put(&mut self.surfaces, i, row);
+            self.show_material(i);
         }
         for (i, row) in changes.instances {
             if self.instances.rows.get(i as usize) != Some(&row) {
@@ -283,6 +302,76 @@ impl Table {
         }
         // A material that now casts, or casts no more, changes what its users draw.
         self.note_users(|row| materials.contains(&row.material));
+        for i in touched {
+            let row = self.instances.rows.get(i as usize).copied();
+            if row.is_some_and(|r| r != InstanceRow::default() && self.surface(&r).sways == 1) {
+                self.swaying.insert(i);
+            } else {
+                self.swaying.remove(&i);
+            }
+        }
+    }
+
+    /// What the calls say of an object's material.
+    fn surface(&self, row: &InstanceRow) -> MaterialRow {
+        (self.surfaces.get(row.material as usize))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Whether the wind moves an object now, which makes it a mover.
+    fn sways(&self, row: &InstanceRow) -> bool {
+        self.sway > 0.0 && self.surface(row).sways == 1
+    }
+
+    /// Writes a material's row: it casts nothing while its texture is not on the graphics card.
+    fn show_material(&mut self, i: u32) {
+        let mut row = self.surfaces[i as usize];
+        let texture = self.textures.get(row.texture as usize);
+        let there = texture.is_some_and(|t| t.as_ref().is_some_and(|(_, there)| *there));
+        if row.casts == CUTOUT && !there {
+            row.casts = 0;
+        }
+        self.materials.set(i, row);
+    }
+
+    /// The wind rises or falls: `widest` is the farthest it carries a leaf now, in yards. When it
+    /// starts to blow, what sways leaves the kept pictures; when it stops, it goes back into them.
+    fn set_sway(&mut self, widest: f32) {
+        let turned = (self.sway > 0.0) != (widest > 0.0);
+        self.sway = widest;
+        if turned {
+            let found: Vec<Region> = (self.swaying.iter())
+                .filter_map(|i| self.region(self.instances.rows.get(*i as usize)?))
+                .collect();
+            self.changed.extend(found);
+        }
+    }
+
+    /// Looks for the textures not on the graphics card yet; `there` is asked by row and image. The
+    /// cutouts of one that is found now draw.
+    fn settle_textures(&mut self, there: impl Fn(u32, AssetId<Image>) -> bool) {
+        let mut found = BTreeSet::new();
+        for (i, texture) in self.textures.iter_mut().enumerate() {
+            if let Some((data, ready @ false)) = texture {
+                *ready = there(i as u32, data.shared.id());
+                if *ready {
+                    found.insert(i as u32);
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let shown: BTreeSet<u32> = (self.surfaces.iter().enumerate())
+            .filter(|(_, s)| s.casts == CUTOUT && found.contains(&s.texture))
+            .map(|(i, _)| i as u32)
+            .collect();
+        for &i in &shown {
+            self.show_material(i);
+        }
+        self.stale = true;
+        self.note_users(|row| shown.contains(&row.material));
     }
 
     /// Movers that have been still for [`STILL_AFTER`] go into the kept picture.
@@ -302,16 +391,32 @@ impl Table {
         }
     }
 
-    /// The boxes of the movers that are drawn.
-    fn mover_regions(&self) -> Vec<Region> {
-        (self.movers.keys())
-            .filter_map(|i| self.instances.rows.get(*i as usize))
-            .filter_map(|row| self.region(row))
-            .collect()
+    /// The slices a mover's shadow can fall into (bit `i` for slice `i`).
+    fn mover_slices(&self, slices: &[Slice; SLICES]) -> u32 {
+        let swaying = self.swaying.iter().filter(|_| self.sway > 0.0);
+        let mut found = 0u32;
+        for i in self.movers.keys().chain(swaying) {
+            if found == (1 << SLICES) - 1 {
+                break;
+            }
+            let row = self.instances.rows.get(*i as usize);
+            let Some(region) = row.and_then(|row| self.region(row)) else {
+                continue;
+            };
+            for (s, slice) in slices.iter().enumerate() {
+                if found & (1 << s) == 0 && region.touches(slice) {
+                    found |= 1 << s;
+                }
+            }
+        }
+        found
     }
 
-    /// Notes the box of an object that is drawn, as its row says.
+    /// Notes the box of an object that is drawn, as its row says. What sways is in no kept picture.
     fn note(&mut self, row: &InstanceRow) {
+        if self.sways(row) {
+            return;
+        }
         if let Some(region) = self.region(row) {
             self.changed.push(region);
         }
@@ -320,7 +425,7 @@ impl Table {
     /// Notes the box of every drawn object whose row `uses` names.
     fn note_users(&mut self, uses: impl Fn(&InstanceRow) -> bool) {
         let found: Vec<Region> = (self.instances.rows.iter())
-            .filter(|row| uses(row))
+            .filter(|row| uses(row) && !self.sways(row))
             .filter_map(|row| self.region(row))
             .collect();
         self.changed.extend(found);
@@ -345,6 +450,7 @@ impl Table {
                 rows[2].dot(middle),
             ),
             sides: [half.x * column(0), half.y * column(1), half.z * column(2)],
+            sway: if self.sways(row) { self.sway } else { 0.0 },
         })
     }
 
@@ -413,7 +519,12 @@ impl Table {
         at as u32
     }
 
-    /// Gives each block room for every object in it, so a draw list can never overflow, and frees
+    /// How many parts the blocks have: two each.
+    fn parts(&self) -> u32 {
+        2 * self.blocks.len() as u32
+    }
+
+    /// Gives each part room for every object in it, so a draw list can never overflow, and frees
     /// the blocks nothing is in.
     fn share_room(&mut self) {
         let mut used = vec![None; self.blocks.len()];
@@ -426,48 +537,67 @@ impl Table {
             // The mesh it was found by may be gone; one that is still there takes over.
             *block = block.zip(used).map(|(b, mesh)| InUse { mesh, ..b });
         }
-        let mut objects = vec![0u32; self.blocks.len()];
+        let mut objects = vec![0u32; self.parts() as usize];
         for row in &self.instances.rows {
             // A free row names mesh 0, so it may take room it will not use.
             let mesh = self.meshes.rows.get(row.mesh as usize);
-            if let Some(m) = mesh.filter(|m| m.index_count > 0) {
-                objects[m.block as usize] += 1;
+            let casts = (self.materials.rows.get(row.material as usize)).map_or(0, |m| m.casts);
+            if let Some(m) = mesh.filter(|m| m.index_count > 0 && casts > 0) {
+                objects[(2 * m.block + casts - 1) as usize] += 1;
             }
         }
         self.room = 0;
         for (i, n) in objects.into_iter().enumerate() {
-            self.block_starts.set(i as u32, self.room);
+            self.part_starts.set(i as u32, self.room);
             self.room += n;
         }
     }
 
-    /// Each block in use with its part of the draw lists. `memory` finds the vertex and index
-    /// memory a mesh is in.
-    fn block_draws(
+    /// The parts of each block in use, with their place in the draw lists, and whether all of them
+    /// were found. `memory` finds the vertex and index memory a mesh is in.
+    fn part_draws(
         &self,
         memory: impl Fn(AssetId<Mesh>) -> Option<(wgpu::Buffer, wgpu::Buffer)>,
-    ) -> Vec<BlockDraws> {
-        let starts = &self.block_starts.rows;
-        let in_use = self.blocks.iter().enumerate();
-        in_use
-            .filter_map(|(i, b)| {
-                let b = (*b)?;
-                let (vertices, indices) = memory(b.mesh)?;
-                let end = starts[i + 1..self.blocks.len()]
-                    .first()
-                    .copied()
-                    .unwrap_or(self.room);
-                Some(BlockDraws {
-                    number: i as u32,
+    ) -> (Vec<PartDraws>, bool) {
+        let starts = &self.part_starts.rows[..self.parts() as usize];
+        let mut parts = Vec::new();
+        let mut all = true;
+        for (i, b) in self.blocks.iter().enumerate() {
+            let Some(b) = b else { continue };
+            let Some((vertices, indices)) = memory(b.mesh) else {
+                all = false;
+                continue;
+            };
+            for cutouts in [false, true] {
+                // A card with no texture coordinates cannot be cut out: better no shadow than a box.
+                if cutouts && b.lie.uv.is_none() {
+                    continue;
+                }
+                let number = 2 * i + usize::from(cutouts);
+                let first = starts[number];
+                let end = starts.get(number + 1).copied().unwrap_or(self.room);
+                parts.push(PartDraws {
+                    number: number as u32,
+                    cutouts,
                     lie: b.lie,
-                    vertices,
-                    indices,
-                    first: starts[i],
-                    room: end - starts[i],
-                })
-            })
-            .collect()
+                    vertices: vertices.clone(),
+                    indices: indices.clone(),
+                    first,
+                    room: end - first,
+                });
+            }
+        }
+        (parts, all)
     }
+}
+
+/// Puts `value` in row `i`, making room for it.
+fn put<T: Default>(rows: &mut Vec<T>, i: u32, value: T) {
+    let i = i as usize;
+    if i >= rows.len() {
+        rows.resize_with(i + 1, T::default);
+    }
+    rows[i] = value;
 }
 
 /// The picker's program and the lists it writes.
@@ -521,12 +651,12 @@ impl Picker {
     ) -> bool {
         // The table is sent whether or not anything is picked, so changes never pile up.
         let instances = table.instances.rows.len() as u32;
-        let blocks = table.blocks.len() as u32;
+        let parts = table.parts();
         let buffers = [
             table.instances.upload(device, queue).clone(),
             table.meshes.upload(device, queue).clone(),
             table.materials.upload(device, queue).clone(),
-            table.block_starts.upload(device, queue).clone(),
+            table.part_starts.upload(device, queue).clone(),
         ];
         if table.room == 0 {
             return false;
@@ -536,11 +666,12 @@ impl Picker {
         }
         let pick = Pick {
             instances,
-            blocks,
+            parts,
             room: table.room,
             redraw,
             movers,
-            unused: [0; 3],
+            sway: table.sway,
+            unused: [0; 2],
             slices,
         };
         queue.write_buffer(&self.pick, 0, bytemuck::bytes_of(&pick));
@@ -560,7 +691,7 @@ impl Picker {
         };
         let room = u64::from(LISTS) * u64::from(table.room) * DRAW_BYTES;
         let draws = list(&mut self.draws, "world_table_draws", room);
-        let kinds = u64::from(LISTS) * u64::from(blocks) * 4;
+        let kinds = u64::from(LISTS) * u64::from(parts) * 4;
         let counts = list(&mut self.counts, "world_table_draw_counts", kinds);
         let bound = [
             &self.pick,
@@ -602,10 +733,11 @@ impl Picker {
     fn lists<'a>(&'a self, table: &'a Table) -> Option<Lists<'a>> {
         Some(Lists {
             instances: table.instances.buffer.as_ref()?,
+            materials: table.materials.buffer.as_ref()?,
             draws: self.draws.as_ref()?,
             counts: self.counts.as_ref()?,
             room: table.room,
-            blocks: table.blocks.len() as u32,
+            parts: table.parts(),
         })
     }
 }
@@ -613,7 +745,7 @@ impl Picker {
 /// A copy of the draw counts on its way back, for the readout.
 struct Readback {
     buffer: wgpu::Buffer,
-    blocks: usize,
+    parts: usize,
     /// Its map was asked for, once the frame that fills it was sent.
     mapping: bool,
     arrived: Arc<AtomicBool>,
@@ -629,6 +761,10 @@ pub(crate) struct GpuWorld {
     near_map: Option<NearMapPass>,
     /// The graphics card cannot draw the near map, and it has been said.
     cannot: bool,
+    /// There are more textures than the card can cut shapes to, and it has been said.
+    too_many: bool,
+    /// This frame's weather: the last submitted.
+    weather: FrameWeather,
     /// The body the map is drawn from, and the direction toward it.
     body: Option<(Body, Vec3)>,
     /// Where the camera stands.
@@ -705,6 +841,8 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             picker: None,
             near_map: None,
             cannot: false,
+            too_many: false,
+            weather: FrameWeather::default(),
             body: None,
             eye: [0.0; 3],
             wanted: None,
@@ -742,6 +880,7 @@ fn build_graph(app: &mut App) {
 fn expected(c: &CallCounts) -> Held {
     Held {
         meshes: c.create_mesh.wrapping_sub(c.release_mesh),
+        textures: c.create_texture.wrapping_sub(c.release_texture),
         materials: c.create_material.wrapping_sub(c.release_material),
         instances: c.create_instance.wrapping_sub(c.release_instance),
     }
@@ -751,9 +890,12 @@ fn expected(c: &CallCounts) -> Held {
 /// at the interface and the table are of the same moment, and must agree.
 fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     let w = &mut *world;
-    let (changes, held, view) = w
-        .inbox
-        .with(|p| (p.world.take_changes(), p.world.held(), p.view.take()));
+    let (changes, held, view, weather) = w.inbox.with(|p| {
+        let changes = p.world.take_changes();
+        (changes, p.world.held(), p.view.take(), p.weather.take())
+    });
+    w.weather = weather.unwrap_or(w.weather);
+    w.table.set_sway(widest_sway(w.weather.wind.leaf_sway));
     let now = w.clock.elapsed().as_secs_f64();
     w.table.apply(changes, now);
     w.table.settle_movers(now);
@@ -808,9 +950,14 @@ fn lie(mesh: &RenderMesh) -> Option<(Lie, u32)> {
         .attribute_ids()
         .iter()
         .position(|id| *id == Mesh::ATTRIBUTE_POSITION.id)?;
+    let uv = (mesh.layout.0.attribute_ids().iter())
+        .position(|id| *id == Mesh::ATTRIBUTE_UV_0.id)
+        .map(|at| layout.attributes[at])
+        .filter(|a| a.format == wgpu::VertexFormat::Float32x2);
     let lie = Lie {
         stride: layout.array_stride,
         position: layout.attributes[at].offset,
+        uv: uv.map(|a| a.offset),
         indices: index_format,
     };
     Some((lie, count))
@@ -840,6 +987,21 @@ fn pick(
                 arrived.store(done.is_ok(), Ordering::Release);
             });
     }
+    let gpu = device.wgpu_device();
+    if w.near_map.is_none() && !w.cannot {
+        w.near_map = NearMapPass::new(gpu, &queue);
+        w.cannot = w.near_map.is_none();
+        if w.cannot {
+            error!("near map: this graphics card cannot draw it, so the sun and moon cast nothing");
+        }
+    }
+    let most = w.near_map.as_ref().map_or(0, NearMapPass::texture_room);
+    if !w.too_many && !w.cannot && w.table.textures.len() > most as usize {
+        w.too_many = true;
+        error!("near map: this graphics card takes {most} textures at once, so some leaves cast nothing");
+    }
+    w.table
+        .settle_textures(|row, image| row < most && images.get(image).is_some());
     w.table.settle(|id| {
         let (lie, count) = lie(meshes.get(id)?)?;
         let (Some(vertex), Some(index)) = allocator.mesh_slabs(&id) else {
@@ -853,17 +1015,11 @@ fn pick(
             lie,
         })
     });
-    let gpu = device.wgpu_device();
-    if w.near_map.is_none() && !w.cannot {
-        w.near_map = NearMapPass::new(gpu, &queue);
-        w.cannot = w.near_map.is_none();
-        if w.cannot {
-            error!("near map: this graphics card cannot draw it, so the sun and moon cast nothing");
-        }
-    }
-    // Until this frame's map is drawn below, nothing is in shadow.
+    // Until this frame's map is drawn below, nothing is in shadow. The wind blows all the same.
+    let wind = w.weather.wind;
     let nothing = Shown {
         eye: w.eye,
+        wind: wind.into(),
         ..default()
     };
     let say = |shown: &Shown| queue.write_buffer(&map.slices, 0, bytemuck::bytes_of(shown));
@@ -890,11 +1046,8 @@ fn pick(
         quality.texels,
         &changed,
     );
-    // Each slice a mover's shadow can fall into shows the movers on top.
-    let mover_regions = w.table.mover_regions();
-    let movers = (0..SLICES)
-        .filter(|&i| mover_regions.iter().any(|r| r.touches(&slices[i])))
-        .fold(0u32, |mask, i| mask | (1 << i));
+    // Each of these slices shows the movers on top.
+    let movers = w.table.mover_slices(&slices);
     let shown = Shown {
         movers,
         ..Shown::new(
@@ -903,6 +1056,7 @@ fn pick(
             wanted.body,
             &wanted.source,
             quality,
+            wind,
         )
     };
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
@@ -925,7 +1079,7 @@ fn pick(
         return;
     }
     say(&shown);
-    let blocks = w.table.block_draws(|mesh| {
+    let (parts, all_found) = w.table.part_draws(|mesh| {
         Some((
             allocator.mesh_vertex_slice(&mesh)?.buffer.deref().clone(),
             allocator.mesh_index_slice(&mesh)?.buffer.deref().clone(),
@@ -933,13 +1087,23 @@ fn pick(
     });
     // A block whose memory was not found is not drawn: the slices drawn now are not true, so the
     // next frame draws them again.
-    if blocks.len() != w.table.blocks.iter().flatten().count() {
+    if !all_found {
         w.keeper.forget();
     }
+    let textures: Vec<Option<Sampled>> = (w.table.textures.iter())
+        .map(|t| {
+            let image = images.get(t.as_ref()?.0.shared.id())?;
+            Some((
+                image.texture_view.deref().clone(),
+                image.sampler.deref().clone(),
+            ))
+        })
+        .collect();
     if let Some(lists) = picker.lists(&w.table) {
         near_map.encode(
             &lists,
-            &blocks,
+            &parts,
+            textures,
             &map.slices,
             &picture.texture,
             redraw,
@@ -951,7 +1115,7 @@ fn pick(
     }
     let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
     let asked = ask
-        .then(|| copy_counts(picker, w.table.blocks.len(), gpu, &mut encoder))
+        .then(|| copy_counts(picker, w.table.parts(), gpu, &mut encoder))
         .flatten();
     if let Ok(mut work) = work.0.lock() {
         *work = Some(encoder.finish());
@@ -963,7 +1127,7 @@ fn pick(
         let picked: Vec<u32> = {
             let bytes = r.buffer.slice(..).get_mapped_range();
             let counts: &[u32] = bytemuck::cast_slice(&bytes);
-            counts.chunks(r.blocks).map(|s| s.iter().sum()).collect()
+            counts.chunks(r.parts).map(|s| s.iter().sum()).collect()
         };
         let (still, movers) = picked.split_at(SLICES.min(picked.len()));
         info!(
@@ -974,11 +1138,11 @@ fn pick(
 
 fn copy_counts(
     picker: &Picker,
-    blocks: usize,
+    parts: u32,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
 ) -> Option<Readback> {
-    let size = u64::from(LISTS) * blocks as u64 * 4;
+    let size = u64::from(LISTS) * u64::from(parts) * 4;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("world_table_readout"),
         size,
@@ -988,7 +1152,7 @@ fn copy_counts(
     encoder.copy_buffer_to_buffer(picker.counts.as_ref()?, 0, &buffer, 0, size);
     Some(Readback {
         buffer,
-        blocks,
+        parts: parts as usize,
         mapping: false,
         arrived: Arc::default(),
     })

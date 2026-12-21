@@ -77,8 +77,10 @@ fn feed_ground(
                 },
             },
             material: render_records::MaterialData::default(),
+            cutout: None,
             // Its mesh is in world coordinates.
             placement: render_records::Placement::default(),
+            foot: [0.0; 3],
         };
         let version = version_of(mesh.id());
         fed.feeder
@@ -106,8 +108,22 @@ fn describe_view(
     });
 }
 
+/// Submits the frame's weather: the one wind.
+fn describe_weather(wind: Res<crate::wind::WindField>, mut rendering: ResMut<crate::Rendering>) {
+    rendering.submit_weather(render_records::FrameWeather {
+        wind: render_records::WindState {
+            direction: wind.sample.dir.to_array(),
+            prevailing: wind.profile.heading_deg.to_radians(),
+            gust: wind.sample.gust,
+            travelled: wind.travelled,
+            grass_sway: wind.grass_sway,
+            leaf_sway: wind.leaf_sway,
+        },
+    });
+}
+
 /// The frame's calls about the world, in order: the ground, the scenery, the models drawn one by
-/// one, then the camera. They follow the whole light's: the scenery is baked after the visibility
+/// one, then the camera and the weather. They follow the whole light's: the scenery is baked after the visibility
 /// step, which waits for the sun's disc, which waits for the light.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum FeedWorld {
@@ -141,6 +157,9 @@ impl Plugin for WorldFeedPlugin {
                     feed_ground
                         .in_set(FeedWorld::Ground)
                         .after(bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed),
+                    describe_weather
+                        .in_set(FeedWorld::View)
+                        .after(describe_view),
                     describe_view
                         .in_set(FeedWorld::View)
                         .after(bevy::transform::TransformSystems::Propagate)

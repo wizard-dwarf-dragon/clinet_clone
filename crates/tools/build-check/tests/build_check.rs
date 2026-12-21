@@ -638,11 +638,14 @@ const OUR_OWN_CALLS: &[&str] = &[
     "submit_sky",
     "submit_light",
     "submit_view",
+    "submit_weather",
     "create_mesh",
+    "create_texture",
     "create_material",
     "create_instance",
     "update_instance",
     "release_mesh",
+    "release_texture",
     "release_material",
     "release_instance",
 ];
@@ -669,10 +672,6 @@ const DERIVED_MATERIALS: &[(&str, &str)] = &[
         "add_ui_material",
     ),
     ("crates/benilla-app/src/ui_pass.rs", "ui_quad_material"),
-    (
-        "crates/benilla-app/src/world_shadow.rs",
-        "cutout_shadow_caster_material",
-    ),
     ("crates/benilla-assets/src/materials.rs", "liquid_ext"),
     (
         "crates/benilla-assets/src/materials.rs",

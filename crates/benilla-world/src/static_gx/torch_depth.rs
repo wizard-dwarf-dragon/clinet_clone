@@ -1571,35 +1571,7 @@ fn torch_cache_plan<T: Copy + Eq>(
     (ready, rebuild, dynamic)
 }
 
-impl super::StaticGx {
-    /// MONKEY (torch lane perf): a CHEAP stamp of "has the retained scene changed at all" —
-    /// O(regions) — the gate the world-shadow lane re-gathers on.
-    ///
-    /// It folds each region's own `last_change` frame together with its population, which between
-    /// them cover every way the source set of ANY fixture can move: an item is only ever pushed
-    /// (`push_item` stamps `last_change`) or dropped (`release_owner` stamps it and changes the
-    /// count), and a whole region arriving or being culled changes the fold because the region set
-    /// itself is folded. Order-independent, so `HashMap` iteration order is invisible. A baker's
-    /// in-place SORT of a region's items is deliberately not covered and does not need to be: the
-    /// geometry key it guards is an order-independent sum too.
-    ///
-    /// This is a GATE, not a key: the world-shadow lane skips its gather while it is unchanged.
-    pub fn torch_residency_generation(&self) -> u64 {
-        let mut sum = 0u64;
-        for cell in self
-            .cells
-            .values()
-            .chain(self.wmos.values())
-            .chain(self.props.values())
-        {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            cell.last_change.hash(&mut hash);
-            cell.items.len().hash(&mut hash);
-            sum = sum.wrapping_add(hash.finish());
-        }
-        sum
-    }
-}
+impl super::StaticGx {}
 
 /// MONKEY (torch owner exclusion): EMITTER-OWNER EXCLUSION — is this item the fixture's own body?
 ///

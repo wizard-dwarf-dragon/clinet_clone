@@ -1272,7 +1272,7 @@ fn upload_light(
 
 /// The MonkeyFrame rows an off-world scene takes from the world ([`super::OffWorldRegion::SceneLaw`]):
 /// 17 `surf`, 18 `relief`, 19 `relief_b`, 20 `modern`.
-const SCENE_LAW_ROWS: std::ops::RangeInclusive<usize> = 17..=20;
+const SCENE_LAW_ROWS: std::ops::RangeInclusive<usize> = 15..=18;
 
 /// Render-world: copy [`SCENE_LAW_ROWS`] into every off-world buffer that takes them when they
 /// change, or when the registry changes (a buffer joins or is replaced).
@@ -1318,8 +1318,8 @@ mod tests {
         };
         let packed = frame.pack(0.0, 0.0);
         let rows = &packed[SCENE_LAW_ROWS];
-        assert_eq!(rows[0][0], 1.5, "row 17 surf.x = the normal-map strength");
-        assert_eq!(rows[3][0], 1.25, "row 20 modern.x = the sun gain");
+        assert_eq!(rows[0][0], 1.5, "row 15 surf.x = the normal-map strength");
+        assert_eq!(rows[3][0], 1.25, "row 18 modern.x = the sun gain");
     }
 
     // MONKEY (moon shadows): exercise the REAL state machine, including delayed acknowledgement
@@ -1888,16 +1888,17 @@ mod tests {
             "the admitted set is unchanged until binning"
         );
         assert_eq!(MAX_LIVE_POINT_LIGHTS, MAX_POINT_LIGHTS - 1);
-        // 21 header rows + 2 x 256 point rows, 16 B each.
+        // The header rows + 2 x 256 point rows, 16 B each.
         // MONKEY (p0 MonkeyFrame): the fixed rows plus the 256-byte programme block.
         // GFX (moonlight): + the moonlight row (17 programme rows, 272 B).
         // GFX (normal maps): + the surface row (18 programme rows, 288 B).
         // GFX (height blend): + the relief row (19 programme rows, 304 B).
         // GFX (parallax): + the second relief row, relief_b (20 programme rows, 320 B).
         // MODERN (lighting): + the modern row (21 programme rows, 336 B).
+        // The wind's two rows left for the near map's buffer (19 programme rows, 304 B).
         assert_eq!(
             per_frame_blob_bytes(),
-            8864,
+            8832,
             "the mirrored blob must not change size"
         );
     }

@@ -199,12 +199,14 @@ pub fn bevy_modules() -> Option<HashMap<String, (PathBuf, String)>> {
     // rest): `liquid.wgsl` imports them exactly as it imports Bevy's, and without them here the
     // tripwire cannot compose the file it exists to validate.
     //
-    // Both directories, because this file is shared by `#[path]` with `benilla-water`'s own
+    // The first two directories, because this file is shared by `#[path]` with `benilla-water`'s own
     // tripwire, where `CARGO_MANIFEST_DIR` is that crate and `benilla-assets` is its sibling.
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for shaders in [
         manifest.join("src/shaders"),
         manifest.join("../benilla-assets/src/shaders"),
+        // The sway law lives with the adapter, which also draws shadows by it.
+        manifest.join("../view/visual/bevy-adapter/src"),
     ] {
         collect_modules(&shaders, &mut modules);
     }

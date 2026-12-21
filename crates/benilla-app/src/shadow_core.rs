@@ -726,28 +726,6 @@ pub(crate) fn empty_shadow_mesh() -> Mesh {
     mesh
 }
 
-/// A cutout caster mesh: like [`empty_shadow_mesh`] but carrying a `UV_0` lane, because the
-/// alpha-tested prepass fragment samples the leaf sheet at these UVs. The mesh MUST declare UV_0
-/// (even empty) so Bevy's prepass specializer sets `VERTEX_UVS_A` and the fragment's `in.uv` exists.
-pub(crate) fn empty_cutout_mesh() -> Mesh {
-    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    renderer_feeder::RendererFeeder::mesh_insert_attribute(
-        &mut mesh,
-        Mesh::ATTRIBUTE_POSITION,
-        Vec::<[f32; 3]>::new(),
-    );
-    renderer_feeder::RendererFeeder::mesh_insert_attribute(
-        &mut mesh,
-        Mesh::ATTRIBUTE_UV_0,
-        Vec::<[f32; 2]>::new(),
-    );
-    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(Vec::new()));
-    mesh
-}
-
 /// Collect the per-frame ENTITY caster geometry a lane wants into its buffers. `want_creatures` /
 /// `want_environment` select which kinds this caster admits — the CHARACTER lane wants creatures,
 /// the WORLD lane wants entity-resident environment (gameobjects, faded doodads, WMO props). Returns
@@ -835,8 +813,7 @@ pub(crate) fn collect_entity_geometry(
 /// The per-frame entity caster's admit law. CHARACTERS (creatures/players/mounts) are opaque +
 /// alpha-test (hair/fringe cards are small, so casting them solid doesn't box out). Entity-resident
 /// ENVIRONMENT (gameobjects, faded doodads, WMO props) is OPAQUE only — a foliage leaf-card cast
-/// solid becomes a box; retained-world cutout is cast leaf-shaped by the world lane's alpha-tested
-/// material instead. Additive/transparent geometry never casts a solid shadow.
+/// solid becomes a box; the near map casts it leaf-shaped instead. Additive/transparent geometry never casts a solid shadow.
 fn casts_realtime_shadow(
     kind: ModelKind,
     blend: ModelBlend,

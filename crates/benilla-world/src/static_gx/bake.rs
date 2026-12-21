@@ -431,6 +431,7 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
                 transform: item.transform,
                 local_aabb: item.local_aabb,
                 cutout: item.cutout,
+                leaf: item.texture_handle.clone().filter(|_| item.cutout),
                 material: item.material,
                 bounds: ((low - origin64).as_vec3(), (high - origin64).as_vec3()),
             })

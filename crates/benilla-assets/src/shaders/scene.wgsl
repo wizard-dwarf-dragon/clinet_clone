@@ -15,6 +15,7 @@
 #import benilla::light_shadow
 #import benilla::light_hook
 #import benilla::wet_hook
+#import benilla::wind_hook
 #ifdef SUN_VISIBILITY
 #import benilla::scene_layout::{near_map, near_slices}
 #import benilla::shadow_hook
@@ -27,11 +28,22 @@
 
 // ---- The frame's settings -------------------------------------------------------------------
 
-// The frame's live settings block (wind, wet, fog shaping, normal maps, relief, the lighting
+// The frame's live settings block (wet, fog shaping, normal maps, relief, the lighting
 // gains): `monkey_frame.wgsl` names its rows.
 fn settings() -> MonkeyFrame {
     return blob.frame.settings;
 }
+
+#ifdef SUN_VISIBILITY
+// The frame's wind, from the adapter's one copy. In an off-world view (a portrait) nothing sways.
+fn wind() -> wind_hook::Wind {
+    var w = near_slices.wind;
+    let outside = select(0.0, 1.0, blob.frame.world.x >= 0.5);
+    w.grass_sway *= outside;
+    w.leaf_sway *= outside;
+    return w;
+}
+#endif
 
 // ---- Sky, sun and moon ----------------------------------------------------------------------
 

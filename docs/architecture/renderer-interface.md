@@ -2,7 +2,7 @@
 
 Status: **Accepted, 2026-12-14.** First draft 2026-12-13; revised on 2026-12-14; sixth revision (names) accepted;
 seventh and eighth revisions (2026-12-15) waiting for review (see "Revision history" at the end). Our goals, which
-come before this design, are in [goals.md](goals.md). Ninth revision (2026-12-18) accepted. Built so far: the records (`render-records`), the build check (`crates/tools/build-check`), the rendering interface (`renderer`) with its first calls, `submit_sky` and `submit_light`, then the world's objects and the camera (`create_mesh`, `create_material`, `create_instance`, `update_instance`, their releases and `submit_view`; [l3-sun-shadows.md](l3-sun-shadows.md), section 7), and the Bevy adapter (`bevy-adapter`) that implements them (sections 3b and 3d). The rest of the interface is built call by call ([restructure-plan.md](restructure-plan.md)). Step M went around the interface and is not done. Every
+come before this design, are in [goals.md](goals.md). Ninth revision (2026-12-18) accepted. Built so far: the records (`render-records`), the build check (`crates/tools/build-check`), the rendering interface (`renderer`) with its first calls, `submit_sky` and `submit_light`, then the world's objects and the camera (`create_mesh`, `create_material`, `create_instance`, `update_instance`, their releases and `submit_view`; [l3-sun-shadows.md](l3-sun-shadows.md), section 7), the weather and the cutouts' textures (`submit_weather`, `create_texture`, `release_texture`; the same document, section 10), and the Bevy adapter (`bevy-adapter`) that implements them (sections 3b and 3d). The rest of the interface is built call by call ([restructure-plan.md](restructure-plan.md)). Step M went around the interface and is not done. Every
 diagram is Mermaid (GitHub draws it). No Rust in this file on purpose.
 The packages as a whole, the View's Audio half and the folder layout are in
 [client-packages.md](client-packages.md).
@@ -343,6 +343,7 @@ classDiagram
         <<interface>>
         submit_sky(sky colour, sun SkySource, moon SkySource)
         submit_light(FrameLight, LightTable)
+        submit_weather(FrameWeather)
         create_mesh(MeshData) MeshHandle
         create_texture(TextureData) TextureHandle
         create_render_target(size, format) TextureHandle
@@ -387,6 +388,9 @@ classDiagram
         exposure
         emissive switch
     }
+    class FrameWeather {
+        wind : direction, gust, distance travelled, sway of grass and leaves
+    }
     class LightTable {
         every point light, nearest the camera first
     }
@@ -399,13 +403,14 @@ classDiagram
         mesh : MeshHandle
         material : MaterialHandle
         transform
+        foot : the point it stands on, which its sway turns on
         pose : bone set, or none
         appearance : fade, tint, highlight
         flags : indoors, wind, etc.
     }
     class InstanceChange {
         changed : a bit mask of the fields below
-        transform, pose, appearance, visible
+        transform with foot, pose, appearance, visible
     }
     class OverlayDrawList {
         rectangles : position, colour, TextureHandle, UV
@@ -429,6 +434,7 @@ classDiagram
     Renderer ..> SkySource : submit_sky
     Renderer ..> FrameLight : submit_light
     Renderer ..> LightTable : submit_light
+    Renderer ..> FrameWeather : submit_weather
     Renderer ..> FrameDescription : submit
     Renderer ..> InstanceData : create_instance
     Renderer ..> InstanceChange : update_instance
@@ -469,6 +475,9 @@ classDiagram
   are a deliberate exception** to "register once": there are at most a few hundred, they are small,
   and the engine re-bins them every frame anyway, so they are resent each frame, and the engine bins
   them its own way (this is where leftovers row 26's light binning lives).
+- **The weather is one small record a frame,** `FrameWeather`: the wind now, rain and wetness when a
+  step needs them. Everything that sways, and its shadow, moves by it
+  ([l3-sun-shadows.md](l3-sun-shadows.md), section 10).
 - **Camera views.** The world camera is one `CameraView`, built from the Model's camera state. A portrait, the
   character pane, the login scene and a UI model preview are views too, each with its own light,
   drawn into a **render target** made with `create_render_target`. That returns an ordinary
@@ -498,9 +507,9 @@ classDiagram
   instances still use, or that the GPU is still drawing, only marks it: the engine frees it once
   nothing uses it any more. The handle is dead at once (its generation is retired).
 - **One thread calls the interface.** The frame loop calls it from one thread, in this order each
-  frame: `submit_sky`, `submit_light`, `submit`, `render(Surface)`, `results()`. The
+  frame: `submit_sky`, `submit_weather`, `submit_light`, `submit`, `render(Surface)`, `results()`. The
   create/update/release calls may come before or after `submit_light`, because the light does not
-  depend on the objects. The engine may
+  depend on the objects; `submit_weather` may come at any point before `submit`. The engine may
   draw frame N on its own render thread while the game builds frame N+1 (pipelining, as Bevy does
   today); that is the engine's business and invisible to the game side.
 - **Errors are returned, never thrown across the boundary.** A create call that fails (out of

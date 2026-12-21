@@ -179,8 +179,6 @@ impl Plugin for VolumetricFogPlugin {
             shaft_gain,
         })
         .add_plugins(ExtractComponentPlugin::<FogView>::default())
-        // MONKEY (followups): the streamed-caster refresh moved to `world_shadow.rs`; it no longer
-        // depends on this cvar.
         .add_systems(Last, update_fog.after(ShadowSet::Lanes));
         // Keep headless policy tests independent of the renderer.
         if !app.is_plugin_added::<AssetPlugin>() {

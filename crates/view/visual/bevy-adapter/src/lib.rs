@@ -11,7 +11,8 @@
 //! (`world_table`), which the [`Inbox`] holds beside the light. Bevy's render world takes the
 //! changes out once a frame and keeps the table on the graphics card, where the picker chooses what
 //! each slice of the sun's shadow map needs (`picker`, `near_slices`) and the map is drawn from its
-//! lists (`near_map`; docs/architecture/l3-sun-shadows.md). Shaders read it through [`NearMap`].
+//! lists (`near_map`; docs/architecture/l3-sun-shadows.md). Shaders read it through [`NearMap`], and
+//! with it the frame's wind, which moves plants by the one sway law (`wind_hook.wgsl`).
 //!
 //! The adapter cannot know where in the game's frame its calls are made, so program start-up
 //! hands it one [`Slot`] per delivery step: the place in the frame, after the call is made and
@@ -28,10 +29,10 @@ use bevy::ecs::intern::Interned;
 use bevy::ecs::schedule::{ScheduleLabel, SystemSet};
 use bevy::prelude::*;
 use render_records::{
-    CameraView, CreateError, FrameLight, InstanceChange, InstanceData, InstanceHandle, LightTable,
-    MaterialData, MaterialHandle, MeshHandle, SkySource,
+    CameraView, CreateError, FrameLight, FrameWeather, InstanceChange, InstanceData,
+    InstanceHandle, LightTable, MaterialData, MaterialHandle, MeshHandle, SkySource, TextureHandle,
 };
-use renderer::{MeshData, Meter, Renderer};
+use renderer::{MeshData, Meter, Renderer, TextureData};
 
 mod near_map;
 mod near_slices;
@@ -89,6 +90,7 @@ struct Pending {
     sky: Option<([f32; 3], SkySource, SkySource)>,
     light: Option<(FrameLight, LightTable)>,
     view: Option<CameraView>,
+    weather: Option<FrameWeather>,
     world: world_table::WorldTable,
 }
 
@@ -180,6 +182,10 @@ impl Plugin for BevyAdapterPlugin {
     /// Bevy's render world exists only once its render plugin is built, and a program may add that
     /// one after ours; by `finish` every plugin is built.
     fn finish(&self, app: &mut App) {
+        // A program without shaders draws nothing that sways.
+        if app.world().contains_resource::<Assets<Shader>>() {
+            bevy::shader::load_shader_library!(app, "wind_hook.wgsl");
+        }
         picker::build(app, self.inbox.clone(), self.meter.clone());
     }
 }
@@ -197,8 +203,16 @@ impl Renderer for BevyAdapter {
         self.inbox.with(|p| p.view = Some(view));
     }
 
+    fn submit_weather(&mut self, weather: FrameWeather) {
+        self.inbox.with(|p| p.weather = Some(weather));
+    }
+
     fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError> {
         self.inbox.with(|p| p.world.create_mesh(mesh))
+    }
+
+    fn create_texture(&mut self, texture: TextureData) -> Result<TextureHandle, CreateError> {
+        self.inbox.with(|p| p.world.create_texture(texture))
     }
 
     fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError> {
@@ -216,6 +230,10 @@ impl Renderer for BevyAdapter {
 
     fn release_mesh(&mut self, mesh: MeshHandle) {
         self.inbox.with(|p| p.world.release_mesh(mesh));
+    }
+
+    fn release_texture(&mut self, texture: TextureHandle) {
+        self.inbox.with(|p| p.world.release_texture(texture));
     }
 
     fn release_material(&mut self, material: MaterialHandle) {
@@ -2611,6 +2629,7 @@ mod tests {
             mesh,
             material,
             placement: Default::default(),
+            foot: [0.0; 3],
         };
         let first = r.create_instance(instance).unwrap();
         r.create_instance(instance).unwrap();

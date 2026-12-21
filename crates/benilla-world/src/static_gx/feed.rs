@@ -20,7 +20,12 @@ fn objects(draw: &GxCellDraw) -> impl Iterator<Item = Object> + '_ {
             },
         },
         material: c.material,
+        cutout: c
+            .leaf
+            .clone()
+            .map(|shared| renderer::TextureData { shared }),
         placement: at(draw.origin),
+        foot: c.transform.translation.to_array(),
     })
 }
 

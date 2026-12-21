@@ -21,8 +21,8 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use render_records::{
-    Bounds, CameraView, CreateError, FrameLight, InstanceChange, InstanceData, InstanceHandle,
-    LightTable, MaterialData, MaterialHandle, MeshHandle, SkySource,
+    Bounds, CameraView, CreateError, FrameLight, FrameWeather, InstanceChange, InstanceData,
+    InstanceHandle, LightTable, MaterialData, MaterialHandle, MeshHandle, SkySource, TextureHandle,
 };
 
 /// A mesh, by the place on the graphics card where its shape already is (decided 2026-12-18: the
@@ -36,6 +36,15 @@ pub struct MeshData {
     pub indices: Option<Range<u32>>,
     /// The box around the shape, in the mesh's own space.
     pub bounds: Bounds,
+}
+
+/// A texture, by the picture already on the graphics card (shared, as [`MeshData`] is). It names
+/// Bevy's image until the textures' own loading moves behind the interface; then the picture's data
+/// takes its place.
+#[derive(Clone, Debug)]
+pub struct TextureData {
+    /// The image, which says itself how it repeats. The renderer keeps it alive while it needs it.
+    pub shared: bevy::asset::Handle<bevy::image::Image>,
 }
 
 /// The rendering interface. Every engine's adapter implements it; the game calls only this.
@@ -60,9 +69,16 @@ pub trait Renderer {
     /// The camera this frame's world is seen through. A frame with no world to see submits none.
     fn submit_view(&mut self, view: CameraView);
 
+    /// This frame's weather: the wind everything that sways moves in. Until the next call the
+    /// weather stays as it was.
+    fn submit_weather(&mut self, weather: FrameWeather);
+
     /// Registers a mesh. It may be used at once; it is drawn once its shape is on the graphics
     /// card.
     fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError>;
+
+    /// Registers a texture. A surface cut to its shape is drawn once it is on the graphics card.
+    fn create_texture(&mut self, texture: TextureData) -> Result<TextureHandle, CreateError>;
 
     /// Registers a material.
     fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError>;
@@ -76,6 +92,10 @@ pub trait Renderer {
     /// Lets go of a mesh: its handle is dead at once, and the mesh itself goes when the last
     /// instance that uses it does.
     fn release_mesh(&mut self, mesh: MeshHandle);
+
+    /// Lets go of a texture, as [`Renderer::release_mesh`] does of a mesh: the last material that
+    /// uses it takes it along.
+    fn release_texture(&mut self, texture: TextureHandle);
 
     /// Lets go of a material, as [`Renderer::release_mesh`] does of a mesh.
     fn release_material(&mut self, material: MaterialHandle);
@@ -1871,8 +1891,12 @@ pub struct CallCounts {
     pub submit_light: u64,
     /// Calls to [`Renderer::submit_view`].
     pub submit_view: u64,
+    /// Calls to [`Renderer::submit_weather`].
+    pub submit_weather: u64,
     /// Calls to [`Renderer::create_mesh`].
     pub create_mesh: u64,
+    /// Calls to [`Renderer::create_texture`].
+    pub create_texture: u64,
     /// Calls to [`Renderer::create_material`].
     pub create_material: u64,
     /// Calls to [`Renderer::create_instance`].
@@ -1881,6 +1905,8 @@ pub struct CallCounts {
     pub update_instance: u64,
     /// Calls to [`Renderer::release_mesh`].
     pub release_mesh: u64,
+    /// Calls to [`Renderer::release_texture`].
+    pub release_texture: u64,
     /// Calls to [`Renderer::release_material`].
     pub release_material: u64,
     /// Calls to [`Renderer::release_instance`].
@@ -1945,9 +1971,19 @@ impl<Inner: Renderer> Renderer for Counting<Inner> {
         self.inner.submit_view(view);
     }
 
+    fn submit_weather(&mut self, weather: FrameWeather) {
+        self.count(|c| &mut c.submit_weather);
+        self.inner.submit_weather(weather);
+    }
+
     fn create_mesh(&mut self, mesh: MeshData) -> Result<MeshHandle, CreateError> {
         self.count(|c| &mut c.create_mesh);
         self.inner.create_mesh(mesh)
+    }
+
+    fn create_texture(&mut self, texture: TextureData) -> Result<TextureHandle, CreateError> {
+        self.count(|c| &mut c.create_texture);
+        self.inner.create_texture(texture)
     }
 
     fn create_material(&mut self, material: MaterialData) -> Result<MaterialHandle, CreateError> {
@@ -1968,6 +2004,11 @@ impl<Inner: Renderer> Renderer for Counting<Inner> {
     fn release_mesh(&mut self, mesh: MeshHandle) {
         self.count(|c| &mut c.release_mesh);
         self.inner.release_mesh(mesh);
+    }
+
+    fn release_texture(&mut self, texture: TextureHandle) {
+        self.count(|c| &mut c.release_texture);
+        self.inner.release_texture(texture);
     }
 
     fn release_material(&mut self, material: MaterialHandle) {

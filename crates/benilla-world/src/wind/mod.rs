@@ -58,6 +58,12 @@ pub struct WindSample {
 pub struct WindField {
     pub profile: WindProfile,
     pub sample: WindSample,
+    /// How far the air has moved: the speed integrated over time (yards), wrapped at
+    /// [`TRAVEL_WRAP`].
+    pub travelled: f32,
+    /// How far grass and leaves swing, the player's strength and the storm in them; 0 = still.
+    pub grass_sway: f32,
+    pub leaf_sway: f32,
 }
 
 impl Default for WindField {
@@ -66,6 +72,9 @@ impl Default for WindField {
         Self {
             sample: sample(profile, 0.0, 0.0),
             profile,
+            travelled: 0.0,
+            grass_sway: 0.0,
+            leaf_sway: 0.0,
         }
     }
 }
@@ -176,7 +185,7 @@ pub fn sample(profile: WindProfile, seconds: f64, storm: f32) -> WindSample {
 
 /// MONKEY (fix-wind): the wrap of the published wind travel, in yards. Every wave rate in
 /// `wind_hook.wgsl` is a whole number of cycles per wrap, so the wrap is invisible.
-pub const TRAVEL_WRAP: f64 = 4096.0;
+pub const TRAVEL_WRAP: f64 = render_records::WindState::WRAP as f64;
 
 /// MONKEY (fix-wind): the integrated travel. The waves' phase must be the integral of the speed,
 /// not `speed(t) * t` (whose rate grows with session age and flickered after a few minutes).
@@ -211,15 +220,14 @@ fn integrate_travel(profile: WindProfile, storm: f32, from: f64, to: f64) -> f64
     travel
 }
 
-/// MONKEY (wind): resolve once at the frame boundary, then publish the same sample and clock to
-/// Rust consumers and the appended MonkeyFrame block. A zero tier clears every visual strength.
+/// MONKEY (wind): resolve the one wind once at the frame boundary. The feeder sends it on to the
+/// renderer (`world_feed.rs`). A zero tier stills the plants.
 fn update_wind(
     time: Res<Time>,
     weather: Res<WeatherState>,
     quality: Res<FoliageWind>,
     strength: Option<Res<FoliageWindStrength>>,
     mut wind: ResMut<WindField>,
-    mut frame: ResMut<MonkeyFrame>,
     mut clock: Local<WindClock>,
     mut offset: Local<Option<f64>>,
     mut logged_tier: Local<Option<u8>>,
@@ -249,22 +257,14 @@ fn update_wind(
     clock.last = Some(seconds);
     clock.travel = (clock.travel + step).rem_euclid(TRAVEL_WRAP);
 
-    frame.wind_dir = wind.sample.dir.to_array();
-    frame.wind_base_heading = wind.profile.heading_deg.to_radians();
-    frame.wind_gust = wind.sample.gust;
-    frame.wind_travel = clock.travel as f32;
-    // MONKEY (fix-wind): `sway_strength` carries the player's gain and the storm swing; the tier
-    // flags stay 0/1 (the grass parting reads only the grass flag, so it keeps its size).
+    wind.travelled = clock.travel as f32;
+    // MONKEY (fix-wind): the player's gain and the storm swing; the parting around units ignores both.
     let gain = strength.map_or(FoliageWindStrength::REGISTERED, |s| {
         FoliageWindStrength::from_cvar(s.0).0
     });
-    frame.sway_strength = if quality.0 > 0 {
-        gain * (1.0 + STORM_SWAY_GAIN * storm)
-    } else {
-        0.0
-    };
-    frame.grass_strength = if quality.0 >= 1 { 1.0 } else { 0.0 };
-    frame.tree_strength = if quality.0 >= 2 { 1.0 } else { 0.0 };
+    let sway = gain * (1.0 + STORM_SWAY_GAIN * storm);
+    wind.grass_sway = if quality.0 >= 1 { sway } else { 0.0 };
+    wind.leaf_sway = if quality.0 >= 2 { sway } else { 0.0 };
 }
 
 /// MONKEY (wind): player first, then the seven nearest streamed units in the 40-yard bubble.
@@ -385,10 +385,10 @@ mod tests {
         }
     }
 
-    /// MONKEY (fix-wind): the player path — no capture pin, the registered tier — publishes live
-    /// grass and tree rows every frame, and the travel keeps moving; tier 0 clears them.
+    /// MONKEY (fix-wind): the player path (no capture pin, the registered tier) sways grass and
+    /// leaves, and the travel keeps moving; tier 0 stills them.
     #[test]
-    fn default_tier_publishes_moving_grass_and_tree_rows() {
+    fn the_default_tier_sways_grass_and_leaves() {
         use bevy::ecs::system::RunSystemOnce;
         use std::time::Duration;
         assert_eq!(FoliageWind::REGISTERED, 2);
@@ -397,40 +397,35 @@ mod tests {
         world.insert_resource(WeatherState::default());
         world.insert_resource(FoliageWind(FoliageWind::REGISTERED));
         world.insert_resource(WindField::default());
-        world.insert_resource(MonkeyFrame::default());
+        let sways = |world: &World| {
+            let w = world.resource::<WindField>();
+            [w.grass_sway, w.leaf_sway]
+        };
         let mut travel = Vec::new();
         for _ in 0..3 {
             world
                 .resource_mut::<Time>()
                 .advance_by(Duration::from_millis(500));
             world.run_system_once(update_wind).unwrap();
-            let rows = world.resource::<MonkeyFrame>().pack(0.5, 0.0);
-            assert_eq!(
-                rows[5][1..],
-                [FoliageWindStrength::REGISTERED, 1.0, 1.0],
-                "sway, grass, tree strength"
-            );
-            travel.push(rows[5][0]);
+            assert_eq!(sways(&world), [FoliageWindStrength::REGISTERED; 2]);
+            travel.push(world.resource::<WindField>().travelled);
         }
         assert!(travel[0] < travel[1] && travel[1] < travel[2], "{travel:?}");
-        // The player's strength scales the sway only; a storm swings it harder still.
+        // The player's strength scales the sway; a storm swings it harder still.
         world.insert_resource(FoliageWindStrength::from_cvar(2.0));
         world.run_system_once(update_wind).unwrap();
-        assert_eq!(
-            world.resource::<MonkeyFrame>().pack(0.5, 0.0)[5][1..],
-            [2.0, 1.0, 1.0]
-        );
+        assert_eq!(sways(&world), [2.0; 2]);
         world.resource_mut::<WeatherState>().sky_density = 1.0;
         world.run_system_once(update_wind).unwrap();
-        let sway = world.resource::<MonkeyFrame>().sway_strength;
-        assert!(
-            (sway - 2.0 * (1.0 + STORM_SWAY_GAIN)).abs() < 1.0e-6,
-            "{sway}"
-        );
+        let [grass, leaf] = sways(&world);
+        assert!((grass - 2.0 * (1.0 + STORM_SWAY_GAIN)).abs() < 1.0e-6);
+        assert_eq!(grass, leaf);
+        world.insert_resource(FoliageWind(1));
+        world.run_system_once(update_wind).unwrap();
+        assert_eq!(sways(&world), [grass, 0.0], "grass only");
         world.insert_resource(FoliageWind(0));
         world.run_system_once(update_wind).unwrap();
-        let rows = world.resource::<MonkeyFrame>().pack(0.5, 0.0);
-        assert_eq!(rows[5][1..], [0.0, 0.0, 0.0]);
+        assert_eq!(sways(&world), [0.0; 2]);
     }
 
     #[test]

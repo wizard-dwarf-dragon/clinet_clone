@@ -11,7 +11,7 @@
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
 #import benilla::emissive_hook
-// MONKEY (wind): shared foliage vertex displacement; tree shadows intentionally stay static.
+// MONKEY (wind): the one sway law, which the leaves' shadows ask too.
 #import benilla::wind_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
@@ -116,7 +116,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // MONKEY (wind): placement anchor is already baked per vertex. Only classified leaf-card
     // batches carry the bit; animated doodads were rejected before this retained path.
     if ((v.word & sb::WIND_TREE) != 0u) {
-        let offset = wind_hook::tree_offset(world, v.anchor, view.world_position, scene::settings());
+        let offset = wind_hook::tree_offset(world, v.anchor, view.world_position, scene::wind());
         world += offset;
         p_cam += offset;
     }

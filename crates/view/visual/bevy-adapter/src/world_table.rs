@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 
 use render_records::{
     Blend, CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialData, MaterialHandle,
-    MeshHandle,
+    MeshHandle, TextureHandle, Wind,
 };
-use renderer::MeshData;
+use renderer::{MeshData, TextureData};
 
 /// An instance's row on the graphics card. All zero is a row no object uses.
 #[repr(C)]
@@ -23,14 +23,35 @@ pub(crate) struct InstanceRow {
     pub visible: u32,
     /// 1 for a mover (set by the picker's table, `picker.rs`): drawn each frame on top of the kept picture.
     pub mover: u32,
+    /// The point it sways about in the wind, in the world.
+    pub foot: [f32; 3],
+    pub unused: u32,
 }
+
+/// A material's row: all the near map needs of it. All zero casts nothing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct MaterialRow {
+    /// [`SOLID`], [`CUTOUT`], or 0 where it casts no shadow.
+    pub casts: u32,
+    /// The texture a cutout is cut to, by its row.
+    pub texture: u32,
+    /// 1 where it sways in the wind, as leaves do.
+    pub sways: u32,
+    pub unused: u32,
+}
+
+/// [`MaterialRow::casts`]: the whole surface stops light.
+pub(crate) const SOLID: u32 = 1;
+/// [`MaterialRow::casts`]: the surface stops light where its texture is not see-through.
+pub(crate) const CUTOUT: u32 = 2;
 
 /// What changed since the last time: each row's number and what it holds now.
 #[derive(Default)]
 pub(crate) struct Changes {
     pub meshes: Vec<(u32, Option<MeshData>)>,
-    /// 1 where the material casts a shadow, else 0.
-    pub materials: Vec<(u32, u32)>,
+    pub textures: Vec<(u32, Option<TextureData>)>,
+    pub materials: Vec<(u32, MaterialRow)>,
     pub instances: Vec<(u32, InstanceRow)>,
 }
 
@@ -38,6 +59,7 @@ pub(crate) struct Changes {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Held {
     pub meshes: u64,
+    pub textures: u64,
     pub materials: u64,
     pub instances: u64,
 }
@@ -45,7 +67,7 @@ pub(crate) struct Held {
 struct Slot<T> {
     generation: u32,
     value: Option<T>,
-    /// Instances that use it. A released value stays until the last of them goes.
+    /// What uses it: instances, or for a texture materials. A released value stays until the last of them goes.
     users: u32,
     released: bool,
 }
@@ -94,31 +116,30 @@ impl<T> Slots<T> {
             .filter(|s| s.generation == generation && s.value.is_some() && !s.released)
     }
 
-    /// Retires a live handle; `false` when it was not one. The value goes now, or with its last
-    /// user.
-    fn release(&mut self, index: u32, generation: u32) -> bool {
-        let Some(slot) = self.live(index, generation) else {
-            return false;
-        };
+    /// Retires a live handle; one that was not changes nothing. The value goes now, and is returned,
+    /// or with its last user.
+    fn release(&mut self, index: u32, generation: u32) -> Option<T> {
+        let slot = self.live(index, generation)?;
         slot.generation = slot.generation.wrapping_add(1);
         slot.released = true;
         self.held -= 1;
-        self.free_if_done(index);
-        true
+        self.free_if_done(index)
     }
 
-    fn stop_using(&mut self, index: u32) {
+    /// One user fewer; the value, when that frees it.
+    fn stop_using(&mut self, index: u32) -> Option<T> {
         self.slots[index as usize].users -= 1;
-        self.free_if_done(index);
+        self.free_if_done(index)
     }
 
-    fn free_if_done(&mut self, index: u32) {
+    fn free_if_done(&mut self, index: u32) -> Option<T> {
         let slot = &mut self.slots[index as usize];
         if slot.released && slot.users == 0 {
-            slot.value = None;
             self.free.push(index);
             self.changed.insert(index);
+            return slot.value.take();
         }
+        None
     }
 
     fn take_changes<R>(&mut self, row: impl Fn(Option<&T>) -> R) -> Vec<(u32, R)> {
@@ -133,15 +154,32 @@ impl<T> Slots<T> {
 #[derive(Default)]
 pub(crate) struct WorldTable {
     meshes: Slots<MeshData>,
+    textures: Slots<TextureData>,
     materials: Slots<MaterialData>,
     instances: Slots<(InstanceData, bool)>,
 }
 
-/// Whether an object is drawn into the near map: a solid one. Glows, glass and the sky's own
-/// picture stop no light; a leaf or a fence cut out of its card joins with its texture (L3.3),
-/// for without it the whole card would cast.
-fn casts(m: &MaterialData) -> bool {
-    m.blend == Blend::Opaque && !m.draw_at_infinity
+/// How a surface is drawn into the near map. Glows, glass and the sky's own picture stop no light. A
+/// leaf or a fence is cut out of its card by its texture; without one it casts nothing, for the whole
+/// card would.
+fn row(m: &MaterialData) -> MaterialRow {
+    let casts = match m.blend {
+        _ if m.draw_at_infinity => 0,
+        Blend::Opaque => SOLID,
+        Blend::Cutout if m.base_color_texture != TextureHandle::NONE => CUTOUT,
+        _ => 0,
+    };
+    MaterialRow {
+        casts,
+        texture: if casts == CUTOUT {
+            m.base_color_texture.index
+        } else {
+            0
+        },
+        // Only leaves sway in their shadows: they are cutouts, all of them.
+        sways: u32::from(casts == CUTOUT && m.wind == Wind::Tree),
+        unused: 0,
+    }
 }
 
 impl WorldTable {
@@ -153,10 +191,22 @@ impl WorldTable {
         Ok(MeshHandle { index, generation })
     }
 
+    pub fn create_texture(&mut self, texture: TextureData) -> Result<TextureHandle, CreateError> {
+        let (index, generation) = self.textures.create(texture);
+        Ok(TextureHandle { index, generation })
+    }
+
     pub fn create_material(
         &mut self,
         material: MaterialData,
     ) -> Result<MaterialHandle, CreateError> {
+        let texture = material.base_color_texture;
+        if texture != TextureHandle::NONE {
+            let Some(t) = self.textures.live(texture.index, texture.generation) else {
+                return Err(CreateError::StaleTexture);
+            };
+            t.users += 1;
+        }
         let (index, generation) = self.materials.create(material);
         Ok(MaterialHandle { index, generation })
     }
@@ -188,6 +238,7 @@ impl WorldTable {
         let before = (*data, *visible);
         if change.changed & InstanceChange::PLACEMENT != 0 {
             data.placement = change.placement;
+            data.foot = change.foot;
         }
         if change.changed & InstanceChange::VISIBLE != 0 {
             *visible = change.visible;
@@ -201,8 +252,21 @@ impl WorldTable {
         self.meshes.release(handle.index, handle.generation);
     }
 
+    pub fn release_texture(&mut self, handle: TextureHandle) {
+        self.textures.release(handle.index, handle.generation);
+    }
+
     pub fn release_material(&mut self, handle: MaterialHandle) {
-        self.materials.release(handle.index, handle.generation);
+        let gone = self.materials.release(handle.index, handle.generation);
+        self.let_texture_go(gone);
+    }
+
+    /// A material that is gone uses its texture no more.
+    fn let_texture_go(&mut self, gone: Option<MaterialData>) {
+        let texture = gone.map_or(TextureHandle::NONE, |m| m.base_color_texture);
+        if texture != TextureHandle::NONE {
+            self.textures.stop_using(texture.index);
+        }
     }
 
     pub fn release_instance(&mut self, handle: InstanceHandle) {
@@ -214,13 +278,15 @@ impl WorldTable {
         if let Some((mesh, material)) = used {
             self.instances.release(handle.index, handle.generation);
             self.meshes.stop_using(mesh);
-            self.materials.stop_using(material);
+            let gone = self.materials.stop_using(material);
+            self.let_texture_go(gone);
         }
     }
 
     pub fn held(&self) -> Held {
         Held {
             meshes: self.meshes.held,
+            textures: self.textures.held,
             materials: self.materials.held,
             instances: self.instances.held,
         }
@@ -229,9 +295,10 @@ impl WorldTable {
     pub fn take_changes(&mut self) -> Changes {
         Changes {
             meshes: self.meshes.take_changes(|m| m.cloned()),
+            textures: self.textures.take_changes(|t| t.cloned()),
             materials: self
                 .materials
-                .take_changes(|m| u32::from(m.is_some_and(casts))),
+                .take_changes(|m| m.map_or_else(MaterialRow::default, row)),
             instances: self.instances.take_changes(|i| {
                 i.map_or_else(InstanceRow::default, |(d, visible)| InstanceRow {
                     placement: d.placement.rows,
@@ -239,6 +306,8 @@ impl WorldTable {
                     material: d.material.index,
                     visible: u32::from(*visible),
                     mover: 0,
+                    foot: d.foot,
+                    unused: 0,
                 })
             }),
         }
@@ -266,6 +335,7 @@ mod tests {
                 mesh,
                 material,
                 placement: Placement::default(),
+                foot: [0.0; 3],
             })
             .unwrap();
         (mesh, material, instance)
@@ -324,6 +394,7 @@ mod tests {
             mesh: mesh_handle,
             material,
             placement: Placement::default(),
+            foot: [0.0; 3],
         };
         assert_eq!(t.create_instance(data), Err(CreateError::StaleMesh));
         assert_eq!(
@@ -354,12 +425,61 @@ mod tests {
     }
 
     #[test]
-    fn solid_surfaces_cast_and_cards_and_glows_do_not() {
-        let blend = |blend| MaterialData {
-            blend,
+    fn solid_surfaces_cast_whole_and_cards_by_their_texture() {
+        let mut t = WorldTable::default();
+        let texture = t
+            .create_texture(TextureData {
+                shared: bevy::asset::Handle::default(),
+            })
+            .unwrap();
+        let of = |blend, base_color_texture| {
+            row(&MaterialData {
+                blend,
+                base_color_texture,
+                wind: Wind::Tree,
+                ..Default::default()
+            })
+        };
+        let none = TextureHandle::NONE;
+        assert_eq!(of(Blend::Opaque, none).casts, SOLID);
+        let card = of(Blend::Cutout, texture);
+        assert_eq!((card.casts, card.texture, card.sways), (CUTOUT, 0, 1));
+        assert_eq!(of(Blend::Cutout, none), MaterialRow::default());
+        assert_eq!(of(Blend::Additive, texture), MaterialRow::default());
+        assert_eq!(of(Blend::Blended, texture), MaterialRow::default());
+    }
+
+    #[test]
+    fn a_texture_released_in_use_stays_until_its_last_material_goes() {
+        let mut t = WorldTable::default();
+        let texture = t
+            .create_texture(TextureData {
+                shared: bevy::asset::Handle::default(),
+            })
+            .unwrap();
+        let data = MaterialData {
+            blend: Blend::Cutout,
+            base_color_texture: texture,
             ..Default::default()
         };
-        assert!(casts(&blend(Blend::Opaque)) && !casts(&blend(Blend::Cutout)));
-        assert!(!casts(&blend(Blend::Additive)) && !casts(&blend(Blend::Blended)));
+        let material = t.create_material(data).unwrap();
+        let mesh = t.create_mesh(mesh()).unwrap();
+        let instance = t
+            .create_instance(InstanceData {
+                mesh,
+                material,
+                placement: Placement::default(),
+                foot: [0.0; 3],
+            })
+            .unwrap();
+        t.take_changes();
+        t.release_texture(texture);
+        assert_eq!(t.held().textures, 0, "the handle is dead at once");
+        assert_eq!(t.create_material(data), Err(CreateError::StaleTexture));
+        t.release_material(material);
+        assert!(t.take_changes().textures.is_empty(), "still in use");
+        t.release_instance(instance);
+        let gone = t.take_changes().textures;
+        assert!(gone.len() == 1 && gone[0].1.is_none());
     }
 }

@@ -172,7 +172,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     // the engine would be the wrong close: it is a shadow-rig material, and it would drag the lane
     // with it. The alternative — the engine naming every material type in the program — is the
     // inversion this wall exists to stop.
-    ("tex_filter_live::invalidate_materials", "record"),
     ("thread_qos::QosClass", "record"),
     ("thread_qos::ThreadQosPlugin", "wall"),
     ("thread_qos::promote_current_thread", "record"),

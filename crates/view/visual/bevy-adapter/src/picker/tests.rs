@@ -4,15 +4,28 @@
 use super::*;
 use crate::world_table::WorldTable;
 use bevy::math::{Affine3A, Quat, Vec3};
-use render_records::{Blend, Bounds, CameraView, InstanceChange, InstanceData, MaterialData};
+use render_records::{
+    Blend, Bounds, CameraView, InstanceChange, InstanceData, MaterialData, Wind, WindState,
+};
 
 pub(crate) fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     use bevy::tasks::block_on;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = block_on(instance.request_adapter(&Default::default())).ok()?;
-    let wanted = NearMapPass::needs() | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
+    // Binding arrays have no room under the default limits.
+    let limits = adapter.limits();
+    let wanted = NearMapPass::needs()
+        | NearMapPass::cutouts_need()
+        | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
+        required_limits: wgpu::Limits {
+            max_binding_array_elements_per_shader_stage:
+                limits.max_binding_array_elements_per_shader_stage,
+            max_binding_array_sampler_elements_per_shader_stage:
+                limits.max_binding_array_sampler_elements_per_shader_stage,
+            ..Default::default()
+        },
         ..Default::default()
     }))
     .ok()
@@ -24,6 +37,7 @@ const ALL: u32 = (1 << SLICES) - 1;
 const LIE: Lie = Lie {
     stride: 12,
     position: 0,
+    uv: None,
     indices: wgpu::IndexFormat::Uint32,
 };
 
@@ -143,6 +157,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
                         m.z_axis.to_array(),
                     ],
                 },
+                foot: [0.0; 3],
             })
             .unwrap();
         if n % 11 == 0 {
@@ -232,8 +247,8 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
     for (s, slice) in slices.iter().enumerate() {
         let mut picked = Vec::new();
         for block in 0..2usize {
-            let from = s * table.room as usize + table.block_starts.rows[block] as usize;
-            for d in &draws[from..from + counts[s * 2 + block] as usize] {
+            let from = s * table.room as usize + table.part_starts.rows[2 * block] as usize;
+            for d in &draws[from..from + counts[s * 4 + 2 * block] as usize] {
                 let n = d[4];
                 assert_eq!(*d, [3, 1, 1000 + n * 3, 40, n], "the draw of object {n}");
                 assert_eq!(table.meshes.rows[n as usize].block, block as u32);
@@ -272,6 +287,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
             mesh,
             material,
             placement: Default::default(),
+            foot: [0.0; 3],
         })
         .unwrap();
     let mut table = Table::default();
@@ -364,6 +380,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
                         [0.0, 0.0, size, middle.z],
                     ],
                 },
+                foot: [0.0; 3],
             })
             .ok();
     }
@@ -417,11 +434,12 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             &queue,
             &mut encoder
         ));
-        let blocks = table.block_draws(|_| Some((vertices.clone(), indices.clone())));
+        let (blocks, _) = table.part_draws(|_| Some((vertices.clone(), indices.clone())));
         let lists = picker.lists(&table).unwrap();
         pass.encode(
             &lists,
             &blocks,
+            Vec::new(),
             &where_slices,
             &picture,
             ALL,
@@ -488,9 +506,8 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         },
     );
     table.apply(world.take_changes(), 0.0);
-    let regions = table.mover_regions();
-    assert_eq!(regions.len(), 1, "one mover");
-    assert!(regions[0].touches(&slices[0]));
+    assert_eq!(table.movers.len(), 1, "one mover");
+    assert_eq!(table.mover_slices(&slices) & 1, 1);
     let mut encoder = device.create_command_encoder(&Default::default());
     let fresh = pass.follows_to_the_end();
     assert!(picker.encode(
@@ -503,11 +520,12 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         &queue,
         &mut encoder
     ));
-    let blocks = table.block_draws(|_| Some((vertices.clone(), indices.clone())));
+    let (blocks, _) = table.part_draws(|_| Some((vertices.clone(), indices.clone())));
     let lists = picker.lists(&table).unwrap();
     pass.encode(
         &lists,
         &blocks,
+        Vec::new(),
         &where_slices,
         &picture,
         1,
@@ -610,6 +628,7 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
             mesh,
             material,
             placement: at(10.0, 0.0, 0.0),
+            foot: [0.0; 3],
         })
         .unwrap();
     let mut table = Table::default();
@@ -705,5 +724,346 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
     world.release_instance(object);
     table.apply(world.take_changes(), 2.1);
     assert!(centres(&mut table).is_empty(), "gone, as a mover");
-    assert!(table.mover_regions().is_empty());
+    assert!(table.movers.is_empty());
+}
+
+/// A buffer holding `bytes`.
+fn hold(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bytes: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let b = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: bytes.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&b, 0, bytes);
+    b
+}
+
+/// What `b` holds, once the card is done with what was sent.
+fn read_back(device: &wgpu::Device, b: &wgpu::Buffer) -> Vec<f32> {
+    b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    bytemuck::cast_slice(&b.slice(..).get_mapped_range()).to_vec()
+}
+
+/// A hard wind along the world's x, at the middle of its waves.
+const GALE: WindState = WindState {
+    direction: [1.0, 0.0],
+    prevailing: 0.0,
+    gust: 1.0,
+    travelled: 700.0,
+    grass_sway: 4.8,
+    leaf_sway: 4.8,
+};
+
+/// A card hangs over flat ground, its left half see-through. In still air it is in the kept picture,
+/// and only its right half casts. In the wind it is a mover: the kept picture is without it, and in
+/// the shown one it has moved, by no more than the widest sway.
+#[test]
+fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    let Some(mut pass) = NearMapPass::new(&device, &queue).filter(|p| p.texture_room() > 0) else {
+        eprintln!("skipped: the card draws no cutouts");
+        return;
+    };
+    let view = CameraView {
+        position: [9000.0, 5.0, -3000.0],
+        forward: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        vertical_fov: 0.9,
+        aspect: 1.6,
+        near: 0.1,
+        view_distance: 300.0,
+    };
+    let texels = 512.0 / (1.0 + near_slices::MARGIN);
+    let slices = near_slices::fit(&view, Vec3::Y, texels);
+    let card: [[f32; 5]; 4] = [
+        [-1.0, 0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, -1.0, 1.0, 0.0],
+        [1.0, 0.0, 1.0, 1.0, 1.0],
+        [-1.0, 0.0, 1.0, 0.0, 1.0],
+    ];
+    let order: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let bytes = |b: &[u8], usage| hold(&device, &queue, b, usage);
+    let vertices = bytes(bytemuck::cast_slice(&card), wgpu::BufferUsages::VERTEX);
+    let indices = bytes(bytemuck::cast_slice(&order), wgpu::BufferUsages::INDEX);
+    let leaf = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 2,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        leaf.as_image_copy(),
+        &[255, 255, 255, 0, 255, 255, 255, 255],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8),
+            rows_per_image: None,
+        },
+        leaf.size(),
+    );
+    let sampled = (
+        leaf.create_view(&Default::default()),
+        device.create_sampler(&Default::default()),
+    );
+
+    let mut world = WorldTable::default();
+    let texture = world
+        .create_texture(TextureData {
+            shared: Handle::default(),
+        })
+        .unwrap();
+    let solid = world.create_material(MaterialData::default()).unwrap();
+    let leaves = world
+        .create_material(MaterialData {
+            base_color_texture: texture,
+            blend: Blend::Cutout,
+            wind: Wind::Tree,
+            ..Default::default()
+        })
+        .unwrap();
+    let mesh = world
+        .create_mesh(MeshData {
+            shared: Handle::default(),
+            indices: None,
+            bounds: Bounds {
+                min: [-1.0, 0.0, -1.0],
+                max: [1.0, 0.0, 1.0],
+            },
+        })
+        .unwrap();
+    let middle = Vec3::new(9006.0, 0.0, -3000.0);
+    for (material, size, height) in [(solid, 2000.0, 0.0), (leaves, 2.0, 40.0)] {
+        world
+            .create_instance(InstanceData {
+                mesh,
+                material,
+                placement: render_records::Placement {
+                    rows: [
+                        [size, 0.0, 0.0, middle.x],
+                        [0.0, 1.0, 0.0, height],
+                        [0.0, 0.0, size, middle.z],
+                    ],
+                },
+                foot: middle.to_array(),
+            })
+            .unwrap();
+    }
+    let mut table = Table::default();
+    table.apply(world.take_changes(), 0.0);
+    let place = Place {
+        block: (0, 0),
+        base_vertex: 0,
+        first_index: 0,
+        index_count: 6,
+        lie: Lie {
+            stride: 20,
+            position: 0,
+            uv: Some(12),
+            indices: wgpu::IndexFormat::Uint32,
+        },
+    };
+    table.settle(|_| Some(place));
+    assert_eq!(table.room, 1, "the card waits for its texture");
+    table.take_changed();
+    table.settle_textures(|_, _| true);
+    table.settle(|_| None);
+    assert_eq!(table.room, 2);
+    assert_eq!(table.take_changed().len(), 1, "the card now draws");
+
+    let size = wgpu::Extent3d {
+        width: 512,
+        height: 512,
+        depth_or_array_layers: 2 * SLICES as u32,
+    };
+    let picture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut picker = Picker::new(&device);
+    let mut draw = |table: &mut Table, wind: WindState, movers: u32| {
+        let shown = Shown {
+            slices,
+            eye: view.position,
+            wind: wind.into(),
+            ..Default::default()
+        };
+        let shown = bytes(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let fresh = pass.follows_to_the_end();
+        assert!(picker.encode(
+            table,
+            slices,
+            1,
+            movers,
+            fresh,
+            &device,
+            &queue,
+            &mut encoder
+        ));
+        let (parts, all) = table.part_draws(|_| Some((vertices.clone(), indices.clone())));
+        assert!(all && parts.len() == 2);
+        pass.encode(
+            &picker.lists(table).unwrap(),
+            &parts,
+            vec![Some(sampled.clone())],
+            &shown,
+            &picture,
+            1,
+            movers,
+            texels,
+            &device,
+            &mut encoder,
+        );
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 512 * 512 * 4 * 2 * SLICES as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            picture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(512 * 4),
+                    rows_per_image: Some(512),
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        read_back(&device, &out)
+    };
+    let s = slices[0];
+    let height = |depths: &[f32], layer: usize, across: f32| {
+        let p = middle + Vec3::new(across, 0.0, 0.3);
+        let on = |r: &[f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
+        let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * 512.0;
+        let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * 512.0;
+        let depth = depths[layer * 512 * 512 + y as usize * 512 + x as usize];
+        depth * (s.radius + s.reach) - s.radius - s.rows[2][3]
+    };
+    // Still air: the right half of the card, and through the left half the ground.
+    let still = draw(&mut table, WindState::default(), 0);
+    assert!((height(&still, 0, 1.0) - 40.0).abs() < 0.05);
+    assert!(height(&still, 0, -1.0).abs() < 0.05);
+
+    // The wind rises: the card leaves the kept picture, and is a mover.
+    let widest = widest_sway(GALE.leaf_sway);
+    table.set_sway(widest);
+    assert_eq!(table.take_changed().len(), 1, "it leaves the kept picture");
+    assert_eq!(table.mover_slices(&slices) & 1, 1);
+    let windy = draw(&mut table, GALE, 1);
+    let shown = SLICES;
+    // The card's right half reaches from 0 to 2 yards across: where it does now.
+    let covered = |depths: &[f32], layer| -> Vec<f32> {
+        (-600..=600)
+            .map(|i| i as f32 * 0.01)
+            .filter(|u| height(depths, layer, *u) > 10.0)
+            .collect()
+    };
+    assert!(
+        covered(&windy, 0).is_empty(),
+        "the kept picture has no leaf"
+    );
+    let (was, now) = (covered(&still, 0), covered(&windy, shown));
+    let moved = now[0] - was[0];
+    assert!(moved.abs() > 0.1, "it sways: {moved}");
+    assert!(moved.abs() <= widest, "{moved} within {widest}");
+
+    // It drops again: the card goes back into the kept picture.
+    table.set_sway(0.0);
+    assert_eq!(table.take_changed().len(), 1);
+    assert_eq!(table.mover_slices(&slices), 0);
+}
+
+/// The law itself, asked at many leaves, winds and times: none goes farther than the picker allows.
+#[test]
+fn no_leaf_goes_farther_than_the_widest_sway() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    const ASKED: usize = 1 << 16;
+    let ask = "
+@group(0) @binding(0) var<storage, read_write> far: array<f32>;
+@compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = f32(id.x);
+    let foot = vec3(9000.0 + n * 0.37, 20.0, -3000.0 + n * 0.61);
+    let leaf = foot + vec3(sin(n) * 4.0, fract(n * 0.618) * 40.0, cos(n) * 4.0);
+    let turn = n * 0.01;
+    let wind = Wind(vec2(cos(turn), sin(turn)), 0.785, 1.0, fract(n * 0.7548) * 4096.0, 1.0, 1.0, 0.0);
+    far[id.x] = length(tree_offset(leaf, foot, leaf, wind));
+}";
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(format!("{}{ask}", crate::near_map::sway_law()).into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("ask"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let zero = vec![0u8; ASKED * 4];
+    let far = hold(
+        &device,
+        &queue,
+        &zero,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let out = hold(&device, &queue, &zero, wgpu::BufferUsages::MAP_READ);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: far.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(ASKED as u32 / 64, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&far, 0, &out, 0, far.size());
+    queue.submit([encoder.finish()]);
+    let most = read_back(&device, &out).into_iter().fold(0.0, f32::max);
+    let widest = widest_sway(1.0);
+    assert!(most <= widest, "{most} yd, allowed {widest}");
+    assert!(
+        most > 0.7 * widest,
+        "the limit is close: {most} of {widest}"
+    );
 }

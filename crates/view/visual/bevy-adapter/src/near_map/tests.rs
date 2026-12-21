@@ -75,7 +75,11 @@ struct Edge {
 
 /// The lookup as the surfaces have it, with this test's own bindings.
 fn lookup() -> String {
-    let hook = HOOK.split_once('\n').expect("the import path").1;
+    let hook: String = (HOOK.lines())
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    let hook = format!("{}\n{}", sway_law(), hook.replace("wind_hook::", ""));
     let function = |name: &str| {
         let from = SCENE.find(&format!("fn {name}(")).expect("the lookup");
         let to = from + SCENE[from..].find("\n}\n").expect("its end") + 3;
@@ -134,7 +138,11 @@ fn an_edge_is_as_soft_as_the_body_is_wide_at_its_distance() {
         })
     };
     let lookup = lookup();
-    let hook = HOOK.split_once('\n').expect("the import path").1;
+    let hook: String = (HOOK.lines())
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    let hook = format!("{}\n{}", sway_law(), hook.replace("wind_hook::", ""));
     let picture = module("picture", format!("{hook}\n{PICTURE}"));
     let bindings = PICTURE
         .split_once("@vertex")
@@ -244,7 +252,14 @@ fn an_edge_is_as_soft_as_the_body_is_wide_at_its_distance() {
         for level in 0..3 {
             let quality = Quality::of(level);
             let slices = near_slices::fit(&view, toward, quality.texels);
-            let shown = Shown::new(slices, view.position, Body::Sun, &sun, quality);
+            let shown = Shown::new(
+                slices,
+                view.position,
+                Body::Sun,
+                &sun,
+                quality,
+                WindState::default(),
+            );
             let shown = buffer(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
             for spot in spots {
                 for side in [1.0f32, -1.0] {

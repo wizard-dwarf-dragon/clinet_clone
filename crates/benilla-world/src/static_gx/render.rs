@@ -134,6 +134,8 @@ pub(crate) struct GxCasterItem {
     pub transform: Transform,
     pub local_aabb: Option<Aabb>,
     pub cutout: bool,
+    /// The texture a cutout is cut to; `None` for a solid batch.
+    pub leaf: Option<Handle<Image>>,
     /// The batch's surface, in general terms.
     pub material: render_records::MaterialData,
     /// The item's own vertices' bound in the region's mesh, `(min, max)`.

@@ -11,6 +11,15 @@ struct Instance {
     visible: u32,
     // 1 for a mover: drawn each frame over a copy of the kept picture, never into it.
     mover: u32,
+    foot: vec3<f32>,
+    unused: u32,
+}
+
+struct Material {
+    casts: u32, // 0 nothing, 1 the whole surface, 2 where its texture is not see-through
+    texture: u32,
+    sways: u32,
+    unused: u32,
 }
 
 struct Mesh {
@@ -38,16 +47,18 @@ struct Slice {
 
 struct Pick {
     instances: u32,
-    blocks: u32,
+    // Two a block: its solid shapes, then its cutouts.
+    parts: u32,
     // Room for draws in each slice.
     room: u32,
     // Which slices to pick still things for: bit i for slice i. The others keep their pictures.
     redraw: u32,
     // Which slices to pick movers for.
     movers: u32,
+    // How far the wind carries a leaf at most (yd); 0, and leaves are still things.
+    sway: f32,
     unused_0: u32,
     unused_1: u32,
-    unused_2: u32,
     slices: array<Slice, 4>,
 }
 
@@ -62,9 +73,9 @@ struct Draw {
 @group(0) @binding(0) var<uniform> pick: Pick;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(0) @binding(2) var<storage, read> meshes: array<Mesh>;
-@group(0) @binding(3) var<storage, read> material_casts: array<u32>;
-// Where each block's draws start within a slice's room.
-@group(0) @binding(4) var<storage, read> block_start: array<u32>;
+@group(0) @binding(3) var<storage, read> materials: array<Material>;
+// Where each part's draws start within a slice's room.
+@group(0) @binding(4) var<storage, read> part_start: array<u32>;
 @group(0) @binding(5) var<storage, read_write> draws: array<Draw>;
 @group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>>;
 
@@ -76,7 +87,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let object = instances[id.x];
-    if object.visible == 0u || material_casts[object.material] == 0u || object.mover != id.z {
+    let material = materials[object.material];
+    let sway = f32(material.sways) * pick.sway;
+    // What sways is a mover too.
+    let mover = select(object.mover, 1u, sway > 0.0);
+    if object.visible == 0u || material.casts == 0u || mover != id.z {
         return;
     }
     let mesh = meshes[object.mesh];
@@ -111,7 +126,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             + abs(dot(slice.along.xyz, side_z)),
         abs(dot(slice.toward.xyz, side_x)) + abs(dot(slice.toward.xyz, side_y))
             + abs(dot(slice.toward.xyz, side_z)),
-    );
+    ) + sway;
     // Out to the side, or wholly past the slice as the light travels. An object between the slice
     // and the body is kept, however far: its shadow falls into the slice.
     if abs(at.x) > slice.radius + reach.x || abs(at.y) > slice.radius + reach.y
@@ -119,7 +134,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let list = id.z * 4u + id.y;
-    let n = atomicAdd(&counts[list * pick.blocks + mesh.block], 1u);
-    draws[list * pick.room + block_start[mesh.block] + n] =
+    let part = 2u * mesh.block + material.casts - 1u;
+    let n = atomicAdd(&counts[list * pick.parts + part], 1u);
+    draws[list * pick.room + part_start[part] + n] =
         Draw(mesh.index_count, 1u, mesh.first_index, mesh.base_vertex, id.x);
 }

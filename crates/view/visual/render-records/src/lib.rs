@@ -10,17 +10,20 @@
 //! lights in linear units (M4b).
 //! Step M3 adds a surface's material in general terms,
 //! [`MaterialData`]. Step L3.1 adds the world's objects ([`InstanceData`] and its handles) and the
-//! camera ([`CameraView`]). Later steps add the rest of the frame description.
+//! camera ([`CameraView`]). Step L3.3 adds the weather ([`FrameWeather`]) and a material's texture
+//! ([`TextureHandle`]). Later steps add the rest of the frame description.
 
 mod material;
+mod weather;
 mod world;
 pub use material::{
     Blend, EmissionBloom, EmissionMask, EmissionWhen, FogColor, MaterialData, SecondLayer,
     UvSource, VertexColors, Wind,
 };
+pub use weather::{FrameWeather, WindState};
 pub use world::{
     Bounds, CameraView, CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialHandle,
-    MeshHandle, Placement,
+    MeshHandle, Placement, TextureHandle,
 };
 
 /// One fog: a colour that fades in from `start` to `end` (yards from the eye).

@@ -196,6 +196,8 @@ pub(crate) fn covers(slice: &Slice, need: &Need) -> bool {
 pub(crate) struct Region {
     pub centre: Vec3,
     pub sides: [Vec3; 3],
+    /// How far beyond the box the wind can carry what is in it (yards).
+    pub sway: f32,
 }
 
 impl Region {
@@ -206,7 +208,7 @@ impl Region {
         let at = place(slice, self.centre);
         let reach = Vec3::from_array(slice.rows.map(|r| {
             let axis = Vec3::new(r[0], r[1], r[2]);
-            self.sides.iter().map(|s| axis.dot(*s).abs()).sum()
+            self.sides.iter().map(|s| axis.dot(*s).abs()).sum::<f32>() + self.sway
         }));
         let r = slice.radius + slice.texel;
         at.x.abs() <= r + reach.x && at.y.abs() <= r + reach.y && at.z + reach.z >= -r
@@ -418,6 +420,7 @@ mod tests {
         let near = Region {
             centre: Vec3::new(100.0, 20.0, -55.0),
             sides: [Vec3::X * 0.5, Vec3::Y * 0.5, Vec3::Z * 0.5],
+            sway: 0.0,
         };
         let redraw = keeper.keep(&v, Body::Sun, toward, 1024.0, &[near]).1;
         assert_eq!(redraw, shows(&near));

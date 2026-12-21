@@ -1,7 +1,7 @@
 //! MONKEY (p0 MonkeyFrame): the graphics programme's per-frame parameter block.
 //!
-//! One resource, [`MonkeyFrame`], that any system may write (fog, wind, wetness, benders).
-//! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 16 rows
+//! One resource, [`MonkeyFrame`], that any system may write (fog, wetness, benders).
+//! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 19 rows
 //! appended to the shared light buffer right after the point-light table, so the offsets of every
 //! row before it never move. The WGSL mirror is `benilla::monkey_frame::MonkeyFrame`
 //! (`benilla-assets/src/shaders/monkey_frame.wgsl`); `scene_layout.wgsl` declares it once, as the
@@ -10,7 +10,7 @@
 //! All zero (the default) is "every feature off": nothing reads a zero field as a change, so the
 //! image is the same as before the block existed.
 //!
-//! Layout (21 × `vec4<f32>`, 336 B):
+//! Layout (19 × `vec4<f32>`, 304 B):
 //!
 //! | row | xyz / x,y,z | w |
 //! |---|---|---|
@@ -18,30 +18,27 @@
 //! | 1 `fog_b` | sun_fog_rgb | sun_fog_strength |
 //! | 2 `fog_c` | end_fog_rgb | end_fog_distance |
 //! | 3 `fog_d` | the scene fog end (yd), sun_fog_angle, sun dir oct.x | sun dir oct.y |
-//! | 4 `wind_a` | dir_x, dir_y, base_heading (rad) | gust |
-//! | 5 `wind_b` | travel (yd, wrapped), sway_strength, grass_strength | tree_strength |
-//! | 6 `wet_a` | rain_rate, wetness, ripple_time_s | snow |
-//! | 7 `misc` | bender_count, time_of_day 0..1, night 0..1 | reserved |
-//! | 8-15 `benders` | world x, y, z | radius |
-//! | 16 `reserved` | reserved (the moon is a light row of the light blob since step M4b) | reserved |
-//! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
-//! | 18 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
-//! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | unused |
-//! | 20 `modern` | MODERN sun gain, sky gain (1 = as tuned), 1 = this view is lit by the linear recipe | unused |
+//! | 4 `wet_a` | rain_rate, wetness, ripple_time_s | snow |
+//! | 5 `misc` | bender_count, time_of_day 0..1, night 0..1 | reserved |
+//! | 6-13 `benders` | world x, y, z | radius |
+//! | 14 `reserved` | reserved (the moon is a light row of the light blob since step M4b) | reserved |
+//! | 15 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
+//! | 16 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
+//! | 17 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | unused |
+//! | 18 `modern` | MODERN sun gain, sky gain (1 = as tuned), 1 = this view is lit by the linear recipe | unused |
 //!
-//! GFX (normal maps): row 17 belongs to `lighting::normal_maps`. Every receiver reads `surf.x` as
+//! GFX (normal maps): row 15 belongs to `lighting::normal_maps`. Every receiver reads `surf.x` as
 //! the strength of a bound normal map, so 0 is the flat-normal render exactly.
 //!
 //! Coordinates are Bevy world space (Y up, 1 unit = 1 yd), the space the receivers'
 //! `world_position` is in: WoW `(x, y, z)` → Bevy `(-y, z, -x)` ([`benilla_assets::coords`]).
-//! The wind direction is a unit vector in the world XZ plane: `dir_x` = world x, `dir_y` = world z.
 //! `time_of_day` and `night` are filled by the packer from the game clock and the celestial sun;
 //! every other field belongs to the lane that owns the feature.
 
 use bevy::prelude::*;
 
 /// Rows in the appended block.
-pub const MONKEY_FRAME_ROWS: usize = 21;
+pub const MONKEY_FRAME_ROWS: usize = 19;
 
 /// How many benders (grass/foliage pushers: the player and nearby units) the block carries.
 pub const MAX_BENDERS: usize = 8;
@@ -69,37 +66,24 @@ pub struct MonkeyFrame {
     /// Gamma 0..1.
     pub end_fog_rgb: [f32; 3],
     pub end_fog_distance: f32,
-    // ── WIND lane (rows 4-5) ──
-    /// Unit vector in the world XZ plane (`[x, z]`).
-    pub wind_dir: [f32; 2],
-    /// MONKEY (fix-wind): the profile's fixed heading in radians. The waves' spatial term uses
-    /// it, so the veer never rotates the phase field about the world origin.
-    pub wind_base_heading: f32,
-    pub wind_gust: f32,
-    /// MONKEY (fix-wind): the integrated wind travel (speed integrated over time) in yards, wrapped
-    /// at `wind::TRAVEL_WRAP`; the shader's wave rates are whole cycles per wrap, so it is seamless.
-    pub wind_travel: f32,
-    pub sway_strength: f32,
-    pub grass_strength: f32,
-    pub tree_strength: f32,
-    // ── WET lane (row 6) ──
+    // ── WET lane (row 4) ──
     pub rain_rate: f32,
     pub wetness: f32,
     pub ripple_time_s: f32,
     pub snow: f32,
-    // ── benders (rows 7.x, 8-15) ──
+    // ── benders (rows 5.x, 6-13) ──
     /// Bender slots; only the first `min(bender_count, MAX_BENDERS)` are packed. `[x, y, z, radius]` in
     /// Bevy world space.
     pub benders: [[f32; 4]; MAX_BENDERS],
     pub bender_count: u32,
-    // ── GFX (normal maps): row 17 ──
+    // ── GFX (normal maps): row 15 ──
     /// Normal-map strength, 0..2; 0 = off.
     pub normal_strength: f32,
     /// Normal maps fade out between these distances from the camera (yd).
     pub normal_fade: [f32; 2],
     /// 1 flips the maps' green channel (for maps authored green-up).
     pub normal_flip: f32,
-    // ── GFX (height blend): row 18 ──
+    // ── GFX (height blend): row 16 ──
     /// Terrain height-blend amount, 0..1; 0 = the stock splat blend.
     pub height_blend: f32,
     /// The width of the band where two layers both show, in height units.
@@ -109,14 +93,14 @@ pub struct MonkeyFrame {
     pub parallax_depth: f32,
     /// GFX (parallax): the distance (yd) by which parallax has faded out.
     pub parallax_fade: f32,
-    // ── GFX (parallax self-shadow / depth occlusion): row 19 ──
+    // ── GFX (parallax self-shadow / depth occlusion): row 17 ──
     /// How far the relief shades itself from the sun, 0..1; 0 = off.
     pub parallax_shadow: f32,
     /// How far the relief's depth darkens it, 0..1; 0 = off.
     pub parallax_occlusion: f32,
     /// GFX (parallax): the ground's (terrain's) parallax depth, yd; 0 = off.
     pub parallax_depth_ground: f32,
-    // ── MODERN (lighting): row 20 ──
+    // ── MODERN (lighting): row 18 ──
     /// The linear recipe's sun gain (`modernSun`, 1 = as tuned).
     pub modern_sun: f32,
     /// The linear recipe's sky gain (`modernSky`, 1 = as tuned).
@@ -145,35 +129,23 @@ impl MonkeyFrame {
             self.sun_fog_dir[0],
             self.sun_fog_dir[1],
         ];
-        rows[4] = [
-            self.wind_dir[0],
-            self.wind_dir[1],
-            self.wind_base_heading,
-            self.wind_gust,
-        ];
-        rows[5] = [
-            self.wind_travel,
-            self.sway_strength,
-            self.grass_strength,
-            self.tree_strength,
-        ];
-        rows[6] = [self.rain_rate, self.wetness, self.ripple_time_s, self.snow];
+        rows[4] = [self.rain_rate, self.wetness, self.ripple_time_s, self.snow];
         let n = (self.bender_count as usize).min(MAX_BENDERS);
-        rows[7] = [n as f32, time_of_day, night, 0.0];
-        rows[8..8 + n].copy_from_slice(&self.benders[..n]);
-        rows[17] = [
+        rows[5] = [n as f32, time_of_day, night, 0.0];
+        rows[6..6 + n].copy_from_slice(&self.benders[..n]);
+        rows[15] = [
             self.normal_strength,
             self.normal_fade[0],
             self.normal_fade[1],
             self.normal_flip,
         ];
-        rows[18] = [
+        rows[16] = [
             self.height_blend,
             self.height_blend_soft,
             self.parallax_depth,
             self.parallax_fade,
         ];
-        rows[19] = [
+        rows[17] = [
             self.parallax_shadow,
             self.parallax_occlusion,
             self.parallax_depth_ground,
@@ -181,7 +153,7 @@ impl MonkeyFrame {
         ];
         // z reserved (every lit batch takes the linear law; the marker that kept off-world views
         // on the old recipe is gone).
-        rows[20] = [self.modern_sun, self.modern_sky, 0.0, self.modern_point];
+        rows[18] = [self.modern_sun, self.modern_sky, 0.0, self.modern_point];
         rows
     }
 }
@@ -195,7 +167,7 @@ mod tests {
         let rows = MonkeyFrame::default().pack(0.0, 0.0);
         assert!(rows.iter().flatten().all(|v| *v == 0.0));
         let rows = MonkeyFrame::default().pack(0.5, 1.0);
-        assert_eq!(rows[7], [0.0, 0.5, 1.0, 0.0]);
+        assert_eq!(rows[5], [0.0, 0.5, 1.0, 0.0]);
     }
 
     #[test]
@@ -212,13 +184,6 @@ mod tests {
             sun_fog_angle: 13.0,
             sun_fog_dir: [0.5, -0.5],
             fog_scene_end: 444.0,
-            wind_dir: [14.0, 15.0],
-            wind_base_heading: 16.0,
-            wind_gust: 17.0,
-            wind_travel: 18.0,
-            sway_strength: 19.0,
-            grass_strength: 20.0,
-            tree_strength: 21.0,
             rain_rate: 22.0,
             wetness: 23.0,
             ripple_time_s: 24.0,
@@ -244,16 +209,14 @@ mod tests {
         assert_eq!(r[1], [5.0, 6.0, 7.0, 8.0]);
         assert_eq!(r[2], [9.0, 10.0, 11.0, 12.0]);
         assert_eq!(r[3], [444.0, 13.0, 0.5, -0.5]);
-        assert_eq!(r[4], [14.0, 15.0, 16.0, 17.0]);
-        assert_eq!(r[5], [18.0, 19.0, 20.0, 21.0]);
-        assert_eq!(r[6], [22.0, 23.0, 24.0, 25.0]);
-        assert_eq!(r[7], [8.0, 0.25, 0.75, 0.0]);
-        assert_eq!(r[15], [26.0, 27.0, 28.0, 29.0]);
-        assert_eq!(r[16], [0.0; 4], "row 16 is reserved");
-        assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
-        assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
-        assert_eq!(r[19], [43.0, 44.0, 45.0, 0.0]);
-        assert_eq!(r[20], [47.0, 48.0, 0.0, 49.0]);
+        assert_eq!(r[4], [22.0, 23.0, 24.0, 25.0]);
+        assert_eq!(r[5], [8.0, 0.25, 0.75, 0.0]);
+        assert_eq!(r[13], [26.0, 27.0, 28.0, 29.0]);
+        assert_eq!(r[14], [0.0; 4], "row 14 is reserved");
+        assert_eq!(r[15], [35.0, 36.0, 37.0, 38.0]);
+        assert_eq!(r[16], [39.0, 40.0, 41.0, 42.0]);
+        assert_eq!(r[17], [43.0, 44.0, 45.0, 0.0]);
+        assert_eq!(r[18], [47.0, 48.0, 0.0, 49.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

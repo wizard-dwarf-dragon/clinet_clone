@@ -167,6 +167,8 @@ pub fn describe(b: &WowBatch<'_>) -> MaterialData {
         _ => EmissionMask::Full,
     };
     MaterialData {
+        // The feeder names it, once the renderer holds it.
+        base_color_texture: render_records::TextureHandle::NONE,
         blend,
         two_sided: b.two_sided,
         depth_write: !b.no_depth_write,

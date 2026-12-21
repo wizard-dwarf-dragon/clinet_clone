@@ -10,8 +10,10 @@
 //! geometry (shadows, occlusion, GI), never from a field. A field only describes the surface
 //! itself. [`MaterialData::indoors`] is the one exception, named and temporary.
 //!
-//! Not done (docs/architecture/ledger.md, row M3d): textures are not in the record yet; the caller
-//! passes them beside it.
+//! Not done (docs/architecture/ledger.md, row M3d): only a cutout names its texture here; the
+//! caller passes the others beside the record.
+
+use crate::TextureHandle;
 
 /// What a mesh's vertex colours mean.
 #[repr(u8)]
@@ -137,6 +139,9 @@ pub enum SecondLayer {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialData {
+    /// Its colour, and the shape a cutout is cut to. Sent only where the renderer needs it today:
+    /// a cutout's.
+    pub base_color_texture: TextureHandle,
     /// How it combines with the scene.
     pub blend: Blend,
     /// Drawn from both sides.
@@ -191,6 +196,7 @@ impl Default for MaterialData {
     /// A solid, lit, one-sided surface that writes and tests depth, in the scene's fog.
     fn default() -> Self {
         Self {
+            base_color_texture: TextureHandle::NONE,
             blend: Blend::Opaque,
             two_sided: false,
             depth_write: true,
