@@ -1,6 +1,6 @@
 # L3: the sun's and moon's own shadows (design)
 
-Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2. L3 builds the near map of
+Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2; section 10 (L3.3) is approved. L3 builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
 behind the rendering interface. The far map is L3b; rain and snow are L3c.
 
@@ -424,3 +424,150 @@ frame before, 5.82 ms after; the overlook at noon 7.83 ms before, 7.75 ms after.
 pyramid costs each surface about 0.1 to 0.2 ms more; keeping the slices saves more than that. The edge
 test (`near_map/tests.rs`) checks the softness against the body's width from 2 to 600 yards at every
 quality.
+
+## 10. L3.3, characters, leafy cards and the rest (approved 2026-12-21)
+
+Everything that still casts into the old map moves to the near map: characters and their mounts,
+the models drawn one by one (game objects, doors, distance-faded scenery, props in buildings) and
+the leafy cards. Then the old map and Bevy's shadow light are deleted, with every setting that
+steered them. After this step `sun_visibility` has one answer, the near map's.
+
+No call is added to the rendering interface. The step uses calls it already lists (section 3b of
+[renderer-interface.md](renderer-interface.md)) that the game has not used yet: `create_texture`,
+a material's base colour texture, and an instance's pose.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    WORLD[World<br/>ground, buildings, scenery]
+    UNITS["Units and objects<br/>characters, mounts,<br/>game objects, props"]
+    ANIM[Animation<br/>each rig's pose]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED["Renderer feeder<br/>NEW: models drawn one by one,<br/>leafy cards with their texture"]
+  end
+  subgraph View["View, Visual half"]
+    IF{{"«interface» Renderer<br/>no new calls; first use of<br/>create_texture, material texture,<br/>instance pose"}}
+    subgraph AD["Bevy adapter"]
+      TABLE[("World table, on the GPU<br/>NEW: textures, poses")]
+      KEEP[Slice keeper<br/>which slices are still true]
+      PICK["Picker, on the GPU<br/>NEW: two lists a slice,<br/>still things and movers"]
+      DRAW["Near map pass<br/>NEW: cutouts sample their texture,<br/>posed shapes are posed"]
+      STILL[("Kept picture<br/>still things, kept<br/>as in section 9")]
+      SHOWN[("Shown picture<br/>NEW: the kept picture<br/>with the movers on top")]
+      PYR[Pyramid pass]
+    end
+    Q["scene.wgsl: sun_visibility(point)<br/>the near map only"]
+    SURF[Every surface, water,<br/>fog, light shafts]
+  end
+  WORLD --> FEED
+  UNITS --> FEED
+  ANIM --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  TABLE --> PICK
+  KEEP --> PICK
+  PICK --> DRAW
+  TABLE --> DRAW
+  DRAW -- still things,<br/>only when untrue --> STILL
+  STILL -- copied, in a slice<br/>with a mover --> SHOWN
+  STILL -- a slice with<br/>no mover --> Q
+  DRAW -- movers, each frame --> SHOWN
+  SHOWN --> PYR
+  PYR --> SHOWN
+  SHOWN --> Q
+  SURF -- ask --> Q
+```
+
+- **Movers.** A mover is an instance with a pose, one whose material moves in the wind, or one
+  whose place changed in the last second. Movers are left out of the kept picture and drawn on top of a copy of it every frame, so a
+  walking crowd never makes a slice untrue. A mover that comes to rest is drawn into the kept
+  picture once, when its slice is next redrawn, and stops being drawn on top.
+- **Poses.** The posed shape is drawn in the pose the picture shows: the near map pass poses each
+  vertex from the instance's bones, as the model shader does. The pose names where the game has
+  already put those bones on the graphics card (decision 1 below).
+- **Wind.** Leaves cast in the pose the wind gives them, by the same law as the picture, so their
+  shadows sway with them (decision 3).
+- **Leafy cards and other cutouts** are cut to their texture's shape: the near map pass reads the
+  material's base colour texture and leaves out the see-through texels, as the picture does.
+- **The shown picture costs memory and a copy:** four more depth pictures the size of the kept ones,
+  one copy of each slice that holds a mover each frame, and that slice's pyramid built again. A
+  slice with no mover in it is not copied: its kept picture is shown.
+- **The near map goes into the GPU timer,** so the frame cost we measure includes it (section 9
+  found it outside).
+
+### One frame
+
+```mermaid
+sequenceDiagram
+  participant G as Game (feeder)
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant GPU as GPU
+  G->>I: update_instance: place, pose (only what moved or animated)
+  I->>A: the same calls
+  A->>A: note the changed boxes, sort movers from still things
+  A->>A: slice keeper: which kept pictures are untrue (section 9)
+  A->>GPU: run the picker: still list for slices to redraw, movers list for every slice
+  loop each slice whose kept picture is untrue
+    A->>GPU: draw the still things into the kept picture
+  end
+  loop each slice with a mover in it
+    A->>GPU: copy the kept picture into the shown picture
+    A->>GPU: draw the movers on top
+    A->>GPU: build the shown picture's pyramid
+  end
+  GPU->>GPU: draw the world: each point asks sun_visibility
+```
+
+### What changes hands
+
+```mermaid
+flowchart LR
+  subgraph B["Before L3.3"]
+    direction TB
+    B1[World table: ground,<br/>buildings, solid scenery]
+    B2[(Near map)]
+    B3[CPU copies of leafy cards,<br/>models drawn one by one,<br/>posed characters]
+    B4[("Old shadow map, Bevy's<br/>directional light, 80 yards")]
+    B1 --> B2
+    B3 --> B4
+  end
+  subgraph N["After L3.3"]
+    direction TB
+    N1[World table: everything<br/>that casts, with textures<br/>and poses]
+    N2[(Near map: kept<br/>and shown pictures)]
+    N1 --> N2
+  end
+  B == "old map, its copies and<br/>its settings deleted" ==> N
+```
+
+**Deleted in this step:** `shadow_core.rs`, `world_shadow.rs`, `character_shadow.rs`,
+`static_gx/shadow.rs`, the old map's half of `sun_visibility` and its fade at low sun, and the
+settings `worldShadows`, `characterShadows`, `worldShadowRate`, `characterShadowRate`,
+`shadowDistance` and `shadowFilter`. `sunShadows` stays, the one setting (rule 6). Ledger rows F4
+and L2 and leftovers row 6 close.
+
+### Where each part lives (planned)
+
+| In the diagram | In the code |
+|---|---|
+| Renderer feeder, models drawn one by one | `renderer-feeder/src/world.rs`, fed from `benilla-world/src/model_render.rs` and the rig palette |
+| Renderer feeder, leafy cards | `static_gx/feed.rs`, as for solid scenery, now with the card's texture |
+| World table: textures, poses | `world_table.rs`, `picker.rs` |
+| Picker: still things and movers | `picker.rs`, `picker.wgsl` |
+| Near map pass: cutouts, poses | `near_map.rs`, `near_map.wgsl` |
+| Kept and shown pictures, pyramid | `near_map.rs` (`NearMap`), `near_pyramid.wgsl` |
+| `sun_visibility`, the near map only | `scene.wgsl`, `shadow_hook.wgsl` |
+
+### Decided (the user, 2026-12-21)
+
+1. **A pose shares the memory.** The game already writes every rig's bones to the graphics card for
+   the model shader; the pose names where they are, as the mesh call does for shapes (decision (a),
+   section 6). No second copy. It carries a graphics-card place until the model renderer itself
+   moves behind the interface, as option A allows.
+2. **Camera-facing cards cast no shadow,** as before. They are left out of the world table's casters.
+3. **Leaves sway in their shadows,** with the wind. Every slice with trees in it holds movers, so we
+   measure the frame cost in a forest and in a city, against the build before.
