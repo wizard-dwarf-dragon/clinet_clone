@@ -6,7 +6,7 @@ use crate::world_table::WorldTable;
 use bevy::math::{Affine3A, Quat, Vec3};
 use render_records::{Blend, Bounds, CameraView, InstanceChange, InstanceData, MaterialData};
 
-fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+pub(crate) fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     use bevy::tasks::block_on;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = block_on(instance.request_adapter(&Default::default())).ok()?;
@@ -17,6 +17,9 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     }))
     .ok()
 }
+
+/// Every slice drawn.
+const ALL: u32 = (1 << SLICES) - 1;
 
 const LIE: Lie = Lie {
     stride: 12,
@@ -169,7 +172,15 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
     table.apply(world.take_changes());
     let mut picker = Picker::new(&device);
     let mut encoder = device.create_command_encoder(&Default::default());
-    assert!(!picker.encode(&mut table, slices, false, &device, &queue, &mut encoder));
+    assert!(!picker.encode(
+        &mut table,
+        slices,
+        ALL,
+        false,
+        &device,
+        &queue,
+        &mut encoder
+    ));
     let ids = shared.each_ref().map(Handle::id);
     table.settle(|id| {
         let second = id == ids[1];
@@ -182,7 +193,15 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         })
     });
     assert!(table.waiting.is_empty());
-    assert!(picker.encode(&mut table, slices, false, &device, &queue, &mut encoder));
+    assert!(picker.encode(
+        &mut table,
+        slices,
+        ALL,
+        false,
+        &device,
+        &queue,
+        &mut encoder
+    ));
     let read = |from: &wgpu::Buffer, encoder: &mut wgpu::CommandEncoder| {
         let to = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -292,7 +311,8 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         near: 0.1,
         view_distance: 300.0,
     };
-    let texels = 512.0;
+    // With its margin, a slice fills the 512 texels of the picture.
+    let texels = 512.0 / (1.0 + near_slices::MARGIN);
     let toward = Vec3::Y;
     let slices = near_slices::fit(&view, toward, texels);
     // One square, a yard to each side of its middle.
@@ -382,7 +402,15 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         }
         let mut encoder = device.create_command_encoder(&Default::default());
         let fresh = pass.follows_to_the_end();
-        assert!(picker.encode(&mut table, slices, fresh, &device, &queue, &mut encoder));
+        assert!(picker.encode(
+            &mut table,
+            slices,
+            ALL,
+            fresh,
+            &device,
+            &queue,
+            &mut encoder
+        ));
         let blocks = table.block_draws(|_| Some((vertices.clone(), indices.clone())));
         let lists = picker.lists(&table).unwrap();
         pass.encode(
@@ -390,6 +418,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             &blocks,
             &where_slices,
             &picture,
+            ALL,
             texels,
             &device,
             &mut encoder,
@@ -423,8 +452,8 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         let s = &slices[0];
         let height = |p: Vec3| {
             let on = |r: &[f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
-            let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * texels;
-            let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * texels;
+            let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * 512.0;
+            let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * 512.0;
             let depth = depths[y as usize * 512 + x as usize];
             // Back to yards above the ground.
             depth * (s.radius + s.reach) - s.radius - s.rows[2][3]

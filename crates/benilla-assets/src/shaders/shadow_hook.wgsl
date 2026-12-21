@@ -1,8 +1,8 @@
 #define_import_path benilla::shadow_hook
 
 // The near map's records and its one lookup (docs/architecture/l3-sun-shadows.md, step L3.2): how
-// much of the sun or the moon reaches a point, from the depth pictures the Bevy adapter draws
-// every frame. Surfaces never call this: they ask `scene::sun_visibility`, which holds the bindings.
+// much of the sun or the moon reaches a point, from the depth pictures the Bevy adapter keeps, each
+// with its pyramid in its smaller levels (section 9). Surfaces never call this: they ask `scene::sun_visibility`, which holds the bindings.
 //
 // The records match the adapter's `near_slices.rs` (`Slice`) and `near_map.rs` (`Shown`).
 
@@ -30,9 +30,12 @@ struct NearSlices {
 const NEAR_SLICES: u32 = 4u;
 // The last part of a slice, over which it hands over to the next.
 const HAND_OVER: f32 = 0.92;
-// The widest a soft edge is followed (texels to each side). A cost limit, not the softness: that
-// comes from the body's width and the distance.
-const WIDEST: f32 = 12.0;
+// How many texels a soft edge is averaged over in one slice before the next, coarser one takes over.
+// It chooses the picture that is read, never how soft an edge is: that is the body's width and the
+// distance alone.
+const BLEND: f32 = 4.0;
+// Cells of the pyramid read along each side when looking for what stands in the way.
+const CELLS: i32 = 4;
 // The least a surface may face the light (the cosine) and still be followed across the filter. Below
 // it the light on the surface is too little to see an edge by.
 const GRAZING: f32 = 0.05;
@@ -48,10 +51,13 @@ fn near_edge(s: NearSlice, at: vec3<f32>) -> f32 {
     return max(max(abs(at.x), abs(at.y)), -at.z) / s.radius;
 }
 
-// Sample `i` of `n`, spread evenly over a disc of radius 1 (a sunflower's seeds).
+// Sample `i` of `n` (a multiple of 4), spread evenly over a disc of radius 1: rings of four at even
+// angles, each ring turned on from the last. Four at even angles spread the same in every direction,
+// so an edge comes out as soft whichever way it runs; a lone spiral of a few seeds does not.
 fn near_seed(i: u32, n: u32) -> vec2<f32> {
-    let r = sqrt((f32(i) + 0.5) / f32(n));
-    let a = f32(i) * 2.3999632;
+    let ring = f32(i / 4u);
+    let r = sqrt((ring + 0.5) / f32(max(n / 4u, 1u)));
+    let a = f32(i % 4u) * 1.5707964 + ring * 2.3999632;
     return r * vec2<f32>(cos(a), sin(a));
 }
 
@@ -92,26 +98,33 @@ fn near_four(
     return lit;
 }
 
-// How much of the body reaches `p` by one slice: 1 all of it, 0 none. `n` is the surface's true normal,
-// or zero for a point in the air, which is asked once: it has no surface to soften an edge on.
-fn near_lit(
+// How much of the body reaches a point in the air: asked once, as it has no surface to soften an
+// edge on.
+fn near_air(
     s: NearSlice,
     layer: i32,
     p: vec3<f32>,
-    n: vec3<f32>,
-    width: f32,
     used: f32,
-    taps: u32,
     map: texture_depth_2d_array,
     compare: sampler_comparison,
 ) -> f32 {
-    let span = s.radius + s.reach;
-    if (dot(n, n) < 0.25) {
-        let at = near_place(s, p);
-        let uv = 0.5 * used * (vec2<f32>(1.0) + vec2<f32>(at.x, -at.y) / s.radius);
-        return textureSampleCompareLevel(map, compare, uv, layer, (at.z + s.radius) / span);
-    }
-    // The surface in the slice's own axes, taken on the side the light is on.
+    let at = near_place(s, p);
+    let uv = 0.5 * used * (vec2<f32>(1.0) + vec2<f32>(at.x, -at.y) / s.radius);
+    return textureSampleCompareLevel(map, compare, uv, layer,
+        (at.z + s.radius) / (s.radius + s.reach));
+}
+
+// A surface at a point, as one slice sees it.
+struct NearFace {
+    at: vec3<f32>,    // where it is asked
+    plane: vec2<f32>, // how its depth changes across the slice, so that a texel beside the point is
+                      // compared with the surface there
+    last: vec2<i32>,  // the last texel in use
+}
+
+// `n` is the surface's true normal.
+fn near_face(s: NearSlice, p: vec3<f32>, n: vec3<f32>) -> NearFace {
+    // The normal in the slice's own axes, taken on the side the light is on.
     var m = vec3<f32>(dot(s.across.xyz, n), dot(s.along.xyz, n), dot(s.toward.xyz, n));
     let side = select(-1.0, 1.0, m.z >= 0.0);
     m = m * side;
@@ -119,37 +132,69 @@ fn near_lit(
     // the surface's depth at that texel, so a quarter of one is enough; a wider step lets light in
     // under what stands close. Only a surface too edge-on to follow needs more.
     let off = s.texel * mix(2.0, 0.25, smoothstep(GRAZING, 2.0 * GRAZING, m.z));
-    let at = near_place(s, p + n * (side * off));
-    // The surface's own depth away from the point asked, so a sample beside it is compared with
-    // the surface there.
-    let plane = -m.xy / max(m.z, GRAZING);
-    let dims = vec2<f32>(textureDimensions(map));
-    let last = vec2<i32>(dims * used) - vec2<i32>(1);
+    var f: NearFace;
+    f.at = near_place(s, p + n * (side * off));
+    f.plane = -m.xy / max(m.z, GRAZING);
+    f.last = vec2<i32>(i32(round(2.0 * s.radius / s.texel)) - 1);
+    return f;
+}
 
-    // What stands in the way, and how far from the surface, on average.
-    let search = WIDEST * s.texel;
-    var distance = 0.0;
-    var found = 0.0;
-    for (var i = 0u; i < taps; i += 1u) {
-        let d = near_seed(i, taps) * search;
-        let c = clamp(vec2<i32>(near_texel(s, at.xy + d)), vec2<i32>(0), last);
-        let z = textureLoad(map, c, layer, 0) * span - s.radius;
-        let away = z - (at.z + dot(plane, near_middle(s, vec2<f32>(c)) - at.xy));
-        if (away > 0.0) {
-            distance += away;
-            found += 1.0;
+// Whether the light only grazes the surface: each texel is then stretched long across it.
+fn near_grazed(f: NearFace) -> bool {
+    return length(f.plane) > 0.5 / GRAZING;
+}
+
+// What covers part of the body as seen from the surface, within `look` (yd) of the point: the sum of
+// the distances (yd), how many cells hold something, and the farthest. `cone` is half the body's width
+// at one yard: a thing `away` covers part of the disc only if it stands within `cone * away` of the
+// line to its middle. Read from the pyramid level whose CELLS x CELLS cells span the look, each cell
+// the depth nearest the body in its square, compared with the highest the surface reaches there.
+fn near_in_the_way(
+    s: NearSlice,
+    layer: i32,
+    f: NearFace,
+    cone: f32,
+    look: f32,
+    map: texture_depth_2d_array,
+) -> vec3<f32> {
+    let span = s.radius + s.reach;
+    let top = i32(textureNumLevels(map)) - 1;
+    let level = clamp(i32(ceil(log2(max(2.0 * look / (f32(CELLS - 1) * s.texel), 1.0)))), 0, top);
+    let size = f32(1 << u32(level));
+    let half = 0.5 * size * s.texel;
+    let rise = half * (abs(f.plane.x) + abs(f.plane.y));
+    let last = min((f.last + vec2<i32>(i32(size))) >> vec2<u32>(u32(level)),
+        vec2<i32>(textureDimensions(map, level))) - vec2<i32>(1);
+    let start = vec2<i32>(floor(near_texel(s, f.at.xy) / size - 0.5 * f32(CELLS)));
+    var found = vec3<f32>(0.0);
+    for (var i = 0; i < CELLS * CELLS; i += 1) {
+        let c = clamp(start + vec2<i32>(i % CELLS, i / CELLS), vec2<i32>(0), last);
+        let d = near_middle(s, (vec2<f32>(c) + 0.5) * size - 0.5) - f.at.xy;
+        let away = textureLoad(map, c, layer, level) * span - s.radius - f.at.z - dot(f.plane, d) - rise;
+        // The nearest the square comes to the line; what a texel holds may stand half of one nearer.
+        let near = length(max(abs(d) - vec2<f32>(half), vec2<f32>(0.0)));
+        if (away > 0.0 && near <= cone * away + 0.5 * s.texel) {
+            found += vec3<f32>(away, 1.0, 0.0);
+            found.z = max(found.z, away);
         }
     }
-    if (found < 0.5) {
-        // Nothing near: a thin thing between the samples is still met by the point itself.
-        return near_four(s, layer, at, plane, at.xy, last, map);
-    }
-    // The soft edge: the body's disc as seen past what stands in the way.
-    let soft = clamp(0.5 * width * distance / found, s.texel, search);
+    return found;
+}
+
+// The share of the disc that is seen, `soft` (yd) its radius where it is cut off. The picture knows
+// nothing finer than a texel, so that much is always averaged, or its texels would show as steps.
+fn near_seen(
+    s: NearSlice,
+    layer: i32,
+    f: NearFace,
+    soft: f32,
+    taps: u32,
+    map: texture_depth_2d_array,
+) -> f32 {
+    let over = max(soft, s.texel);
     var lit = 0.0;
     for (var i = 0u; i < taps; i += 1u) {
-        let d = near_seed(i, taps) * soft;
-        lit += near_four(s, layer, at, plane, at.xy + d, last, map);
+        lit += near_four(s, layer, f.at, f.plane, f.at.xy + near_seed(i, taps) * over, f.last, map);
     }
     return lit / f32(taps);
 }

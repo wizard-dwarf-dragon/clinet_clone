@@ -1,6 +1,6 @@
 # L3: the sun's and moon's own shadows (design)
 
-Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8). L3 builds the near map of
+Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2. L3 builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
 behind the rendering interface. The far map is L3b; rain and snow are L3c.
 
@@ -83,8 +83,9 @@ sequenceDiagram
    both discs are at the horizon and give no direct light.
 3. **Edges soften with distance** from the body's real size (half a degree), by one law the
    torches join in L4. No tuned softness constant.
-4. **The near map is split into slices,** sharpest near the camera, and drawn whole every frame.
-   Until L3b it reaches the view distance, the far slices skipping objects too small to show.
+4. **The near map is split into slices,** sharpest near the camera. A slice is kept from frame to
+   frame and drawn again only when its picture is no longer true (section 9). Until L3b it reaches
+   the view distance, the far slices skipping objects too small to show.
 5. **Everything solid casts:** terrain, buildings, scenery, leafy cards cut to their leaf shape, and
    characters in the pose the picture shows. Objects behind the camera cast into view too.
 6. **One setting, `sunShadows`,** scales cost (map size, slices, filter). It is never an off switch.
@@ -315,3 +316,105 @@ flowchart LR
   the depth the surface itself has there, from the true direction of its face, so it needs to ask
   only a quarter of a texel off the surface. A wider margin, or pushing the casters back, lets light
   in under whatever stands close to a surface that the sun grazes.
+
+## 9. Finishing L3.2: keep each slice, and a depth pyramid (2026-12-21)
+
+Two problems with L3.2 as first built. **Frame time:** the picker and all four slices ran every
+frame, although almost nothing changes from one frame to the next. **Softness** (rule 3): an edge
+must be exactly as soft as the body's width at the distance of what stands in the way. A few random
+looks over a wide area missed distant casters, so their edges came out too sharp. Nothing new is
+added to the rendering interface.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph AD["Bevy adapter"]
+    TABLE[(World table, on the GPU)]
+    CH["What changed<br/>NEW<br/>the box of every object<br/>added, moved or removed"]
+    SL[Near slices<br/>which body is up,<br/>what the view needs]
+    KEEP["Slice keeper<br/>NEW<br/>which slices are still true"]
+    PICK[Picker, on the GPU<br/>only the slices to redraw]
+    LIST[(Draw lists)]
+    DRAW[Near map pass<br/>only the slices to redraw]
+    PYR["Pyramid pass<br/>NEW<br/>after each slice drawn"]
+    NEAR[("Near map<br/>4 depth pictures, each with<br/>its pyramid as smaller levels")]
+  end
+  Q["scene.wgsl: sun_visibility(point)<br/>looks for what stands in the way<br/>level by level"]
+  TABLE --> CH
+  CH --> KEEP
+  SL --> KEEP
+  KEEP -- slices to redraw --> PICK
+  TABLE --> PICK
+  PICK --> LIST
+  LIST --> DRAW
+  KEEP -- slices to redraw --> DRAW
+  DRAW --> NEAR
+  NEAR --> PYR
+  PYR --> NEAR
+  NEAR --> Q
+  KEEP -- where each slice is --> Q
+```
+
+### One frame
+
+```mermaid
+sequenceDiagram
+  participant A as Bevy adapter
+  participant K as Slice keeper
+  participant GPU as GPU
+  A->>A: take the frame's changes, note the box of each object that changed
+  A->>K: what the view needs, the body's direction, the changed boxes
+  loop each of the 4 slices
+    K->>K: redraw it if the view has left its box,<br/>something changed inside it, the setting changed,<br/>or the body moved on (one such slice a frame)
+  end
+  alt any slice to redraw
+    A->>GPU: run the picker for those slices
+    loop each slice to redraw
+      A->>GPU: draw its depth picture (one command per memory block)
+      A->>GPU: build its pyramid, level by level
+    end
+  end
+  GPU->>GPU: draw the world: each point asks sun_visibility
+```
+
+### How a point finds what stands in the way
+
+```mermaid
+flowchart TB
+  P[A point on a surface,<br/>in its finest slice] --> W["1. The widest look: as wide as the body's disc<br/>could be at the far end of the map.<br/>Read 4 x 4 cells of the pyramid level of that size"]
+  W --> F{Anything<br/>in the way?}
+  F -- no --> H[Read the point itself:<br/>a thin thing is still met]
+  F -- yes --> N["2. The look again, only as wide as the disc<br/>at the farthest thing found: 4 x 4 cells of a finer level.<br/>The average distance of what is in the way"]
+  N --> S["Softness = the body's width at that distance"]
+  S --> B["Average the slice where the softness<br/>spans a few texels, over the body's disc"]
+```
+
+- **A pyramid level** keeps, for each cell, the depth nearest the body of the 2 x 2 cells below it.
+  A cell says at once whether anything in it could stand in the way, at any size. It is built only
+  when its slice is drawn, so a kept slice costs nothing.
+- **Kept slices are a little larger than the view needs** (one eighth on each side), with the same
+  texel. The picture is that much larger, so the shadows look the same and the camera can move
+  inside the box before the slice must be redrawn.
+- **A slice is never shown untrue.** If the view has left its box or something changed in it, it is
+  redrawn in the same frame. Only the body's slow move is spread out, one slice a frame.
+- **The softness comes from the calculation alone.** The pyramid level and the slice only choose
+  which picture is read. The last average is at least one texel wide: the picture knows nothing
+  finer.
+
+### Where each part lives
+
+| In the diagram | In the code |
+|---|---|
+| What changed | `picker.rs`: `Table` notes the box of each object it adds, moves or removes |
+| Slice keeper | `near_slices.rs`: `SliceKeeper` |
+| Picker, only the slices to redraw | `picker.rs`, `picker.wgsl` (`Pick.redraw`) |
+| Near map pass, Pyramid pass | `near_map.rs` (`NearMapPass`), `near_map.wgsl`, `near_pyramid.wgsl` |
+| Near map with its pyramid | `near_map.rs` (`NearMap`): the depth picture's smaller levels |
+| Looking for what stands in the way | `scene.wgsl` (`near_lit`), `shadow_hook.wgsl` (`near_in_the_way`, `near_seen`) |
+
+**Measured (2026-12-21, 1600 x 900, camera still, three alternating runs each):** Stormwind 6.52 ms a
+frame before, 5.82 ms after; the overlook at noon 7.83 ms before, 7.75 ms after. The search over the
+pyramid costs each surface about 0.1 to 0.2 ms more; keeping the slices saves more than that. The edge
+test (`near_map/tests.rs`) checks the softness against the body's width from 2 to 600 yards at every
+quality.

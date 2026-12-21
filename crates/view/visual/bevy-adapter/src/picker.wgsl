@@ -40,7 +40,8 @@ struct Pick {
     blocks: u32,
     // Room for draws in each slice.
     room: u32,
-    unused: u32,
+    // Which slices to pick for: bit i for slice i. The others keep their pictures.
+    redraw: u32,
     slices: array<Slice, 4>,
 }
 
@@ -63,7 +64,7 @@ struct Draw {
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= pick.instances {
+    if id.x >= pick.instances || ((pick.redraw >> id.y) & 1u) == 0u {
         return;
     }
     let object = instances[id.x];

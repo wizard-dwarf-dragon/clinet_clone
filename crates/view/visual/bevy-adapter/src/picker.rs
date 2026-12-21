@@ -23,10 +23,11 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use render_records::{CameraView, SkySource};
 use renderer::{CallCounts, MeshData, Meter};
 
 use crate::near_map::{BlockDraws, Lie, Lists, NearMap, NearMapPass, Shown};
-use crate::near_slices::{self, Body, Quality, Slice, SLICES};
+use crate::near_slices::{self, Body, Quality, Region, Slice, SliceKeeper, SLICES};
 use crate::world_table::{Changes, Held, InstanceRow};
 use crate::{Inbox, SceneLight};
 
@@ -50,7 +51,8 @@ struct Pick {
     instances: u32,
     blocks: u32,
     room: u32,
-    unused: u32,
+    /// Which slices to pick for: bit `i` for slice `i`.
+    redraw: u32,
     slices: [Slice; SLICES],
 }
 
@@ -169,6 +171,8 @@ struct Table {
     stale: bool,
     /// Draws each slice has room for: every object that could be drawn.
     room: u32,
+    /// The boxes of the objects added, moved or taken away since the slice keeper last asked.
+    changed: Vec<Region>,
 }
 
 impl Default for Table {
@@ -183,6 +187,7 @@ impl Default for Table {
             blocks: Vec::new(),
             stale: false,
             room: 0,
+            changed: Vec::new(),
         }
     }
 }
@@ -190,6 +195,22 @@ impl Default for Table {
 impl Table {
     fn apply(&mut self, changes: Changes) {
         self.stale |= !changes.meshes.is_empty() || !changes.instances.is_empty();
+        // Where something leaves or changes, while the rows still say what was drawn there.
+        let meshes: BTreeSet<u32> = changes.meshes.iter().map(|(i, _)| *i).collect();
+        let materials: BTreeSet<u32> = changes
+            .materials
+            .iter()
+            .filter(|(i, casts)| self.materials.rows.get(*i as usize) != Some(casts))
+            .map(|(i, _)| *i)
+            .collect();
+        self.note_users(|row| meshes.contains(&row.mesh) || materials.contains(&row.material));
+        for (i, row) in &changes.instances {
+            if let Some(old) = self.instances.rows.get(*i as usize).copied() {
+                if old != *row {
+                    self.note(&old);
+                }
+            }
+        }
         for (i, shape) in changes.meshes {
             // Until it is found on the graphics card, its row says there is nothing to draw.
             self.meshes.set(i, MeshRow::default());
@@ -208,8 +229,56 @@ impl Table {
             self.materials.set(i, casts);
         }
         for (i, row) in changes.instances {
+            if self.instances.rows.get(i as usize) != Some(&row) {
+                self.note(&row);
+            }
             self.instances.set(i, row);
         }
+        // A material that now casts, or casts no more, changes what its users draw.
+        self.note_users(|row| materials.contains(&row.material));
+    }
+
+    /// Notes the box of an object that is drawn, as its row says.
+    fn note(&mut self, row: &InstanceRow) {
+        if let Some(region) = self.region(row) {
+            self.changed.push(region);
+        }
+    }
+
+    /// Notes the box of every drawn object whose row `uses` names.
+    fn note_users(&mut self, uses: impl Fn(&InstanceRow) -> bool) {
+        let found: Vec<Region> = (self.instances.rows.iter())
+            .filter(|row| uses(row))
+            .filter_map(|row| self.region(row))
+            .collect();
+        self.changed.extend(found);
+    }
+
+    /// An object's box in the world, as `picker.wgsl` takes it; `None` when it is hidden or its shape
+    /// is not on the graphics card, so it draws nothing.
+    fn region(&self, row: &InstanceRow) -> Option<Region> {
+        let mesh = self.meshes.rows.get(row.mesh as usize)?;
+        if row.visible == 0 || mesh.index_count == 0 {
+            return None;
+        }
+        let (low, high) = (Vec3::from_array(mesh.low), Vec3::from_array(mesh.high));
+        let middle = (0.5 * (low + high)).extend(1.0);
+        let half = 0.5 * (high - low);
+        let rows = row.placement.map(Vec4::from_array);
+        let column = |c: usize| Vec3::new(rows[0][c], rows[1][c], rows[2][c]);
+        Some(Region {
+            centre: Vec3::new(
+                rows[0].dot(middle),
+                rows[1].dot(middle),
+                rows[2].dot(middle),
+            ),
+            sides: [half.x * column(0), half.y * column(1), half.z * column(2)],
+        })
+    }
+
+    /// The boxes noted since the last time.
+    fn take_changed(&mut self) -> Vec<Region> {
+        std::mem::take(&mut self.changed)
     }
 
     /// Looks for the waiting shapes on the graphics card, then shares out the room for draws.
@@ -223,6 +292,7 @@ impl Table {
                 found.push((i, p));
             }
         }
+        let shown: BTreeSet<u32> = found.iter().map(|(i, _)| *i).collect();
         for (i, p) in found {
             self.waiting.remove(&i);
             self.stale = true;
@@ -247,6 +317,10 @@ impl Table {
                     unused: [0; 2],
                 },
             );
+        }
+        // Their objects now draw.
+        if !shown.is_empty() {
+            self.note_users(|row| shown.contains(&row.mesh));
         }
         if std::mem::take(&mut self.stale) {
             self.share_room();
@@ -358,12 +432,13 @@ impl Picker {
         }
     }
 
-    /// Writes into `encoder` the work that fills each slice's draw list, which with `fresh` holds
-    /// nothing else. `false` when there is nothing to pick from.
+    /// Writes into `encoder` the work that fills the draw list of each slice in `redraw` (bit `i` for
+    /// slice `i`), which with `fresh` holds nothing else. `false` when there is nothing to pick from.
     fn encode(
         &mut self,
         table: &mut Table,
         slices: [Slice; SLICES],
+        redraw: u32,
         fresh: bool,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -381,11 +456,14 @@ impl Picker {
         if table.room == 0 {
             return false;
         }
+        if redraw == 0 {
+            return true;
+        }
         let pick = Pick {
             instances,
             blocks,
             room: table.room,
-            unused: 0,
+            redraw,
             slices,
         };
         queue.write_buffer(&self.pick, 0, bytemuck::bytes_of(&pick));
@@ -476,8 +554,10 @@ pub(crate) struct GpuWorld {
     body: Option<(Body, Vec3)>,
     /// Where the camera stands.
     eye: [f32; 3],
-    /// What this frame's map shows.
-    shown: Option<(Shown, Quality)>,
+    /// What this frame's map is asked to show: the camera, the body and its light, the quality.
+    wanted: Option<Wanted>,
+    /// Which slices are still true from earlier frames.
+    keeper: SliceKeeper,
     /// The counts did not add up, and it has been said.
     told: bool,
     /// `WOW_WORLD_TABLE=1`: print the table and the picks every [`READOUT_FRAMES`].
@@ -487,6 +567,15 @@ pub(crate) struct GpuWorld {
 }
 
 const READOUT_FRAMES: u32 = 120;
+
+/// What a frame's map is asked to show.
+struct Wanted {
+    view: CameraView,
+    body: Body,
+    toward: Vec3,
+    source: SkySource,
+    quality: Quality,
+}
 
 /// Adds the table and the picker to Bevy's render world; a program without one has no graphics
 /// card to keep them on.
@@ -504,7 +593,8 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             cannot: false,
             body: None,
             eye: [0.0; 3],
-            shown: None,
+            wanted: None,
+            keeper: SliceKeeper::default(),
             told: false,
             readout: std::env::var_os("WOW_WORLD_TABLE").is_some(),
             frame: 0,
@@ -535,17 +625,15 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     w.body =
         near_slices::body_up(&light.sun, &light.moon).map(|now| near_slices::steady(w.body, now));
     w.eye = view.as_ref().map_or(w.eye, |v| v.position);
-    w.shown = view.zip(w.body).map(|(v, (body, toward))| {
-        let quality = Quality::of(light.sun_shadows);
-        let slices = near_slices::fit(&v, toward, quality.texels);
-        let source = match body {
-            Body::Sun => &light.sun,
-            Body::Moon => &light.moon,
-        };
-        (
-            Shown::new(slices, v.position, body, source, quality),
-            quality,
-        )
+    w.wanted = view.zip(w.body).map(|(view, (body, toward))| Wanted {
+        view,
+        body,
+        toward,
+        source: match body {
+            Body::Sun => light.sun,
+            Body::Moon => light.moon,
+        },
+        quality: Quality::of(light.sun_shadows),
     });
     let Some(counted) = w.meter.as_ref().map(|m| expected(&m.counts())) else {
         return;
@@ -632,18 +720,46 @@ fn pick(
         ..default()
     };
     let say = |shown: &Shown| queue.write_buffer(&map.slices, 0, bytemuck::bytes_of(shown));
-    let (Some((shown, quality)), Some(near_map), Some(picture)) =
-        (w.shown, w.near_map.as_mut(), images.get(&map.depth))
-    else {
+    let changed = w.table.take_changed();
+    let (Some(wanted), Some(near_map), Some(picture)) = (
+        w.wanted.as_ref(),
+        w.near_map.as_mut(),
+        images.get(&map.depth),
+    ) else {
+        w.keeper.forget();
         say(&nothing);
         return;
     };
+    let quality = wanted.quality;
+    let (slices, redraw) = w.keeper.keep(
+        &wanted.view,
+        wanted.body,
+        wanted.toward,
+        quality.texels,
+        &changed,
+    );
+    let shown = Shown::new(
+        slices,
+        wanted.view.position,
+        wanted.body,
+        &wanted.source,
+        quality,
+    );
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
     let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("world_table_picker"),
     });
     let fresh = near_map.follows_to_the_end();
-    if !picker.encode(&mut w.table, shown.slices, fresh, gpu, &queue, &mut encoder) {
+    if !picker.encode(
+        &mut w.table,
+        slices,
+        redraw,
+        fresh,
+        gpu,
+        &queue,
+        &mut encoder,
+    ) {
+        w.keeper.forget();
         say(&nothing);
         return;
     }
@@ -660,6 +776,7 @@ fn pick(
             &blocks,
             &map.slices,
             &picture.texture,
+            redraw,
             quality.texels,
             gpu,
             &mut encoder,
@@ -711,4 +828,4 @@ fn copy_counts(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

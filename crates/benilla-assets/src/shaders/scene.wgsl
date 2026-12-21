@@ -161,6 +161,42 @@ fn unit_sun_visibility(p: vec3<f32>, n: vec3<f32>, place: vec3<f32>) -> vec2<f32
     return near_visibility(p, n) * old_visibility(at, p, vec3<f32>(0.0, 1.0, 0.0));
 }
 
+// How much of the body reaches `p`, whose finest slice is `first`: 1 all of it, 0 none. An edge is as
+// soft as the body is wide at the distance of what stands in the way, no more and no less
+// (l3-sun-shadows.md, section 9). Each slice holds the ones before it, so a wide edge is read from a
+// coarser one.
+fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let taps = near_slices.taps;
+    if (dot(n, n) < 0.25) {
+        return shadow_hook::near_air(near_slices.slices[first], i32(first), p, near_slices.used,
+            near_map, shadow_sampler);
+    }
+    let cone = 0.5 * near_slices.width;
+    var s = near_slices.slices[first];
+    var face = shadow_hook::near_face(s, p, n);
+    // First as wide as the disc could be at the far end of the map, then only as wide as it is at the
+    // farthest thing found there.
+    let widest = shadow_hook::near_in_the_way(s, i32(first), face, cone, cone * (s.reach + s.radius),
+        near_map);
+    var soft = 0.0;
+    if (widest.y > 0.0) {
+        let found = shadow_hook::near_in_the_way(s, i32(first), face, cone, cone * widest.z, near_map);
+        soft = cone * found.x / max(found.y, 1.0);
+    }
+    // Nothing found: a thin thing between the cells is still met at the point itself.
+    var i = first;
+    while (i < shadow_hook::NEAR_SLICES - 1u && soft > shadow_hook::BLEND * near_slices.slices[i].texel) {
+        i += 1u;
+    }
+    if (i != first) {
+        s = near_slices.slices[i];
+        face = shadow_hook::near_face(s, p, n);
+    }
+    // A single texel is averaged with few samples where the surface does not stretch it.
+    let small = soft <= s.texel && !shadow_hook::near_grazed(face);
+    return shadow_hook::near_seen(s, i32(i), face, soft, select(taps, min(taps, 4u), small), near_map);
+}
+
 fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     let body = near_slices.body;
     if (body == 0u || blob.frame.world.x < 0.5) {
@@ -175,8 +211,7 @@ fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
         if (edge >= 1.0) {
             continue;
         }
-        let here = shadow_hook::near_lit(s, i32(i), p, n, near_slices.width, near_slices.used,
-            near_slices.taps, near_map, shadow_sampler);
+        let here = near_lit(i, p, n);
         let next = smoothstep(shadow_hook::HAND_OVER, 1.0, edge);
         lit -= (1.0 - here) * share * (1.0 - next);
         share *= next;

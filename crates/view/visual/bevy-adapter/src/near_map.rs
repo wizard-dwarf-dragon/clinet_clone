@@ -1,10 +1,11 @@
 //! The near map: the depth of the world as seen from the sun or the moon, one picture for each
-//! slice, drawn whole every frame from the picker's lists (docs/architecture/l3-sun-shadows.md,
-//! step L3.2).
+//! slice, drawn from the picker's lists whenever the slice keeper finds a slice no longer true
+//! (docs/architecture/l3-sun-shadows.md, step L3.2 and section 9).
 //!
 //! The processor sends one draw command for each slice and block of memory; which objects it draws,
-//! and how many, the graphics card reads from the list it wrote itself. Shaders read the pictures
-//! and [`Shown`] through `benilla::scene`'s `sun_visibility`.
+//! and how many, the graphics card reads from the list it wrote itself. Each slice drawn then gets
+//! its pyramid, in the picture's smaller levels. Shaders read the pictures and [`Shown`] through
+//! `benilla::scene`'s `sun_visibility`.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageCompareFunction, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -15,14 +16,15 @@ use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::RenderDevice;
 use render_records::SkySource;
 
-use crate::near_slices::{Body, Quality, Slice, MOST_TEXELS, SLICES};
+use crate::near_slices::{Body, Quality, Slice, LEVELS, MARGIN, PICTURE_TEXELS, SLICES};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// What a shader needs to ask the near map: made once at start-up and bound by every surface.
 #[derive(Resource, Clone, ExtractResource)]
 pub struct NearMap {
-    /// The depth pictures, one layer a slice. Greater is nearer the body; its sampler compares.
+    /// The depth pictures, one layer a slice, each with its pyramid as the smaller levels. Greater is
+    /// nearer the body; its sampler compares.
     pub depth: Handle<Image>,
     /// Where each slice is and which body it holds ([`Shown`]), rewritten in place every frame.
     pub slices: Buffer,
@@ -59,7 +61,7 @@ impl Shown {
             eye,
             body: body as u32,
             width: 2.0 * (source.angular_size * 0.5).to_radians().tan(),
-            used: quality.texels / MOST_TEXELS,
+            used: quality.texels * (1.0 + MARGIN) / PICTURE_TEXELS,
             taps: quality.taps,
             unused: 0,
         }
@@ -75,7 +77,7 @@ pub(crate) fn make(
     let (Some(device), Some(mut images)) = (device, images) else {
         return;
     };
-    let edge = MOST_TEXELS as u32;
+    let edge = PICTURE_TEXELS as u32;
     commands.insert_resource(NearMap {
         depth: images.add(Image {
             data: None,
@@ -86,7 +88,7 @@ pub(crate) fn make(
                     height: edge,
                     depth_or_array_layers: SLICES as u32,
                 },
-                mip_level_count: 1,
+                mip_level_count: LEVELS,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
@@ -157,6 +159,7 @@ pub(crate) struct NearMapPass {
     /// The card can read how many draws a list holds; without it the list is followed to its end,
     /// past entries that draw nothing.
     counted: bool,
+    pyramid: Pyramid,
 }
 
 impl NearMapPass {
@@ -220,6 +223,7 @@ impl NearMapPass {
             counted: device
                 .features()
                 .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
+            pyramid: Pyramid::new(device),
         })
     }
 
@@ -234,13 +238,16 @@ impl NearMapPass {
         self.counted = false;
     }
 
-    /// Draws every slice of `picture` into `encoder`.
+    /// Draws each slice of `picture` in `redraw` (bit `i` for slice `i`) into `encoder`, then its
+    /// pyramid; `texels` is what a slice needs at this quality.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         lists: &Lists,
         blocks: &[BlockDraws],
         slices: &wgpu::Buffer,
         picture: &wgpu::Texture,
+        redraw: u32,
         texels: f32,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -273,14 +280,10 @@ impl NearMapPass {
                 },
             ],
         });
-        for slice in 0..SLICES as u32 {
-            let view = picture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("near_map_slice"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: slice,
-                array_layer_count: Some(1),
-                ..Default::default()
-            });
+        // A slice is drawn with its margin, at the same texel.
+        let used = texels * (1.0 + MARGIN);
+        for slice in (0..SLICES as u32).filter(|i| redraw & (1 << i) != 0) {
+            let view = level_view(picture, slice, 0);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("near_map"),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -293,7 +296,7 @@ impl NearMapPass {
                 }),
                 ..Default::default()
             });
-            pass.set_viewport(0.0, 0.0, texels, texels, 0.0, 1.0);
+            pass.set_viewport(0.0, 0.0, used, used, 0.0, 1.0);
             pass.set_bind_group(0, &group, &[slice * self.number_step]);
             for block in blocks.iter().filter(|b| b.room > 0) {
                 pass.set_pipeline(&self.pipelines[&block.lie]);
@@ -313,6 +316,8 @@ impl NearMapPass {
                     pass.multi_draw_indexed_indirect(lists.draws, first, block.room);
                 }
             }
+            drop(pass);
+            self.pyramid.encode(picture, slice, used, device, encoder);
         }
     }
 
@@ -353,3 +358,105 @@ impl NearMapPass {
         })
     }
 }
+
+/// One level of one slice's picture, as a picture of its own.
+fn level_view(picture: &wgpu::Texture, slice: u32, level: u32) -> wgpu::TextureView {
+    picture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("near_map_slice"),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        base_array_layer: slice,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
+}
+
+/// The program that builds a slice's pyramid: each level the depth nearest the body of the 2 x 2
+/// texels below it (`near_pyramid.wgsl`).
+pub(crate) struct Pyramid {
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl Pyramid {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("near_pyramid"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("near_pyramid.wgsl").into()),
+        });
+        Self {
+            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("near_pyramid"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Always,
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview: None,
+                cache: None,
+            }),
+        }
+    }
+
+    /// Builds the pyramid of `slice` in `picture`, whose first `used` texels a side are drawn.
+    pub fn encode(
+        &self,
+        picture: &wgpu::Texture,
+        slice: u32,
+        used: f32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        for level in 1..picture.mip_level_count() {
+            let below = level_view(picture, slice, level - 1);
+            let here = level_view(picture, slice, level);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("near_pyramid"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&below),
+                }],
+            });
+            let side = (picture.width() >> level).max(1);
+            // The part drawn, and the texel that takes in what is left over below it.
+            let drawn = ((used / (1u32 << level) as f32).ceil() as u32 + 1).min(side);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("near_pyramid"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &here,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_viewport(0.0, 0.0, drawn as f32, drawn as f32, 0.0, 1.0);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
