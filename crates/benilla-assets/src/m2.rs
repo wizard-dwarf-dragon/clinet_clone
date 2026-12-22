@@ -275,6 +275,22 @@ pub struct SpellLightInfo {
     pub onset: f32,
 }
 
+/// A flame's texture, whose colours its light takes. `None` where the client ships none: the flame
+/// is then its tint alone.
+async fn read_flame(
+    ctx: &mut LoadContext<'_>,
+    texture: Option<&str>,
+) -> Option<formats::FlamePicture> {
+    let url = crate::texture_url(texture?, (true, true));
+    let bytes = ctx.read_asset_bytes(url).await.ok()?;
+    let (width, height, rgba) = formats::blp_to_rgba(&bytes).ok()?;
+    Some(formats::FlamePicture {
+        width,
+        height,
+        rgba,
+    })
+}
+
 /// Bevy [`AssetLoader`] decoding `*.m2` → [`M2Model`].
 #[derive(Default, TypePath)]
 pub struct M2ModelLoader {
@@ -475,6 +491,16 @@ impl AssetLoader for M2ModelLoader {
             // is flagged ([`ModelLight::spell`]) so the PLACED lanes can keep refusing it exactly
             // as they do today — only the entity lanes, which reap a light with its effect, take
             // one.
+            let fire = formats::synthesize_fire_light(&path, emitters.iter().map(|e| &e.def));
+            let fire = match fire {
+                Some(fire) => {
+                    let def = &emitters[fire.emitter].def;
+                    let picture = read_flame(ctx, def.texture.as_deref()).await;
+                    let color = formats::flame_color(def, picture.as_ref());
+                    Some((fire, color))
+                }
+                None => None,
+            };
             let synth = formats::synthesize_spell_light(&path, emitters.iter().map(|e| &e.def))
                 .map(|fx| {
                     let src = &emitters[fx.emitter].def;
@@ -494,19 +520,10 @@ impl AssetLoader for M2ModelLoader {
                     )
                 })
                 .or_else(|| {
-                    formats::synthesize_fire_light(&path, emitters.iter().map(|e| &e.def)).map(
-                        |fire| {
-                            let src = &emitters[fire.emitter].def;
-                            (
-                                src.position,
-                                src.bone,
-                                fire.color,
-                                fire.intensity,
-                                true,
-                                None,
-                            )
-                        },
-                    )
+                    fire.map(|(fire, color)| {
+                        let src = &emitters[fire.emitter].def;
+                        (src.position, src.bone, color, fire.intensity, true, None)
+                    })
                 })
                 .or_else(|| {
                     // MONKEY (lamp lights): a lamppost/lantern/chandelier authors NO particle emitter

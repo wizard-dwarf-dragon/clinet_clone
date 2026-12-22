@@ -346,9 +346,16 @@ pub fn m2firescan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
                     e.position[0], e.position[1], e.position[2],
                     e.bone,
                 );
+                let picture = (e.texture.as_deref())
+                    .and_then(|t| formats::read_texture_rgba(chain, t).ok())
+                    .map(|(width, height, rgba)| formats::FlamePicture {
+                        width,
+                        height,
+                        rgba,
+                    });
                 (
                     formats::LightRoute::Flame,
-                    fire.color,
+                    formats::flame_color(e, picture.as_ref()),
                     fire.intensity,
                     fire.bucket,
                     detail,

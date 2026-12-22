@@ -1089,6 +1089,77 @@ fn no_leaf_goes_farther_than_the_widest_sway() {
     );
 }
 
+/// Haze in front of a fire has the fire's own colour, however strong the fire: over black it is the
+/// lamp's hue, and over a dark log it adds the same light (docs/architecture/fire-light.md).
+#[test]
+fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    const ASKED: usize = 64;
+    let law = include_str!("../../../../../benilla-assets/src/shaders/light_hook.wgsl")
+        .replace("#define_import_path benilla::light_hook", "");
+    // The burning wood pile of the Kharanos inn, from a spark to far past any fire.
+    let ask = "
+@group(0) @binding(0) var<storage, read_write> hue: array<vec4<f32>>;
+@compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let strength = exp2(f32(id.x) * 0.25 - 8.0);
+    let light = point_intensity(vec3(1.0, 0.295, 0.04) * strength) * 0.01;
+    let log = vec3(0.14, 0.13, 0.12);
+    let over_black = srgb_to_linear(add_light(vec3(0.0), light));
+    let over_log = srgb_to_linear(add_light(log, light)) - srgb_to_linear(log);
+    hue[id.x] = vec4(over_black.gb / over_black.r, length(over_log - light) / length(light), over_black.r);
+}";
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(format!("{law}{ask}").into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("ask"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let zero = vec![0u8; ASKED * 16];
+    let hue = hold(
+        &device,
+        &queue,
+        &zero,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let out = hold(&device, &queue, &zero, wgpu::BufferUsages::MAP_READ);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: hue.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&hue, 0, &out, 0, hue.size());
+    queue.submit([encoder.finish()]);
+    let linear = |x: f32| ((x + 0.055) / 1.055).powf(2.4);
+    let (green, blue) = (linear(0.295), 0.04 / 12.92);
+    let mut before = 0.0;
+    for (i, h) in read_back(&device, &out).chunks(4).enumerate() {
+        assert!((h[0] / green - 1.0).abs() < 0.01, "{i}: green {}", h[0]);
+        assert!((h[1] / blue - 1.0).abs() < 0.02, "{i}: blue {}", h[1]);
+        assert!(h[2] < 0.02, "{i}: over a log {}", h[2]);
+        assert!(h[3] > before, "{i}: a stronger fire, brighter haze");
+        before = h[3];
+    }
+}
+
 /// A square hangs over flat ground, posed by a bone that carries it three yards aside. It is a mover
 /// from the start: the kept picture never holds it, and the shown one has it where the bone puts it,
 /// though the box of its unposed shape is somewhere else.

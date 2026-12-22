@@ -156,7 +156,11 @@ fn wow_effect_wgsl_compiles() {
 fn the_air_shaders_compile() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benilla-app/src");
     check_at(&app.join("volumetric_light.wgsl"), 1, &[&["VL_MARCH"]]);
-    check_at(&app.join("froxel.wgsl"), 1, &[&["FROXEL_SOLVE"]]);
+    check_at(
+        &app.join("froxel.wgsl"),
+        1,
+        &[&["FROXEL_SOLVE"], &["FROXEL_COMPOSITE"]],
+    );
     // The fog pass keeps its shader in its Rust file, as one raw string.
     let path = app.join("volumetric_fog.rs");
     let code = std::fs::read_to_string(&path).expect("the fog pass");

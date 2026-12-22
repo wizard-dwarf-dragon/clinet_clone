@@ -136,9 +136,9 @@ struct FogView {
     mf_fog1: Vec4,
     mf_fog2: Vec4,
     mf_fog3: Vec4,
-    // MONKEY (lampfog): count + strength, followed by 32 resolved point-table rows. Colour already
-    // includes intensity, flame flicker and (for synthesised fire) fireLightGain. `z` is
-    // unused; `w` is the sea-plane flag.
+    // MONKEY (lampfog): count + the fade by day, followed by 32 resolved point-table rows. Colour already
+    // includes intensity, flame flicker and (for synthesised fire) fireLightGain. `z` is the
+    // air's extinction a yard; `w` is the sea-plane flag.
     lamp_meta: Vec4,
     // GFX (froxel volumetrics): x = the volume's near bound (yd), y = its far bound, z = how dark
     // fully shadowed air leaves the haze colour, w = 1 when a volume is bound and solved.
@@ -227,11 +227,10 @@ pub(crate) fn density(minute: f32, weather: f32, indoors: bool) -> f32 {
     0.004 * (1.0 + dawn * 1.5 + weather.clamp(0.0, 1.0) * 2.0) * if indoors { 0.18 } else { 1.0 }
 }
 
-// MONKEY (lampfog): independent near-field haze floor. Full daylight is exactly zero; weather
-// only strengthens an already-night-time halo, and interiors keep a restrained local version.
-pub(crate) fn lamp_haze_strength(sun_height: f32, weather: f32, indoors: bool) -> f32 {
-    let daylight = ((sun_height + 0.02) / 0.15).clamp(0.0, 1.0);
-    (1.0 - daylight) * (0.8 + 1.2 * weather.clamp(0.0, 1.0)) * if indoors { 0.55 } else { 1.0 }
+/// The haze in lamplight fades out as the sun rises: 0 by day, 1 at night. How bright it is comes
+/// from the lamp's intensity and the air's extinction alone, in a room as outdoors.
+pub(crate) fn lamp_haze_by_night(sun_height: f32) -> f32 {
+    1.0 - ((sun_height + 0.02) / 0.15).clamp(0.0, 1.0)
 }
 
 // MONKEY (lampfog): pick from the exact CPU mirror of the packed point table. A sphere test keeps
@@ -346,12 +345,11 @@ fn update_fog(
             .sky_density
             .max(weather.effect_density)
             .clamp(0.0, 1.0);
-        // Exact zero by day is both the intended look and the A/B invariant. At night a constant
-        // floor makes nearby halos survive the zone haze's ten-yard dead zone; rain/fog raises it.
+        // Exactly zero by day. Rain and fog thicken the air itself (`extinction`).
         let lamp_strength = if lamp_tier == 0 {
             0.0
         } else {
-            lamp_haze_strength(sun.y, weather_amount, interior.0.is_some())
+            lamp_haze_by_night(sun.y)
         };
         let lamps = if lamp_strength > 0.0 {
             select_fog_lamps(
@@ -394,7 +392,17 @@ fn update_fog(
             mf_fog1: Vec4::from_array(rows[1]),
             mf_fog2: Vec4::from_array(rows[2]),
             mf_fog3: Vec4::from_array(rows[3]),
-            lamp_meta: Vec4::new(lamps.count as f32, lamp_strength, 0.0, sea),
+            lamp_meta: Vec4::new(
+                lamps.count as f32,
+                lamp_strength,
+                // The same air the froxel volume solves.
+                crate::volumetric_light::extinction(
+                    crate::post::grading::rendered_minute(&clock, rendered.as_deref()),
+                    weather_amount,
+                    lighting.fog_end(),
+                ),
+                sea,
+            ),
             air: crate::froxel::haze_terms(
                 tier == crate::froxel::FROXEL_TIER,
                 // The player's dial, unless a dev capture is sweeping the floor directly.
@@ -716,6 +724,7 @@ impl ViewNode for FogNode {
 const FOG_SHADER: &str = r#"
 #import bevy_render::view::View
 #import benilla::fog_hook
+#import benilla::light_hook
 #import benilla::scene
 @group(0) @binding(0) var picture: texture_2d<f32>;
 #ifdef MULTISAMPLED
@@ -728,7 +737,7 @@ struct Fog {
     color_density: vec4<f32>, sun_strength: vec4<f32>, direction_steps: vec4<f32>,
     // MONKEY (fog): MonkeyFrame fog1..fog3.
     mf_fog1: vec4<f32>, mf_fog2: vec4<f32>, mf_fog3: vec4<f32>,
-    // MONKEY (lampfog): x=count, y=night/weather strength; packed point-table rows follow.
+    // MONKEY (lampfog): x=count, y=0 by day to 1 at night, z=extinction a yard; packed point-table rows follow.
     lamp_meta: vec4<f32>,
     // GFX (froxel volumetrics): x=near, y=far, z=the shadowed-air floor, w=1 when a solve is bound.
     air: vec4<f32>,
@@ -774,8 +783,7 @@ fn lamp_phase(cosine: f32) -> f32 {
 // MONKEY (lampfog): analytic line integral of a softened inverse-square source over the visible
 // camera-to-depth segment. It is intentionally UNSHADOWED; scene depth cuts the segment, but no
 // point-light cube map is sampled. Range is a smooth screen-space gate around the exact sphere
-// intersection. The exponential soft cap plus destination headroom keeps halos below 1.0 so a
-// later bloom pass cannot turn a stacked row of lamps into white slabs.
+// intersection. Linear light, for `light_hook::add_light`.
 fn lamp_halos(ray: vec3<f32>, distance: f32) -> vec3<f32> {
     var energy = vec3<f32>(0.0);
     let lamp_count = u32(fog.lamp_meta.x);
@@ -805,11 +813,10 @@ fn lamp_halos(ray: vec3<f32>, distance: f32) -> vec3<f32> {
         let phase = lamp_phase(dot(light_path, -ray));
         let edge = 1.0 - smoothstep(position_range.w * 0.72, position_range.w,
             sqrt(perpendicular_sq));
-        energy += max(fog.lamp_colors[lamp_index].rgb, vec3<f32>(0.0))
+        energy += light_hook::point_intensity(fog.lamp_colors[lamp_index].rgb)
             * (integral * phase * edge);
     }
-    let capped = min(energy * fog.lamp_meta.y * 0.9, vec3<f32>(0.75));
-    return vec3<f32>(1.0) - exp(-capped);
+    return energy * fog.lamp_meta.y * fog.lamp_meta.z;
 }
 
 @fragment
@@ -892,8 +899,7 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     if (fog.lamp_meta.x > 0.5) {
-        let halo = lamp_halos(ray, distance);
-        haze += max(vec3(0.0), vec3(1.0) - haze) * halo;
+        haze = light_hook::add_light(haze, lamp_halos(ray, distance));
     }
     return vec4(haze, source.a);
 }
@@ -913,11 +919,9 @@ mod tests {
         assert!(density(390.0, 1.0, true) < noon);
     }
     #[test]
-    fn lamp_haze_is_exactly_off_by_day_and_weather_only_strengthens_night() {
-        assert_eq!(lamp_haze_strength(1.0, 1.0, false), 0.0);
-        let clear = lamp_haze_strength(-1.0, 0.0, false);
-        assert!(lamp_haze_strength(-1.0, 1.0, false) > clear * 2.0);
-        assert!(lamp_haze_strength(-1.0, 0.0, true) < clear);
+    fn lamp_haze_is_off_by_day_and_only_the_light_and_the_air_at_night() {
+        assert_eq!(lamp_haze_by_night(1.0), 0.0);
+        assert_eq!(lamp_haze_by_night(-1.0), 1.0);
     }
     #[test]
     fn lamp_picker_keeps_the_nearest_across_both_lanes_and_tier_limit() {

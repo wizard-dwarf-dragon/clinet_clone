@@ -190,6 +190,19 @@ fn point_color_linear(c: vec3<f32>) -> vec3<f32> {
     return srgb_to_linear(c / m) * m;
 }
 
+// The same fixture as the air sees it: its intensity, linear. `C · POINT_GAIN / d²` is what a white
+// facing surface sends back, so the light arriving there is π times that. Air of extinction `σ` a
+// yard sends `σ · phase · point_intensity / d²` a yard toward the eye.
+fn point_intensity(c: vec3<f32>) -> vec3<f32> {
+    return PI * POINT_GAIN * point_color_linear(c);
+}
+
+// Light added in front of the picture (which stores the sRGB encoding): light to light, linear.
+// How bright the sum looks is `post/tone`'s to say, for the haze and what is behind it together.
+fn add_light(picture_g: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    return linear_to_srgb_ext(srgb_to_linear(picture_g) + light);
+}
+
 // The light a fixture delivers at squared distance `d2` (yd²), reach `range` (yd), before N·L:
 // inverse square with a soft core, times a window that reaches exactly 0 at `range` with a zero
 // slope there (Karis), so a light leaving the table never pops.

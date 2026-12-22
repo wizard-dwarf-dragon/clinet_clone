@@ -24,7 +24,7 @@
 
 struct Froxel {
     range: vec4<f32>,   // near (yd), far (yd), extinction per yard, unused
-    lamps: vec4<f32>,   // count, night/weather strength, gain, history blend (this frame's weight)
+    lamps: vec4<f32>,   // count, 0 by day to 1 at night, unused, history blend (this frame's weight)
     flags: vec4<f32>,   // 1 when a body casts, debug view, unused, unused
     grid: vec4<f32>,    // froxel counts, 1 when the history holds a usable frame
     jitter: vec4<f32>,  // the sample offset inside the froxel, unused
@@ -77,6 +77,7 @@ fn phase_hg(g: f32, cosine: f32) -> f32 {
 
 #import bevy_render::view::View
 #import benilla::scene
+#import benilla::light_hook
 
 @group(0) @binding(0) var<uniform> fx: Froxel;
 @group(0) @binding(1) var<uniform> view: View;
@@ -92,10 +93,6 @@ const COLUMN_LAMPS: u32 = 8u;
 // The lamp's softened core, `volumetric_fog`'s `core_radius`: the same number, so a halo has the
 // same shape whichever lane draws it.
 const LAMP_CORE: f32 = 1.25;
-// A safety net on one froxel's radiance, not a look control: a jittered sample landing inside a
-// lamp's core would otherwise carry the whole halo by itself, and the history would hold that
-// spike for a dozen frames. A lamp a yard away reaches about 50 of this.
-const MAX_RADIANCE: f32 = 64.0;
 // The R2 low-discrepancy sequence (Roberts 2018), the two-dimensional golden ratio: the cheapest
 // way to walk a froxel's screen footprint down its own column without two consecutive slices
 // landing near each other.
@@ -187,11 +184,10 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
             // at the froxel's own position, which is the whole reason a lamp belongs in a volume.
             let edge = 1.0 - smoothstep(position_range.w * 0.72, position_range.w, reach);
             let lobe = phase_hg(0.2, dot(to_sample / max(reach, 1e-4), -measured_ray));
-            radiance += max(fx.lamp_colors[index].rgb, vec3<f32>(0.0))
-                * (edge * lobe * fx.lamps.y * fx.lamps.z
+            radiance += light_hook::point_intensity(fx.lamp_colors[index].rgb)
+                * (edge * lobe * fx.lamps.y
                    / (LAMP_CORE * LAMP_CORE + reach * reach));
         }
-        radiance = min(radiance, vec3<f32>(MAX_RADIANCE));
 
         var current = vec4<f32>(radiance, seen);
         if (history_usable) {
@@ -239,6 +235,7 @@ fn cs_solve(@builtin(global_invocation_id) id: vec3<u32>) {
 
 #ifdef FROXEL_COMPOSITE
 
+#import benilla::light_hook
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 #import bevy_render::view::View
 
@@ -277,13 +274,10 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if (fx.flags.y > 0.5) {
         return vec4<f32>(vec3<f32>(1.0) - exp(-light), source.a);
     }
-    // The fog pass's soft screen curve: bright pixels saturate gently instead of clipping. The
-    // volume's transmittance is deliberately not applied to the scene — the distance haze above
+    // The volume's transmittance is deliberately not applied to the scene — the distance haze above
     // already does that job, in the reference's own artistic form, and doing it twice fogs every
     // frame twice. What the volume tells that haze instead is the lit share in `read.a`.
-    let lifted = source.rgb + max(vec3<f32>(0.0), vec3<f32>(1.0) - source.rgb)
-        * (vec3<f32>(1.0) - exp(-light));
-    return vec4<f32>(lifted, source.a);
+    return vec4<f32>(light_hook::add_light(source.rgb, light), source.a);
 }
 
 #endif

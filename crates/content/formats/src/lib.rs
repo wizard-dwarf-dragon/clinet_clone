@@ -248,7 +248,7 @@ pub use particles::{
 // MONKEY (fire GO lights): the SYNTHESISED-light rule for fire props that author no light block —
 // derived from the model's own flame emitter. Beside `particles` because that is its whole input.
 pub mod fire_light;
-pub use fire_light::{synthesize_fire_light, SyntheticFire};
+pub use fire_light::{flame_color, synthesize_fire_light, FlamePicture, SyntheticFire};
 // MONKEY (lamp lights): the SECOND route in that same module — an emissive lamp/lantern
 // GEOSET rather than a flame emitter (a lamppost authors no particles at all).
 pub use fire_light::{synthesize_lamp_light, EmissiveBatch, LightRoute, SyntheticLamp};

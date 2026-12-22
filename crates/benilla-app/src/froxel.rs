@@ -157,15 +157,6 @@ const JITTER_PERIOD: u32 = 8;
 /// `.tele`, a cinematic cut), and nothing in the previous volume belongs to this one.
 const HISTORY_CUT: f32 = 10.0;
 
-/// The lamp gain. A froxel's in-scatter is `sigma · radiance`, but `volumetric_fog`'s analytic
-/// halo integrates `1/r²` with no density in it at all — its night-and-weather ramp carries the
-/// strength instead. Dividing by the clear-night extinction lands the two lanes at the same
-/// brightness on a clear night, and lets a foggy one be brighter, which is both what a
-/// participating medium does and what the Lamp Fog tooltip already promises.
-fn lamp_gain() -> f32 {
-    0.9 / volumetric_fog::density(0.0, 0.0, false)
-}
-
 /// What `volumetric_fog`'s uniform carries about this lane: the bounds its haze maps a distance
 /// into, the floor it darkens toward, and whether there is a solved volume to read at all.
 pub(crate) fn haze_terms(live: bool, floor: f32) -> Vec4 {
@@ -312,7 +303,7 @@ fn jitter_for(frame: u32) -> Vec3 {
 struct FroxelView {
     /// x = near (yd), y = far (yd), z = extinction per yard, w unused.
     range: Vec4,
-    /// x = lamp count, y = the night/weather strength, z = [`lamp_gain`], w = the history blend.
+    /// x = lamp count, y = 0 by day to 1 at night, z unused, w = the history blend.
     lamps: Vec4,
     /// x = 1 when a body casts at all, which is what makes the lit share meaningful; y = the
     /// debug view; zw unused.
@@ -444,7 +435,7 @@ fn update_views(
     let lamp_strength = if !live || lamp_tier == 0 || tune.debug == 4 {
         0.0
     } else {
-        volumetric_fog::lamp_haze_strength(scene_light.to_sun().y, weather_amount, indoors)
+        volumetric_fog::lamp_haze_by_night(scene_light.to_sun().y)
     };
     // The medium is the shaft lane's: the same dawn/weather law and the same zone scaling, so a
     // lamp's halo and a shaft's air agree about how thick the night is. Independent of the shaft
@@ -473,7 +464,7 @@ fn update_views(
             );
         commands.entity(entity).insert(FroxelView {
             range: Vec4::new(NEAR, FAR, sigma, 0.0),
-            lamps: Vec4::new(lamps.count as f32, lamp_strength, lamp_gain(), tune.blend),
+            lamps: Vec4::new(lamps.count as f32, lamp_strength, 0.0, tune.blend),
             flags: Vec4::new(
                 if body { 1.0 } else { 0.0 },
                 f32::from(shader_debug(tune.debug)),
@@ -1088,21 +1079,6 @@ mod tests {
         // The sweep is centred enough that the mean is the froxel's own centre, not a corner.
         let mean: Vec3 = seen.iter().copied().sum::<Vec3>() / JITTER_PERIOD as f32;
         assert!(mean.length() < 0.1, "the sweep is biased: {mean}");
-    }
-
-    /// The lamp gain is the one number that makes this lane's halo land where the analytic one
-    /// sits, and it is derived from the clear-night extinction rather than picked.
-    #[test]
-    fn the_lamp_gain_matches_the_analytic_halo_on_a_clear_night() {
-        let clear = volumetric_fog::density(0.0, 0.0, false);
-        assert_eq!(
-            clear, 0.004,
-            "the clear-night extinction this is calibrated on"
-        );
-        assert_eq!(lamp_gain(), 0.9 / clear);
-        // A foggy night scatters more, so the same lamp is brighter — the medium's own behaviour,
-        // not a second strength knob.
-        assert!(volumetric_fog::density(0.0, 1.0, false) > clear * 2.0);
     }
 
     /// Fully lit air must leave the haze EXACTLY as it is drawn today: the daylight exterior is

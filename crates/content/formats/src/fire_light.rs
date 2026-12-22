@@ -47,8 +47,7 @@ pub const FIRE_TEXTURE_KEYS: [&str; 8] = [
     "FIRE",
 ];
 
-/// The fallback hue for a fire whose over-life ramp is all-but-white (an emitter that tints from
-/// its texture rather than its ramp): plain warm orange. Peak-normalised like every derived colour.
+/// The hue of a fire whose flame draws nothing: plain warm orange. Peak-normalised like every derived colour.
 pub const DEFAULT_WARM: [f32; 3] = [1.0, 0.55, 0.2];
 
 /// Below this saturation (`max−min` of the linear RGB) an over-life key is "near-white" and carries
@@ -75,8 +74,6 @@ const MIN_FLAME_SIZE: f32 = 0.04;
 pub struct SyntheticFire {
     /// Index into the emitter slice handed in — the winning (strongest) fire emitter.
     pub emitter: usize,
-    /// Peak-normalised linear RGB (see [`flame_color`]).
-    pub color: [f32; 3],
     /// The light's `diffuse_intensity` (see [`fire_intensity`]).
     pub intensity: f32,
     /// The size bucket the intensity came from — for the offline audit's readout only.
@@ -135,39 +132,83 @@ pub fn fire_emitter(def: &ParticleEmitterDef) -> bool {
         && def.timing.peak_rate() > 0.0
 }
 
-/// The flame's colour from its over-life ramp: **the most saturated key**, peak-normalised to 1.0.
+/// A flame's texture, decoded: what [`flame_color`] sums.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlamePicture {
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8, sRGB-encoded.
+    pub rgba: Vec<u8>,
+}
+
+/// The colour of the light a flame sends: everything its emitter draws over a particle's life,
+/// added up in linear light (docs/architecture/fire-light.md). At each moment that is the atlas
+/// cell shown, tinted by the ramp, times its opacity, over the area it then covers. Without its
+/// texture a flame is its ramp alone; one that draws nothing gives [`DEFAULT_WARM`].
 ///
-/// Not an average, and not key 0. A flame ramp is authored as *hue → hue → burnout*, and both the
-/// mean and the endpoints wash toward the white the burnout ends on: averaging
-/// `OgreWallTorchpurple`'s `(1,1,1) / (0.565,0.212,1.0) / (0.42,0,0.745)` gives a pale lilac, and
-/// key 0 gives literal white. The most-saturated key is the one an artist chose to say "this fire
-/// is purple", and taking it reproduces all three of the calibration models: purple stays purple,
-/// `HumanBrazierMagic` comes out green, the plain torch comes out orange.
-///
-/// Peak-normalising (divide by the largest channel) separates HUE from BRIGHTNESS, which is
-/// [`fire_intensity`]'s job — a dim ember and a roaring bonfire of the same hue must not differ in
-/// colour, or the intensity bucket would be applied twice.
-pub fn flame_color(over_life: &OverLife) -> [f32; 3] {
-    let sat = |k: &[f32; 4]| {
-        let (lo, hi) = k[..3]
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-        hi - lo
-    };
-    let best = over_life
-        .color
-        .iter()
-        .filter(|k| sat(k) >= MIN_SATURATION)
-        .max_by(|a, b| sat(a).total_cmp(&sat(b)));
-    let rgb = match best {
-        Some(k) => [k[0], k[1], k[2]],
-        None => return DEFAULT_WARM, // an all-white ramp tints from its texture; assume a fire
-    };
-    let peak = rgb[0].max(rgb[1]).max(rgb[2]);
-    if peak <= 1e-4 {
-        return DEFAULT_WARM; // a black ramp is not a colour; don't divide by it
+/// Peak-normalised and sRGB-encoded, as every light's hue is: how bright the fire is, is
+/// [`fire_intensity`]'s to say.
+pub fn flame_color(def: &ParticleEmitterDef, picture: Option<&FlamePicture>) -> [f32; 3] {
+    const MOMENTS: u32 = 32;
+    // Texels read along each side of a cell.
+    const ACROSS: u32 = 16;
+    let picture = picture.filter(|p| {
+        p.width > 0 && p.height > 0 && p.rgba.len() >= (p.width * p.height * 4) as usize
+    });
+    let (cols, rows) = (
+        u32::from(def.tile_cols.max(1)),
+        u32::from(def.tile_rows.max(1)),
+    );
+    let mut sent = [0.0f32; 3];
+    for m in 0..MOMENTS {
+        let now = def.over_life.sample((m as f32 + 0.5) / MOMENTS as f32);
+        let share = now.size * now.size * now.color[3];
+        let tinted = |texel: [f32; 4]| -> [f32; 3] {
+            std::array::from_fn(|c| srgb_to_linear(texel[c] * now.color[c]) * texel[3])
+        };
+        let mut shown = [0.0f32; 3];
+        match picture {
+            None => shown = tinted([1.0; 4]),
+            Some(p) => {
+                let (w, h) = ((p.width / cols).max(1), (p.height / rows).max(1));
+                let cell = u32::from(now.head_cell) % (cols * rows);
+                let (left, top) = (cell % cols * w, cell / cols * h);
+                for i in 0..ACROSS * ACROSS {
+                    let x = (left + (2 * (i % ACROSS) + 1) * w / (2 * ACROSS)).min(p.width - 1);
+                    let y = (top + (2 * (i / ACROSS) + 1) * h / (2 * ACROSS)).min(p.height - 1);
+                    let at = ((y * p.width + x) * 4) as usize;
+                    let texel = std::array::from_fn(|c| f32::from(p.rgba[at + c]) / 255.0);
+                    for (sum, light) in shown.iter_mut().zip(tinted(texel)) {
+                        *sum += light / (ACROSS * ACROSS) as f32;
+                    }
+                }
+            }
+        }
+        for (sum, light) in sent.iter_mut().zip(shown) {
+            *sum += light * share;
+        }
     }
-    [rgb[0] / peak, rgb[1] / peak, rgb[2] / peak]
+    let peak = sent.into_iter().fold(0.0, f32::max);
+    if peak <= 1e-9 {
+        return DEFAULT_WARM;
+    }
+    sent.map(|c| linear_to_srgb(c / peak))
+}
+
+fn srgb_to_linear(x: f32) -> f32 {
+    if x <= 0.04045 {
+        x.max(0.0) / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(x: f32) -> f32 {
+    if x <= 0.0031308 {
+        x.max(0.0) * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 /// The emitter's peak authored particle half-extent (the over-life size ramp's largest key, yards)
@@ -210,8 +251,8 @@ pub fn fire_intensity(strength: f32) -> (f32, &'static str) {
 }
 
 /// Derive **at most one** light for a model that authors no casting light block: pick the strongest
-/// fire emitter ([`fire_strength`]), take its hue ([`flame_color`]) and its bucket
-/// ([`fire_intensity`]). `None` when the model is a spell effect or has no fire emitter.
+/// fire emitter ([`fire_strength`]) and its bucket ([`fire_intensity`]). Its colour is
+/// [`flame_color`]'s, which wants the emitter's texture. `None` when the model is a spell effect or has no fire emitter.
 ///
 /// One light per model, never one per emitter. A campfire authors 3–5 emitters (core flame, licks,
 /// embers, smoke) and every one of them that passed the gate would stack a full-strength light on
@@ -223,7 +264,7 @@ pub fn synthesize_fire_light<'a>(
     if is_spell_path(path) {
         return None;
     }
-    let (emitter, def, strength) = emitters
+    let (emitter, _, strength) = emitters
         .into_iter()
         .enumerate()
         .filter(|(_, d)| fire_emitter(d))
@@ -241,7 +282,6 @@ pub fn synthesize_fire_light<'a>(
     let (intensity, bucket) = fire_intensity(strength);
     Some(SyntheticFire {
         emitter,
-        color: flame_color(&def.over_life),
         intensity,
         bucket,
     })
@@ -1316,13 +1356,63 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3)
     }
 
-    /// GOLDEN — the colour rule on the three REAL ramps the heuristic was calibrated against
-    /// (dumped with `extract m2part`). Each is authored white-cored, so key 0 or a mean
-    /// would wash all three to the same pale nothing; the most-saturated key recovers the hue the
-    /// artist painted, and peak-normalising strips the brightness out of it.
+    /// A flame whose texture is one colour all over, in as many cells as it has pixels.
+    fn picture(pixels: &[[u8; 4]]) -> FlamePicture {
+        FlamePicture {
+            width: pixels.len() as u32,
+            height: 1,
+            rgba: pixels.concat(),
+        }
+    }
+
+    /// The Kharanos brazier's flame (`DwarvenBrazier02`): orange, then tan as it is largest, then
+    /// gone. Its light is that of the tan moment, not of the reddest one.
     #[test]
-    fn flame_color_takes_the_most_saturated_key() {
-        // OgreWallTorchpurple — FLAMELICKSMALLMAGICBLUE: white → violet → deep violet.
+    fn a_fires_light_is_the_sum_of_what_its_flame_draws() {
+        let mut fire = def(
+            Some("ITEM\\OBJECTCOMPONENTS\\WEAPON\\FLAMELICKSMALL.BLP"),
+            ParticleBlend::Add,
+            [
+                [1.0, 0.282, 0.0, 0.588],
+                [0.875, 0.541, 0.184, 1.0],
+                [1.0, 0.918, 0.694, 0.0],
+            ],
+            0.8,
+            15.0,
+        );
+        fire.over_life.scale = [0.0, 0.833, 0.003];
+        let hue = flame_color(&fire, None);
+        assert!(hue[0] > 0.999, "{hue:?}");
+        assert!(hue[1] > 0.5 && hue[1] < 0.75, "{hue:?}");
+        assert!(hue[2] > 0.1 && hue[2] < 0.4, "{hue:?}");
+        // An orange texture makes the same flame redder: what is drawn is what is sent.
+        let orange = flame_color(&fire, Some(&picture(&[[255, 140, 60, 255]])));
+        assert!(orange[1] < hue[1] - 0.1 && orange[2] < hue[2], "{orange:?}");
+        // A see-through texel sends nothing, whatever its colour.
+        let clear = picture(&[[255, 140, 60, 255], [0, 0, 255, 0]]);
+        assert!(close(flame_color(&fire, Some(&clear)), orange));
+    }
+
+    /// Only the atlas cells the flame shows count, for as long as it shows them.
+    #[test]
+    fn a_cell_that_is_never_shown_sends_nothing() {
+        let mut fire = def(
+            Some("FIRE.BLP"),
+            ParticleBlend::Add,
+            [[1.0; 4]; 3],
+            0.3,
+            20.0,
+        );
+        fire.tile_cols = 2;
+        let two = picture(&[[255, 0, 0, 255], [0, 255, 0, 255]]);
+        assert!(close(flame_color(&fire, Some(&two)), [1.0, 0.0, 0.0]));
+        fire.over_life.head_cells = [CellRamp::new(0, 0), CellRamp::new(1, 1)];
+        assert!(close(flame_color(&fire, Some(&two)), [1.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_fire_with_odd_chemistry_keeps_its_hue() {
+        // OgreWallTorchpurple: white, then violet, then deep violet.
         let purple = def(
             Some("WORLD\\GENERIC\\OGRE\\TORCHES\\FLAMELICKSMALLMAGICBLUE.BLP"),
             ParticleBlend::Add,
@@ -1334,23 +1424,12 @@ mod tests {
             0.3,
             20.0,
         );
-        assert!(close(flame_color(&purple.over_life), [0.565, 0.212, 1.0]));
-
-        // OgreWallTorch — FLAMELICKSMALL: orange → tan → white burnout.
-        let warm = def(
-            Some("ITEM\\OBJECTCOMPONENTS\\FLAMELICKSMALL.BLP"),
-            ParticleBlend::Add,
-            [
-                [1.0, 0.282, 0.0, 1.0],
-                [0.875, 0.541, 0.184, 1.0],
-                [1.0, 1.0, 1.0, 1.0],
-            ],
-            0.3,
-            20.0,
+        let hue = flame_color(&purple, None);
+        assert!(
+            hue[2] > 0.999 && hue[2] > hue[0] && hue[0] > hue[1],
+            "{hue:?}"
         );
-        assert!(close(flame_color(&warm.over_life), [1.0, 0.282, 0.0]));
-
-        // HumanBrazierMagic — FLAMELICK: green → pale green → near white.
+        // HumanBrazierMagic: green, then pale green, then near white.
         let green = def(
             Some("INTERFACE\\GLUES\\FLAMELICK.BLP"),
             ParticleBlend::Add,
@@ -1362,17 +1441,17 @@ mod tests {
             0.6,
             30.0,
         );
-        assert!(close(flame_color(&green.over_life), [0.0, 1.0, 0.0]));
-
-        // An all-white ramp carries no hue at all — the warm default, not white light.
-        let white = def(
+        let hue = flame_color(&green, None);
+        assert!(hue[1] > 0.999 && hue[0] < 0.75 && hue[2] < 0.75, "{hue:?}");
+        // A flame that draws nothing is still a fire.
+        let nothing = def(
             Some("FIRE.BLP"),
             ParticleBlend::Add,
-            [[1.0, 1.0, 1.0, 1.0]; 3],
+            [[0.0; 4]; 3],
             0.3,
             20.0,
         );
-        assert_eq!(flame_color(&white.over_life), DEFAULT_WARM);
+        assert_eq!(flame_color(&nothing, None), DEFAULT_WARM);
     }
 
     /// GOLDEN — the DETECTOR: flame art plus additive blend, and every near-miss that must stay
@@ -1467,7 +1546,6 @@ mod tests {
         let got = synthesize_fire_light("WORLD\\GOBER\\BONFIRE.M2", [&embers, &flame, &smoke])
             .expect("a fire");
         assert_eq!(got.emitter, 1, "the big flame wins, not the ember shower");
-        assert!(close(got.color, [0.2, 0.4, 1.0]));
         assert_eq!(got.bucket, "bonfire");
         assert_eq!(got.intensity, 3.0);
 

@@ -715,6 +715,9 @@ fn build_light_data(
     // function of this absolute second and its own seed, so the frame is internally consistent and
     // the result does not depend on how long the frame took.
     let now_secs = time.elapsed_secs();
+    // What eyes used to the dark make of every local light; the sun, the moon and the sky come from
+    // the zone's own colours, which were made for such eyes.
+    let eyes = sky.eyes_give();
     // MONKEY (fire GO lights): `(…, synthetic)` rides the tuple so the census below can count the
     // invented entries without a second query.
     // MODERN (lighting, step A): ONE light list. `(d², position, reach, rgb, synthetic, entity,
@@ -759,7 +762,7 @@ fn build_light_data(
                 let fm = flicker.map_or(FlickerMod::STEADY, |f| {
                     f.at(now_secs, dynamic_interiors.flicker)
                 });
-                let s = s * fm.intensity;
+                let s = s * fm.intensity * eyes;
                 let rgb = commit_raw([c[0] * s, c[1] * s, c[2] * s * fm.blue]);
                 // The reach, where the light's window reaches 0: the authored MOLT attenuation end
                 // (scaled by `interiorAttenScale`) where there is one, else the source's own range
@@ -1245,6 +1248,7 @@ mod tests {
                 colour: [0.01, 0.02, 0.03],
             },
             sky_light: [0.07, 0.08, 0.09],
+            dark_adapted: 0.0,
         }
     }
 
@@ -1297,6 +1301,26 @@ mod tests {
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         app
+    }
+
+    /// At night every local light is as eyes used to the dark see it, whoever made it.
+    #[test]
+    fn eyes_used_to_the_dark_see_every_local_light_brighter() {
+        let packed = |dark_adapted: f32| {
+            let mut app = packer_app();
+            app.world_mut().spawn((
+                crate::terrain_stream::point_light([1.0, 0.5, 0.25], 2.0),
+                GlobalTransform::from_translation(Vec3::X),
+            ));
+            app.world_mut().resource_mut::<Sky>().dark_adapted = dark_adapted;
+            app.update();
+            app.world().resource::<WowLightData>().0.points[1]
+        };
+        let (day, night) = (packed(0.0), packed(1.0));
+        assert!((day[0] - 2.0).abs() < 1e-4, "{day:?}");
+        for c in 0..3 {
+            assert!((night[c] - day[c] * super::super::sky::NIGHT_EYES).abs() < 1e-4);
+        }
     }
 
     /// GOLDEN — MONKEY (fire GO lights): `fireLightGain` scales SYNTHESISED sources and **only**
