@@ -174,6 +174,10 @@ pub struct CameraView {
     pub near: f32,
     /// How far the world is drawn (yards).
     pub view_distance: f32,
+    /// Where the thing the camera is about stands: in a game, the player's character.
+    pub subject: [f32; 3],
+    /// How far around the subject the view is about it (yards); 0 where it has none.
+    pub subject_reach: f32,
 }
 
 #[cfg(test)]
@@ -190,6 +194,6 @@ mod tests {
         assert_eq!(size_of::<Pose>(), 12);
         assert_eq!(size_of::<InstanceData>(), 88);
         assert_eq!(size_of::<InstanceChange>(), 80);
-        assert_eq!(size_of::<CameraView>(), 52);
+        assert_eq!(size_of::<CameraView>(), 68);
     }
 }

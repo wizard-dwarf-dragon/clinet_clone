@@ -50,6 +50,9 @@ struct Slice {
     texel: f32,
 }
 
+// The close-up, then the view's four.
+const SLICES: u32 = 5u;
+
 struct Pick {
     instances: u32,
     // Two a block: its solid shapes, then its cutouts.
@@ -64,7 +67,7 @@ struct Pick {
     sway: f32,
     unused_0: u32,
     unused_1: u32,
-    slices: array<Slice, 4>,
+    slices: array<Slice, SLICES>,
 }
 
 struct Draw {
@@ -142,7 +145,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         || at.z + reach.z < -slice.radius {
         return;
     }
-    let list = id.z * 4u + id.y;
+    let list = id.z * SLICES + id.y;
     let part = 2u * mesh.block + material.casts - 1u;
     let n = atomicAdd(&counts[list * pick.parts + part], 1u);
     draws[list * pick.room + part_start[part] + n] =

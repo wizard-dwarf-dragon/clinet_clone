@@ -371,6 +371,7 @@ classDiagram
     }
     class CameraView {
         camera : position, direction, lens
+        subject : what the camera is about, and how far around it
         target : the screen, or a render-target TextureHandle
         light : FrameLight of its own, or the world's
         takes : which shared data it uses

@@ -320,6 +320,12 @@ impl ViewFocus {
         self.attached && self.body.is_some()
     }
 
+    /// Where the avatar the eye follows stands, in the world the renderer draws; `None` in
+    /// free-fly, in a cinematic and without an avatar.
+    pub(crate) fn followed(&self) -> Option<Vec3> {
+        self.body.filter(|_| self.attached).map(wow_to_bevy)
+    }
+
     /// A live avatar with the eye detached: the stream follows the camera, the zone the body.
     pub fn detached(wow: [f32; 3], paced: bool) -> Self {
         Self {

@@ -183,6 +183,8 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         aspect: 1.6,
         near: 0.1,
         view_distance: 400.0,
+        subject: [9004.0, 9.0, 0.0],
+        subject_reach: 6.0,
     };
     let slices = near_slices::fit(&view, Vec3::new(0.4, 0.5, 0.3).normalize(), 2048.0);
 
@@ -334,6 +336,9 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         aspect: 1.6,
         near: 0.1,
         view_distance: 300.0,
+        // The first slice is the close-up around it.
+        subject: [9000.0, 5.0, -3000.0],
+        subject_reach: 10.0,
     };
     // With its margin, a slice fills the 512 texels of the picture.
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
@@ -792,6 +797,9 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
         aspect: 1.6,
         near: 0.1,
         view_distance: 300.0,
+        // The first slice is the close-up around it.
+        subject: [9000.0, 5.0, -3000.0],
+        subject_reach: 10.0,
     };
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
     let slices = near_slices::fit(&view, Vec3::Y, texels);
@@ -1102,6 +1110,9 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
         aspect: 1.6,
         near: 0.1,
         view_distance: 300.0,
+        // The first slice is the close-up around it.
+        subject: [9000.0, 5.0, -3000.0],
+        subject_reach: 10.0,
     };
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
     let slices = near_slices::fit(&view, Vec3::Y, texels);

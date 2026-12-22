@@ -36,8 +36,11 @@ struct Slice {
     texel: f32,
 }
 
+// The close-up, then the view's four.
+const SLICES: u32 = 5u;
+
 struct Shown {
-    slices: array<Slice, 4>,
+    slices: array<Slice, SLICES>,
     eye: vec3<f32>,
     body: u32,
     width: f32,

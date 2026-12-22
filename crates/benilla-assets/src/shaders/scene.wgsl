@@ -173,19 +173,24 @@ fn near_lit(first: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     // Nothing found: a thin thing between the cells is still met at the point itself.
     var i = first;
-    loop {
-        if (i == shadow_hook::NEAR_SLICES - 1u || soft <= shadow_hook::BLEND * near_slices.slices[i].texel) {
+    for (var j = first + 1u; j < shadow_hook::NEAR_SLICES; j += 1u) {
+        if (soft <= shadow_hook::BLEND * near_slices.slices[i].texel) {
             break;
         }
-        let next = near_slices.slices[i + 1u];
-        if (shadow_hook::near_edge(next, shadow_hook::near_place(next, p)) + soft / next.radius >= 1.0) {
-            break;
+        // One that does not hold the whole disc is passed over: the close-up and the nearest slice are
+        // about as large.
+        let next = near_slices.slices[j];
+        if (shadow_hook::near_edge(next, shadow_hook::near_place(next, p)) + soft / next.radius < 1.0) {
+            i = j;
         }
-        i += 1u;
     }
     if (i != first) {
         s = near_slices.slices[i];
         face = shadow_hook::near_face(s, p, n);
+        // The finer slice may end within so wide a disc: what stands in the way is asked again of the
+        // one that holds all of it.
+        let found = shadow_hook::near_in_the_way(s, near_layer(i), face, cone, cone * widest.z, near_map);
+        soft = cone * found.x / max(found.y, 1.0);
     }
     // A single texel is averaged with few samples where the surface does not stretch it.
     let small = soft <= s.texel && !shadow_hook::near_grazed(face);

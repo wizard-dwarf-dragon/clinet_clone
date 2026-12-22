@@ -5,7 +5,7 @@ use super::*;
 /// The `vplates` fixture's wolf, the reference screenshot's subject (vmangos `creature_template`
 /// 69 "Timber Wolf": level 2, faction template 32, display 604), at the scenario's look point.
 const WOLF_ENTRY: u32 = 69;
-const WOLF_GUID: u64 = (0xF130u64 << 48) | ((WOLF_ENTRY as u64) << 24) | 0x69;
+pub(super) const WOLF_GUID: u64 = (0xF130u64 << 48) | ((WOLF_ENTRY as u64) << 24) | 0x69;
 const WOLF_POS: [f32; 3] = [-8949.95, -132.49, 83.9];
 const WOLF_DISPLAY: u32 = 604;
 const WOLF_FACTION: u32 = 32;

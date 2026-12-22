@@ -712,3 +712,109 @@ and L2 and leftovers row 6 close.
 2. **Camera-facing cards cast no shadow,** as before. They are left out of the world table's casters.
 3. **Leaves sway in their shadows,** with the wind. Every slice with trees in it holds movers, so we
    measure the frame cost in a forest and in a city, against the build before.
+
+## 11. The close-up picture (approved 2026-12-21)
+
+**What is wrong.** Beside a fire, a character's shadow from the fire shows legs and beard; the one
+from the moon is a smudge. A light draws a picture of its own of the small area around it. The sun and
+the moon have one picture for the first 24 yards of the view: one texel is about 1.4 inches, and
+the filter spreads every edge over a few of them. A real edge that close is under half an inch wide.
+
+**The change.** The sun and the moon get what a fire has: a small picture of their own of the area
+around the character. The near map gets a fifth slice, the close-up. It is drawn around what the
+camera is about, the player's character, and covers 6 yards in every direction, so whoever stands
+that close is as sharp as the player. A texel is about 0.3 inches at the middle setting. The slice is
+as long as the light's path. It is the same kind of picture, filled and read in the same way as the
+other four. A fire needs six pictures, one a side; the light of the sun and the moon comes from one
+direction, so one is enough.
+
+The rendering interface gets no new call. The view record that `submit_view` already carries gains the
+view's subject: a place, and how far around it the view is about. A renderer decides alone what to do with it.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    CAM[Camera<br/>place, direction]
+    PLAYER[Player's character<br/>place, mount, gear, pose]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED["Renderer feeder<br/>NEW: the view's subject,<br/>its place and the<br/>6 yards around it"]
+  end
+  subgraph View["View, Visual half"]
+    IF{{"«interface» Renderer<br/>submit_view, as before<br/>NEW in its record: subject"}}
+    subgraph AD["Bevy adapter"]
+      KEEP["Slice keeper<br/>four slices of the view<br/>NEW: a fifth, the close-up,<br/>6 yards around the subject,<br/>as long as the light's path"]
+      PICK[Picker, on the GPU<br/>one more slice to fill]
+      DRAW[Near map pass]
+      MAP[("Near map<br/>NEW: the close-up's<br/>kept and shown pictures")]
+    end
+    Q["scene.wgsl: sun_visibility(point)<br/>NEW: asks the close-up first,<br/>then the four slices"]
+    SURF[Every surface, water,<br/>fog, light shafts]
+  end
+  CAM --> FEED
+  PLAYER --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  KEEP --> PICK
+  PICK --> DRAW
+  DRAW --> MAP
+  Q -- reads --> MAP
+  SURF -- asks --> Q
+```
+
+### One frame
+
+```mermaid
+sequenceDiagram
+  participant G as Renderer feeder
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant GPU as GPU
+  G->>I: submit_view(camera, subject)
+  I->>A: the same call
+  A->>A: fit four slices to the view, as before
+  A->>A: fit the close-up to the subject:<br/>as wide as the area around it,<br/>as long as the light's path
+  A->>GPU: redraw the close-up's kept picture<br/>only if the subject left its box<br/>or something in it changed
+  A->>GPU: draw characters and other movers on top,<br/>in this frame's pose
+  GPU->>GPU: each point asks: am I in the close-up?<br/>if so it answers, handing over<br/>to the next slice at its edge
+```
+
+### Rules
+
+1. **An edge is as soft as the body is wide**, as before (section 9). The close-up only takes away the
+   smear that came from coarse texels.
+2. **A view without a subject** (a free camera, a scene without a player) has no close-up and costs
+   nothing more.
+3. **`sunShadows` scales it** like the other slices. There is no new setting.
+4. **Past the 6 yards** the four slices answer, as before, and the close-up hands over at its edge.
+
+### What it costs
+
+About 56 MB more graphics memory. Few objects stand in so small a box, so we expect little time; we
+measure it against the build before, standing and running, in Stormwind and in a forest.
+
+### As built
+
+- **The slice.** The close-up is slice 0, before the view's four, near to far. A view without a
+  subject has an empty slice there, which holds no point and draws nothing.
+- **The subject** is the avatar while the eye follows it. A free camera, a cinematic and a scene
+  without an avatar have none. A test scene that shows one unit is about that unit.
+- **A wide edge** is read from a coarser slice, one that holds the whole disc. The close-up and the
+  nearest slice are about as large, so one that does not hold it is passed over instead of ending
+  the search. What stands in the way is then asked again of the slice chosen, since the finer one
+  may end within the disc.
+- **At a picture's end** its last texel answers for where that texel is. It used to be compared with
+  the surface beyond it, which drew shade where there was none.
+
+### Where each part lives
+
+| In the diagram | In the code |
+|---|---|
+| Player's character | `benilla-world/src/terrain_stream.rs` (`ViewFocus::followed`) |
+| Renderer feeder, the subject | `benilla-world/src/world_feed.rs` (`describe_view`, `SUBJECT_REACH`) |
+| Rendering interface, the record | `render-records/src/world.rs` (`CameraView`) |
+| Slice keeper, the close-up | `near_slices.rs` (`needs`, `SliceKeeper`) |
+| Picker, near map pass, near map | `picker.rs`, `near_map.rs` and their shaders, one slice more |
+| `sun_visibility`, close-up first | `scene.wgsl` (`near_visibility`, `near_lit`), `shadow_hook.wgsl` |

@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use renderer_feeder::{Object, WorldFeeder};
 
 use crate::static_gx::TorchTerrainCell;
+use crate::terrain_stream::ViewFocus;
 use crate::view::{ViewDistance, WorldCamera};
 
 /// A piece of the world that loads and goes as one.
@@ -90,15 +91,21 @@ fn feed_ground(
     }
 }
 
-/// Submits the world camera. Where there is none (the login screen), there is no world to see.
+/// How far around the player's character the view is about it (yards): whoever stands that close is
+/// seen as near as the player is.
+const SUBJECT_REACH: f32 = 6.0;
+
+/// Submits the world camera, and the character it follows. Where there is none (the login screen), there is no world to see.
 fn describe_view(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
+    focus: Option<Res<ViewFocus>>,
     mut rendering: ResMut<crate::Rendering>,
 ) {
     let Ok((at, Projection::Perspective(lens))) = camera.single() else {
         return;
     };
+    let subject = focus.and_then(|f| f.followed());
     rendering.submit_view(render_records::CameraView {
         position: at.translation().to_array(),
         forward: at.forward().to_array(),
@@ -107,6 +114,8 @@ fn describe_view(
         aspect: lens.aspect_ratio,
         near: lens.near,
         view_distance: distance.farclip,
+        subject: subject.unwrap_or_default().to_array(),
+        subject_reach: subject.map_or(0.0, |_| SUBJECT_REACH),
     });
 }
 

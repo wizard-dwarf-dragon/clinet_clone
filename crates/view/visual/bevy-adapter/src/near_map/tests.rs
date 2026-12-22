@@ -45,7 +45,8 @@ const ASK: &str = "
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 @group(0) @binding(4) var<storage, read_write> lit: array<f32>;
 @compute @workgroup_size(1) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
-    let s = near_slices.slices[0];
+    // Every slice lies the same way across the light; the last always holds something.
+    let s = near_slices.slices[NEAR_SLICES - 1u];
     // On the ground, `u` across the edge.
     let n = arrayLength(&lit) / 2u;
     let u = (f32(id.x) / f32(n - 1u) * 2.0 - 1.0) * edge.half;
@@ -248,20 +249,29 @@ fn an_edge_is_as_soft_as_the_body_is_wide_at_its_distance() {
             aspect: 1.78,
             near: 0.1,
             view_distance: 350.0,
+            ..Default::default()
         };
         for level in 0..3 {
             let quality = Quality::of(level);
-            let slices = near_slices::fit(&view, toward, quality.texels);
-            let shown = Shown::new(
-                slices,
-                view.position,
-                Body::Sun,
-                &sun,
-                quality,
-                WindState::default(),
-            );
-            let shown = buffer(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
-            for spot in spots {
+            // By the view's own slices, then in the close-up around the nearest spot.
+            let close = (spots[0], 6.0);
+            let asked = spots.map(|s| (s, 0.0)).into_iter().chain([close]);
+            for (spot, subject_reach) in asked {
+                let view = CameraView {
+                    subject: spot,
+                    subject_reach,
+                    ..view
+                };
+                let slices = near_slices::fit(&view, toward, quality.texels);
+                let shown = Shown::new(
+                    slices,
+                    view.position,
+                    Body::Sun,
+                    &sun,
+                    quality,
+                    WindState::default(),
+                );
+                let shown = buffer(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
                 for side in [1.0f32, -1.0] {
                     for away in [2.0f32, 15.0, 40.0, 90.0, 200.0, 350.0, 600.0, 1000.0] {
                         let due = (sun.angular_size * 0.5).to_radians().tan() * away;

@@ -8,7 +8,7 @@
 
 #import benilla::wind_hook
 
-// One slice: a box around a piece of the view, its third axis pointing at the body.
+// One slice: a box around a piece of the world, its third axis pointing at the body.
 struct NearSlice {
     across: vec4<f32>, // world to slice; the slice's middle is at zero
     along: vec4<f32>,
@@ -19,8 +19,11 @@ struct NearSlice {
     texel: f32,        // one texel's side (yd)
 }
 
+// The close-up around the view's subject, then the view's four, near to far (section 11).
+const NEAR_SLICES: u32 = 5u;
+
 struct NearSlices {
-    slices: array<NearSlice, 4>,
+    slices: array<NearSlice, NEAR_SLICES>,
     eye: vec3<f32>,
     body: u32,   // 0 none is up, 1 the sun, 2 the moon
     width: f32,  // the width of the body's disc at one yard
@@ -30,7 +33,6 @@ struct NearSlices {
     wind: wind_hook::Wind, // the frame's wind (`scene::wind()`)
 }
 
-const NEAR_SLICES: u32 = 4u;
 // The last part of a slice, over which it hands over to the next.
 const HAND_OVER: f32 = 0.92;
 // How many texels a soft edge is averaged over in one slice before the next, coarser one takes over.
@@ -91,10 +93,11 @@ fn near_four(
     var lit = 0.0;
     for (var i = 0; i < 4; i += 1) {
         let step = vec2<i32>(i & 1, i >> 1u);
-        let c = low + vec2<f32>(step);
-        let z = textureLoad(map, clamp(vec2<i32>(c), vec2<i32>(0), last), layer, 0) * span - s.radius;
+        // Past the picture's end its last texel answers, for where that texel is.
+        let c = clamp(vec2<i32>(low) + step, vec2<i32>(0), last);
+        let z = textureLoad(map, c, layer, 0) * span - s.radius;
         let share = select(1.0 - f, f, step == vec2<i32>(1));
-        if (z <= at.z + dot(plane, near_middle(s, c) - at.xy)) {
+        if (z <= at.z + dot(plane, near_middle(s, vec2<f32>(c)) - at.xy)) {
             lit += share.x * share.y;
         }
     }

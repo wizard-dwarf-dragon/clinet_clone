@@ -1101,6 +1101,12 @@ impl Plugin for CapturePlugin {
                     .in_set(WorldStage::Present),
             )
             .add_systems(Update, seed_wind_player)
+            .add_systems(
+                Update,
+                follow_subject
+                    .after(crate::player::world_focus::publish_view_focus)
+                    .before(WorldStage::Stream),
+            )
             // MONKEY (perf): the probe crowd (`WOW_PERF_CROWD`).
             .add_systems(Update, seed_perf_crowd)
             // Before `UnitFeed`: the seed stands in for wire data live play delivers on earlier
@@ -1115,6 +1121,7 @@ impl Plugin for CapturePlugin {
                 Update,
                 pace_travel
                     .after(crate::player::world_focus::publish_view_focus)
+                    .after(follow_subject)
                     .before(WorldStage::Stream),
             );
         }
@@ -1259,6 +1266,21 @@ fn travel_offset(eye: [f32; 3], look: [f32; 3], from: Option<Instant>) -> [f32; 
     };
     let heading = Vec2::new(look[0] - eye[0], look[1] - eye[1]).normalize_or_zero();
     (heading * speed * from.elapsed().as_secs_f32()).to_array()
+}
+
+/// A scene that shows one unit is about it, as play is about the player's character: the world's
+/// focus is on it.
+fn follow_subject(
+    units: Query<(&crate::net::Guid, &Transform)>,
+    mut focus: ResMut<benilla_world::terrain_stream::ViewFocus>,
+) {
+    let shown = [fixtures::WOLF_GUID, fxview::FXVIEW_UNIT_GUID];
+    if let Some((_, at)) = units.iter().find(|(guid, _)| shown.contains(&guid.0)) {
+        *focus = benilla_world::terrain_stream::ViewFocus::body(
+            benilla_assets::coords::bevy_to_wow(at.translation),
+            focus.paced(),
+        );
+    }
 }
 
 /// A travelling probe's stream is paced: a capture has no avatar, so its focus is the camera's
