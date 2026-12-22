@@ -451,6 +451,8 @@ struct LiquidVsOut {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) depth: f32,
+    // The lamps that can matter to this patch of water ([`nwg_lights_near`]), a bit each.
+    @location(4) @interpolate(flat) lights: vec2<u32>,
     // A WMO interior pool's `MOMT.diffColor`, as its reference vertex carries; white elsewhere.
     @location(5) vcolor: vec4<f32>,
     // Distance from this vertex to the waterline in yards (UV1.y), for the shore foam.
@@ -5046,6 +5048,8 @@ struct BodyIn {
     unlit: bool,
     // ADT water (a terrain tile's liquid, not a WMO's).
     adt: bool,
+    // The lamps that can matter here ([`nwg_lights_near`]): to the pool, to the reflections.
+    lights: vec2<u32>,
 };
 
 /// The water column under a pixel and what it does to light.
@@ -7564,9 +7568,14 @@ fn nwg_caustic_gain(
     // Round 3: on the footprint's long axis mostly, so a grazing shelf fades instead of aliasing
     // into speckle (the geometric mean let Westfall's far shelf crawl); on the output pixel.
     let fp = mix(sqrt(fr.major * fr.minor), fr.major, 0.75) * sqrt(s2_out_scale2());
+    // The most it can be, were the bed in full sun: over deep water that is nothing, and the
+    // shadow need not be asked for.
+    let most = wu_caustic_keep(path, sig_turb) * water_reflect.preview.gains.x;
+    if (most * nwg_sun_share(vis.b, vis) < 1.0 / 256.0) {
+        return 1.0;
+    }
     let lit = water_sun_vis(sb.bed, 0.0) * vis.b;
-    let amp = wu_caustic_keep(path, sig_turb) * nwg_sun_share(lit, vis)
-        * water_reflect.preview.gains.x;
+    let amp = most * nwg_sun_share(lit, vis);
     if (amp < 1.0 / 256.0) {
         return 1.0;
     }
@@ -7758,20 +7767,55 @@ fn nwg_ggx(ns: vec2<f32>, v: vec3<f32>, l: vec3<f32>, a2: vec3<f32>) -> f32 {
     return dist * f / ((1.0 + lam_v + lam_l) * 4.0 * v.y);
 }
 
-/// The lights the pixel considers: the packed table's first entries, none from below the surface.
-fn nwg_light_count(world_pos: vec3<f32>) -> u32 {
-    if (!nwg_on(NWG_LIGHTS) || !nwg_above(world_pos)) {
+/// Farther than any point of a water triangle, and [`NWG_NEAR_SHIFT`] past it, lies from one of its
+/// corners, yards along the ground: the triangle is half of a 4.17-yard cell. A fall's may be any
+/// height, so height is never asked.
+const NWG_NEAR_MARGIN: f32 = 9.0;
+/// How far the point a pixel is shaded at may lie from the drawn surface, yards, for the corner's
+/// answer to hold.
+const NWG_NEAR_SHIFT: f32 = 2.0;
+
+/// The lights that can matter within [`NWG_NEAR_MARGIN`] of `p`, a bit each: x to the pool
+/// ([`nwg_pool`]), y to the reflections ([`nwg_lamps`]). Asked at a triangle's corner, so that a
+/// pixel tests a few lights and not the whole table; it leaves out only what the pixel's own test
+/// would.
+fn nwg_lights_near(p: vec3<f32>) -> vec2<u32> {
+    var near = vec2<u32>(0u);
+    let count = min(scene::point_count(), NWG_LIGHTS_MAX);
+    let eye = view.world_position.xyz;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let pos = scene::point_position(i);
+        if (distance(pos.xz, p.xz) < max(scene::point_reach(i), 1.0) + NWG_NEAR_MARGIN) {
+            near.x |= 1u << i;
+        }
+        let el = pos.xz - eye.xz;
+        let len_el = length(el);
+        let along = dot(p.xz - eye.xz, el / max(len_el, 1e-4));
+        if (along > -NWG_NEAR_MARGIN && along < len_el + 2.0 + NWG_NEAR_MARGIN) {
+            near.y |= 1u << i;
+        }
+    }
+    return near;
+}
+
+/// The lights the pixel considers, of those `near` it: the packed table's first entries, none from
+/// below the surface.
+fn nwg_lights_of(near: u32, world_pos: vec3<f32>) -> u32 {
+    let count = min(scene::point_count(), NWG_LIGHTS_MAX);
+    if (count == 0u || !nwg_on(NWG_LIGHTS) || !nwg_above(world_pos)) {
         return 0u;
     }
-    return min(scene::point_count(), NWG_LIGHTS_MAX);
+    return near & (0xffffffffu >> (32u - count));
 }
 
 /// The lights' irradiance on the surface point, in terrain's units (gamma, as `point_light_sum`
 /// adds it to a lit vertex), within each light's range and faded over its last quarter.
-fn nwg_pool(world_pos: vec3<f32>) -> vec3<f32> {
-    let count = nwg_light_count(world_pos);
+fn nwg_pool(world_pos: vec3<f32>, near: u32) -> vec3<f32> {
+    var left = nwg_lights_of(near, world_pos);
     var acc = vec3<f32>(0.0);
-    for (var i = 0u; i < count; i = i + 1u) {
+    while (left != 0u) {
+        let i = firstTrailingBit(left);
+        left &= left - 1u;
         let lv = scene::point_position(i) - world_pos;
         let range = max(scene::point_reach(i), 1.0);
         let d2 = dot(lv, lv);
@@ -7809,9 +7853,10 @@ fn nwg_lamps(
     to_view: vec3<f32>,
     a2: vec3<f32>,
     fr: NwgFrame,
+    near: u32,
 ) -> vec3<f32> {
-    let count = nwg_light_count(world_pos);
-    if (count == 0u) {
+    var left = nwg_lights_of(near, world_pos);
+    if (left == 0u) {
         return vec3<f32>(0.0);
     }
     let eye = view.world_position.xyz;
@@ -7830,7 +7875,9 @@ fn nwg_lamps(
     // The widest the lobes spread across the view, in slope.
     let spread = sqrt(max(a2.x, a2.y) + ta.y);
     var acc = vec3<f32>(0.0);
-    for (var i = 0u; i < count; i = i + 1u) {
+    while (left != 0u) {
+        let i = firstTrailingBit(left);
+        left &= left - 1u;
         let pos = scene::point_position(i);
         let lv = pos - world_pos;
         if (lv.y < 0.05) {
@@ -8085,9 +8132,10 @@ fn nwg_spec_hdr(
     surf: WaterSurface,
     fr: NwgFrame,
     fog_f: f32,
+    near: u32,
 ) -> vec3<f32> {
     let sp = nwg_sparkles(world_pos.xz, fr, glint, surf.rho_a);
-    let lamps = nwg_lamps(world_pos, n, n_lo, to_view, surf.a2, fr);
+    let lamps = nwg_lamps(world_pos, n, n_lo, to_view, surf.a2, fr, near);
     return glint * sp.keep + sp.add + lamps * fog_f;
 }
 
@@ -8340,7 +8388,7 @@ fn stylised_water(
     let body_light = nwg_light_pool(
         body_raw,
         optics.a_g,
-        nwg_pool(world_pos),
+        nwg_pool(world_pos, bi.lights.x),
         bi.unlit,
     );
     let pv_vis_b = vis.b;
@@ -9032,7 +9080,8 @@ fn stylised_water(
     }
     // Every highlight before one knee: the glint less the sparkles' share, the sparkles, the lamps
     // ([`nwg_spec_hdr`]); what the knee takes off is the glow's excess. The crest glow is body light.
-    let spec_hdr = nwg_spec_hdr(spec_glint * fog.f, world_pos, n, n_slide, to_view, surf, pv_fr, fog.f);
+    let spec_hdr = nwg_spec_hdr(spec_glint * fog.f, world_pos, n, n_slide, to_view, surf, pv_fr, fog.f,
+        bi.lights.y);
     var spec_shown = spec_hdr;
     if (pv_on(PV_GLINT | PV_SPARKLES | PV_LIGHTS)) {
         spec_shown = wg_spec_shape(spec_hdr, 1.0 - surf.rho_a);
@@ -9433,7 +9482,12 @@ fn vertex(in: LiquidVertex) -> LiquidVsOut {
     out.flow = vec2<f32>(0.0);
 #endif
     out.height = 0.0;
+    out.lights = vec2<u32>(0xffffffffu);
 #ifdef WATER_PREVIEW
+    // Only the heightfield's cells are known to be small.
+    if (w.path.x < 0.5 && w.kind.x < 0.5) {
+        out.lights = nwg_lights_near(out.world_position.xyz);
+    }
     // The surface height: on stylised ADT water (never magma, slime or a WMO's), near the eye.
     if (pv_surface_height_on() && w.path.x < 0.5 && w.kind.x < 0.5) {
         let reach = 1.0 - smoothstep(
@@ -9664,6 +9718,11 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         select(0.0, auth_floor * (1.0 - pow(swatch_at(shallow, deep, depth_f, ocean).w, 2.2)), w.path.x < 0.5),
         unlit,
         w.path.x < 0.5,
+        select(
+            vec2<u32>(0xffffffffu),
+            in.lights,
+            distance(wp_mean, in.world_position.xyz) < NWG_NEAR_SHIFT,
+        ),
     );
     return stylised_water(
         wp_mean,
