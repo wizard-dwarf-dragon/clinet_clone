@@ -2622,6 +2622,7 @@ mod tests {
                 shared: Handle::default(),
                 indices: None,
                 bounds: Default::default(),
+                bones: None,
             })
             .unwrap();
         let material = r.create_material(MaterialData::default()).unwrap();
@@ -2630,6 +2631,7 @@ mod tests {
             material,
             placement: Default::default(),
             foot: [0.0; 3],
+            pose: Default::default(),
         };
         let first = r.create_instance(instance).unwrap();
         r.create_instance(instance).unwrap();

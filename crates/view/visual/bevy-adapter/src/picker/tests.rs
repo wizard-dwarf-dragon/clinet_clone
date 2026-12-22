@@ -38,6 +38,7 @@ const LIE: Lie = Lie {
     stride: 12,
     position: 0,
     uv: None,
+    bones: None,
     indices: wgpu::IndexFormat::Uint32,
 };
 
@@ -143,6 +144,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
                     min: low.to_array(),
                     max: high.to_array(),
                 },
+                bones: None,
             })
             .unwrap();
         let m = bevy::math::Mat4::from(place).transpose();
@@ -158,6 +160,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
                     ],
                 },
                 foot: [0.0; 3],
+                pose: Default::default(),
             })
             .unwrap();
         if n % 11 == 0 {
@@ -198,7 +201,8 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         &mut encoder
     ));
     let ids = shared.each_ref().map(Handle::id);
-    table.settle(|id| {
+    table.settle(|shape| {
+        let id = shape.shared.id();
         let second = id == ids[1];
         Some(Place {
             block: (u32::from(second), 0),
@@ -279,6 +283,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
             shared: Handle::default(),
             indices: None,
             bounds: Bounds::default(),
+            bones: None,
         })
         .unwrap();
     let material = world.create_material(MaterialData::default()).unwrap();
@@ -288,6 +293,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
             material,
             placement: Default::default(),
             foot: [0.0; 3],
+            pose: Default::default(),
         })
         .unwrap();
     let mut table = Table::default();
@@ -364,6 +370,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
                 min: [-1.0, 0.0, -1.0],
                 max: [1.0, 0.0, 1.0],
             },
+            bones: None,
         })
         .unwrap();
     let middle = Vec3::new(9006.0, 0.0, -3000.0);
@@ -381,6 +388,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
                     ],
                 },
                 foot: [0.0; 3],
+                pose: Default::default(),
             })
             .ok();
     }
@@ -621,6 +629,7 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
                 min: [-1.0, 0.0, -1.0],
                 max: [1.0, 2.0, 1.0],
             },
+            bones: None,
         })
         .unwrap();
     let object = world
@@ -629,6 +638,7 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
             material,
             placement: at(10.0, 0.0, 0.0),
             foot: [0.0; 3],
+            pose: Default::default(),
         })
         .unwrap();
     let mut table = Table::default();
@@ -847,6 +857,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
                 min: [-1.0, 0.0, -1.0],
                 max: [1.0, 0.0, 1.0],
             },
+            bones: None,
         })
         .unwrap();
     let middle = Vec3::new(9006.0, 0.0, -3000.0);
@@ -863,6 +874,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
                     ],
                 },
                 foot: middle.to_array(),
+                pose: Default::default(),
             })
             .unwrap();
     }
@@ -877,6 +889,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
             stride: 20,
             position: 0,
             uv: Some(12),
+            bones: None,
             indices: wgpu::IndexFormat::Uint32,
         },
     };
@@ -1066,4 +1079,213 @@ fn no_leaf_goes_farther_than_the_widest_sway() {
         most > 0.7 * widest,
         "the limit is close: {most} of {widest}"
     );
+}
+
+/// A square hangs over flat ground, posed by a bone that carries it three yards aside. It is a mover
+/// from the start: the kept picture never holds it, and the shown one has it where the bone puts it,
+/// though the box of its unposed shape is somewhere else.
+#[test]
+fn a_posed_shape_casts_where_its_bones_put_it() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    let Some(mut pass) = NearMapPass::new(&device, &queue) else {
+        eprintln!("skipped: the card draws no near map");
+        return;
+    };
+    let view = CameraView {
+        position: [9000.0, 5.0, -3000.0],
+        forward: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        vertical_fov: 0.9,
+        aspect: 1.6,
+        near: 0.1,
+        view_distance: 300.0,
+    };
+    let texels = 512.0 / (1.0 + near_slices::MARGIN);
+    let slices = near_slices::fit(&view, Vec3::Y, texels);
+    let bytes = |b: &[u8], usage| hold(&device, &queue, b, usage);
+    // A vertex: its place, its four bones and their weights. All of it goes with the second bone.
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct Vertex([f32; 3], [u16; 4], [f32; 4]);
+    let corner = |x, z| Vertex([x, 0.0, z], [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    let square = [
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0),
+    ];
+    let order: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let vertices = bytes(bytemuck::cast_slice(&square), wgpu::BufferUsages::VERTEX);
+    let indices = bytes(bytemuck::cast_slice(&order), wgpu::BufferUsages::INDEX);
+    // The pose begins at row 5: a bone that changes nothing, then one that carries aside.
+    let still = [
+        [1.0f32, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let mut rows = vec![[0.0f32; 4]; 5];
+    rows.extend(still);
+    rows.extend(still);
+    rows[8][3] = 3.0;
+    let memory = bytes(bytemuck::cast_slice(&rows), wgpu::BufferUsages::STORAGE);
+
+    let mut world = WorldTable::default();
+    let material = world.create_material(MaterialData::default()).unwrap();
+    let mesh = world
+        .create_mesh(MeshData {
+            shared: Handle::default(),
+            indices: None,
+            bounds: Bounds {
+                min: [-1.0, 0.0, -1.0],
+                max: [1.0, 0.0, 1.0],
+            },
+            bones: Some(BonesData {
+                shared: Buffer::from(memory),
+                joints: Mesh::ATTRIBUTE_JOINT_INDEX.id,
+                weights: Mesh::ATTRIBUTE_JOINT_WEIGHT.id,
+            }),
+        })
+        .unwrap();
+    let middle = Vec3::new(9006.0, 0.0, -3000.0);
+    let mut put = |size: f32, height: f32, pose| {
+        let mut placement = at(middle.x, height, middle.z);
+        placement.rows[0][0] = size;
+        placement.rows[2][2] = size;
+        world
+            .create_instance(InstanceData {
+                mesh,
+                material,
+                placement,
+                foot: [0.0; 3],
+                pose,
+            })
+            .unwrap()
+    };
+    // The ground is the same shape, not posed.
+    put(2000.0, 0.0, render_records::Pose::default());
+    let posed = render_records::Pose {
+        first_row: 5,
+        bones: 2,
+        reach: 5.0,
+    };
+    let object = put(1.0, 40.0, posed);
+
+    let mut table = Table::default();
+    table.apply(world.take_changes(), 0.0);
+    let lie = Lie {
+        stride: std::mem::size_of::<Vertex>() as u64,
+        position: 0,
+        uv: None,
+        bones: Some((12, 20)),
+        indices: wgpu::IndexFormat::Uint32,
+    };
+    table.settle(|_| {
+        Some(Place {
+            block: (0, 0),
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 6,
+            lie,
+        })
+    });
+    assert_eq!(table.take_changed().len(), 1, "only the ground is kept");
+    assert_eq!(table.mover_slices(&slices) & 1, 1, "the posed one moves");
+    table.settle_movers(100.0);
+    assert!(table.take_changed().is_empty(), "and never comes to rest");
+
+    let size = wgpu::Extent3d {
+        width: 512,
+        height: 512,
+        depth_or_array_layers: 2 * SLICES as u32,
+    };
+    let picture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let shown = Shown {
+        slices,
+        ..Default::default()
+    };
+    let shown = bytes(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
+    let mut picker = Picker::new(&device);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let fresh = pass.follows_to_the_end();
+    assert!(picker.encode(
+        &mut table,
+        slices,
+        1,
+        1,
+        fresh,
+        &device,
+        &queue,
+        &mut encoder
+    ));
+    let (parts, _) = table.part_draws(|_| Some((vertices.clone(), indices.clone())));
+    pass.encode(
+        &picker.lists(&table).unwrap(),
+        &parts,
+        Vec::new(),
+        &shown,
+        &picture,
+        1,
+        1,
+        texels,
+        &device,
+        &mut encoder,
+    );
+    let out = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 512 * 512 * 4 * 2 * SLICES as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        picture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &out,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(512 * 4),
+                rows_per_image: Some(512),
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+    let depths = read_back(&device, &out);
+    let s = slices[0];
+    let height = |layer: usize, across: f32| {
+        let p = middle + Vec3::new(across, 0.0, 0.3);
+        let on = |r: &[f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
+        let x = (on(&s.rows[0]) / s.radius * 0.5 + 0.5) * 512.0;
+        let y = (0.5 - on(&s.rows[1]) / s.radius * 0.5) * 512.0;
+        let depth = depths[layer * 512 * 512 + y as usize * 512 + x as usize];
+        depth * (s.radius + s.reach) - s.radius - s.rows[2][3]
+    };
+    assert!(
+        height(0, 3.0).abs() < 0.05,
+        "the kept picture is without it"
+    );
+    assert!(
+        (height(SLICES, 3.0) - 40.0).abs() < 0.05,
+        "where its bone is"
+    );
+    assert!(height(SLICES, 0.0).abs() < 0.05, "not where it was made");
+
+    // It goes, and its row is free: nothing is left to draw or to redraw.
+    world.release_instance(object);
+    table.apply(world.take_changes(), 101.0);
+    assert!(table.take_changed().is_empty());
+    assert_eq!(table.mover_slices(&slices), 0);
 }

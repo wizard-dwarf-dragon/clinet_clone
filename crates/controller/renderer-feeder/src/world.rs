@@ -13,7 +13,7 @@ use bevy::image::Image;
 use bevy::log::warn;
 use render_records::{
     CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialData, MaterialHandle,
-    MeshHandle, Placement, TextureHandle,
+    MeshHandle, Placement, Pose, TextureHandle,
 };
 use renderer::{MeshData, Renderer, TextureData};
 
@@ -29,6 +29,8 @@ pub struct Object {
     pub placement: Placement,
     /// The point it sways about in the wind, in the world.
     pub foot: [f32; 3],
+    /// How its shape is bent.
+    pub pose: Pose,
 }
 
 struct Fed {
@@ -44,6 +46,8 @@ struct FedObject {
     material: usize,
     instance: InstanceHandle,
     visible: bool,
+    /// Where a posed object was last said to stand, and its bones to be.
+    posed: (Placement, Pose),
 }
 
 struct FedMaterial {
@@ -214,6 +218,37 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
         }
     }
 
+    /// Poses each object of a region: its bones, and where it stands with them. An object already told
+    /// so is told nothing: what its bones hold may change with no call.
+    pub fn pose(
+        &mut self,
+        renderer: &mut dyn Renderer,
+        region: K,
+        placement: Placement,
+        foot: [f32; 3],
+        pose: Pose,
+    ) {
+        let Some(fed) = self.regions.get_mut(&region) else {
+            return;
+        };
+        for object in fed.objects.iter_mut().flatten() {
+            if object.posed == (placement, pose) {
+                continue;
+            }
+            object.posed = (placement, pose);
+            renderer.update_instance(
+                object.instance,
+                InstanceChange {
+                    changed: InstanceChange::PLACEMENT | InstanceChange::POSE,
+                    placement,
+                    foot,
+                    pose,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     /// Releases a region's objects.
     pub fn release(&mut self, renderer: &mut dyn Renderer, region: K) {
         let Some(fed) = self.regions.remove(&region) else {
@@ -254,6 +289,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
                 material: handle,
                 placement: object.placement,
                 foot: object.foot,
+                pose: object.pose,
             })
         });
         match instance {
@@ -262,6 +298,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
                 material,
                 instance,
                 visible: true,
+                posed: (object.placement, object.pose),
             }),
             Err(e) => {
                 renderer.release_mesh(mesh);

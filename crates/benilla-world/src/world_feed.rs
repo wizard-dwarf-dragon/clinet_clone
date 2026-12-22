@@ -75,12 +75,14 @@ fn feed_ground(
                     min: cell.min.to_array(),
                     max: cell.max.to_array(),
                 },
+                bones: None,
             },
             material: render_records::MaterialData::default(),
             cutout: None,
             // Its mesh is in world coordinates.
             placement: render_records::Placement::default(),
             foot: [0.0; 3],
+            pose: Default::default(),
         };
         let version = version_of(mesh.id());
         fed.feeder

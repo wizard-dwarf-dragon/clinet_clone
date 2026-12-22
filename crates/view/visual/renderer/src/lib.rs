@@ -34,8 +34,24 @@ pub struct MeshData {
     pub shared: bevy::asset::Handle<bevy::mesh::Mesh>,
     /// The part of the mesh's index list that is this shape; `None` is all of it.
     pub indices: Option<Range<u32>>,
-    /// The box around the shape, in the mesh's own space.
+    /// The box around the shape, in the mesh's own space. A posed instance's pose says how far it
+    /// reaches instead.
     pub bounds: Bounds,
+    /// What poses it; `None` for a shape without bones.
+    pub bones: Option<BonesData>,
+}
+
+/// What a posed shape is posed by: the memory its instances' bones are in (shared, as [`MeshData`]
+/// is; each instance's [`render_records::Pose`] says where in it), and which of the mesh's vertex
+/// attributes name a point's four bones (16-bit whole numbers) and their weights.
+#[derive(Clone, Debug)]
+pub struct BonesData {
+    /// The memory, in rows of four numbers.
+    pub shared: bevy::render::render_resource::Buffer,
+    /// The attribute that names the four bones.
+    pub joints: bevy::mesh::MeshVertexAttributeId,
+    /// The attribute that holds their weights.
+    pub weights: bevy::mesh::MeshVertexAttributeId,
 }
 
 /// A texture, by the picture already on the graphics card (shared, as [`MeshData`] is). It names

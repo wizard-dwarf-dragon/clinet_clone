@@ -9,10 +9,15 @@ struct Instance {
     mesh: u32,
     material: u32,
     visible: u32,
-    // 1 for a mover: drawn each frame over a copy of the kept picture, never into it.
+    // 1 for a mover, as every posed object is: drawn each frame over a copy of the kept picture, never into it.
     mover: u32,
     foot: vec3<f32>,
-    unused: u32,
+    // A posed object's bones: their first row, how many (0: not posed), and how far they carry it.
+    first_row: u32,
+    bones: u32,
+    reach: f32,
+    unused_0: u32,
+    unused_1: u32,
 }
 
 struct Material {
@@ -98,8 +103,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if mesh.index_count == 0u {
         return;
     }
-    let low = vec3(mesh.low_x, mesh.low_y, mesh.low_z);
-    let high = vec3(mesh.high_x, mesh.high_y, mesh.high_z);
+    var low = vec3(mesh.low_x, mesh.low_y, mesh.low_z);
+    var high = vec3(mesh.high_x, mesh.high_y, mesh.high_z);
+    if object.bones > 0u {
+        low = vec3(-object.reach);
+        high = vec3(object.reach);
+    }
     let middle = vec4(0.5 * (low + high), 1.0);
     let half_size = 0.5 * (high - low);
     let centre = vec4(

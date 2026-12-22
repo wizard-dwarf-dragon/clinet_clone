@@ -173,6 +173,8 @@ pub(crate) struct Lie {
     pub position: u64,
     /// Bytes from a vertex's start to its texture coordinate; a mesh without one casts no cutout.
     pub uv: Option<u64>,
+    /// Bytes from a vertex's start to its four bones and to their weights, in a posed shape.
+    pub bones: Option<(u64, u64)>,
     pub indices: wgpu::IndexFormat,
 }
 
@@ -193,6 +195,8 @@ pub(crate) struct PartDraws {
 pub(crate) struct Lists<'a> {
     pub instances: &'a wgpu::Buffer,
     pub materials: &'a wgpu::Buffer,
+    /// The posed objects' bones; `None` while nothing is posed.
+    pub bones: Option<&'a wgpu::Buffer>,
     pub draws: &'a wgpu::Buffer,
     pub counts: &'a wgpu::Buffer,
     /// Draws each slice has room for.
@@ -212,6 +216,8 @@ pub(crate) struct NearMapPass {
     /// Each slice's own number, as its draws read it.
     numbers: wgpu::Buffer,
     number_step: u32,
+    /// Stands in for the bones while nothing is posed.
+    no_bones: wgpu::Buffer,
     /// The card can read how many draws a list holds; without it the list is followed to its end,
     /// past entries that draw nothing.
     counted: bool,
@@ -256,6 +262,7 @@ impl NearMapPass {
                 storage(1, false, 0),
                 storage(2, true, 16),
                 storage(3, false, 0),
+                storage(4, false, 0),
             ],
         });
         let number_step = device.limits().min_uniform_buffer_offset_alignment.max(16);
@@ -292,6 +299,12 @@ impl NearMapPass {
             pipelines: HashMap::default(),
             numbers,
             number_step,
+            no_bones: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("near_map_no_bones"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             counted: device
                 .features()
                 .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
@@ -376,6 +389,10 @@ impl NearMapPass {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: lists.materials.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: (lists.bones.unwrap_or(&self.no_bones)).as_entire_binding(),
                 },
             ],
         });
@@ -513,12 +530,31 @@ fn pipeline(
             shader_location: 1,
         });
     }
+    if let Some((joints, weights)) = lie.bones {
+        attributes.extend([
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint16x4,
+                offset: joints,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: weights,
+                shader_location: 3,
+            },
+        ]);
+    }
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("near_map"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if cutouts { "card_vertex" } else { "vertex" }),
+            entry_point: Some(match (cutouts, lie.bones.is_some()) {
+                (false, false) => "vertex",
+                (false, true) => "posed_vertex",
+                (true, false) => "card_vertex",
+                (true, true) => "posed_card_vertex",
+            }),
             compilation_options: Default::default(),
             buffers: &[wgpu::VertexBufferLayout {
                 array_stride: lie.stride,

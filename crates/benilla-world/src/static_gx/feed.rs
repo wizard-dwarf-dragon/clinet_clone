@@ -18,6 +18,7 @@ fn objects(draw: &GxCellDraw) -> impl Iterator<Item = Object> + '_ {
                 min: c.bounds.0.to_array(),
                 max: c.bounds.1.to_array(),
             },
+            bones: None,
         },
         material: c.material,
         cutout: c
@@ -26,6 +27,7 @@ fn objects(draw: &GxCellDraw) -> impl Iterator<Item = Object> + '_ {
             .map(|shared| renderer::TextureData { shared }),
         placement: at(draw.origin),
         foot: c.transform.translation.to_array(),
+        pose: Default::default(),
     })
 }
 

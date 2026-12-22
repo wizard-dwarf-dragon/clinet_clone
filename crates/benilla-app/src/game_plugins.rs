@@ -173,8 +173,6 @@ impl PluginGroup for GamePlugins {
             // that `CvarPlugin` (two lines down) must already see when `load_config` applies the
             // saved values at Startup — the same edge that pins the two knob plugins around them.
             .add(crate::shadow_core::ShadowCorePlugin)
-            .add(crate::character_shadow::CharacterShadowPlugin)
-            .add(crate::world_shadow::WorldShadowPlugin)
             .add(crate::torch_shadow::TorchShadowPlugin)
             // MONKEY (dynamic interiors): the fixture-lit interior lane's cvar bridge — independent
             // of the shadow lanes, a plain drop-in.

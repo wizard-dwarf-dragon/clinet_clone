@@ -6,15 +6,10 @@
 //! camera, the shadow-map resource, the invisible proxy caster material, and the sun aiming — plus
 //! the geometry-collection helpers the lanes share. The receivers live in benilla's own shaders.
 //!
-//! The two lanes ([`super::character_shadow`], [`super::world_shadow`]) are EQUAL and independent:
-//! each is its own plugin that depends only on this core, never on the other. They coordinate with
-//! the rig through two resources, with a deliberate one-frame handshake:
-//! - [`ShadowDemand`] — each active lane ORs `true` in (in the [`ShadowSet::Lanes`] set); the rig
-//!   reads it next frame to decide whether the sun should exist. A lane that is removed simply stops
-//!   contributing demand — the core needs no edit.
-//! - [`ShadowFrame`] — the rig publishes the shared per-frame facts (is it active, the caster
-//!   material, the camera/light position, the sun direction, the two collection reaches) for the
-//!   lanes to read when they build their casters.
+//! The old map holds no caster any more: the ground, the scenery, models drawn one by one and
+//! characters cast from the near map (docs/architecture/l3-sun-shadows.md). This rig, its settings
+//! and its half of `sun_visibility` go in the last part of step L3.3. Until then the torch lane still
+//! raises [`ShadowDemand`] and reads [`ShadowFrame`].
 //!
 //! Why ONE shared light and not one per lane: benilla's custom receiver shaders sample a SINGLE
 //! directional light (they assign, not accumulate, over the light loop). Two lights would double the
@@ -26,14 +21,11 @@
 //! corruption seen during the first experiment. Only the private-layer proxy casts.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::Visibility;
-use bevy::ecs::entity::EntityHashSet;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::light::DirectionalLight;
 use bevy::light::DirectionalLightShadowMap;
-use bevy::light::NotShadowReceiver;
 use bevy::light::ShadowFilteringMethod;
 use bevy::mesh::Indices;
 use bevy::mesh::Mesh;
@@ -41,8 +33,6 @@ use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::Material;
 use bevy::pbr::MaterialPipeline;
 use bevy::pbr::MaterialPlugin;
-use bevy::pbr::MeshMaterial3d;
-use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::AsBindGroup;
@@ -51,11 +41,6 @@ use bevy::render::render_resource::SpecializedMeshPipelineError;
 use bevy::shader::ShaderRef;
 use bevy_adapter::SceneLight;
 
-use benilla_assets::coords::wow_to_bevy;
-use benilla_assets::materials::WowModelMaterial;
-use benilla_world::billboard::BillboardCard;
-use benilla_world::interact::PickMesh;
-use formats::ModelBlend;
 // MONKEY (moon shadows): `sun_shadow_strength` is the rig's half of the hand-over law — WHICH body
 // this one directional light is aimed at. Imported rather than mirrored so the aim and the packed
 // weight can never disagree about which map the receivers are reading.
@@ -63,8 +48,6 @@ use benilla_world::lighting::{
     moon_shadow_weight, sun_shadow_strength, ShadowBody, ShadowDistance, ShadowFilterGaussian,
     ShadowHandover, SunShadows,
 };
-use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
-use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
 use benilla_world::view::WorldCamera;
 
 use crate::char_select::ClientState;
@@ -155,47 +138,6 @@ pub(crate) fn clamp_shadow_map_size(asked: u32) -> u32 {
         .unwrap_or(&DEFAULT_SHADOW_MAP_SIZE)
 }
 
-/// A lane's rebuild cadence gate. Holds the timestamp of the last rebuild and answers "may I
-/// rebuild now?" against a live Hz cap.
-///
-/// Deliberately time-based rather than frame-counted: the point is to bound the rebuild WORK per
-/// second, and a frame counter would tighten the real cadence exactly when the frame rate is
-/// already high (where the work is affordable) and loosen it when it drops (where it is not).
-///
-/// `rate == 0` means "every frame" — the pre-cvar behaviour, kept reachable so the cap can be
-/// ruled out as the cause of any artefact in one keystroke.
-#[derive(Default)]
-pub(crate) struct RebuildRate {
-    last: Option<f32>,
-}
-
-impl RebuildRate {
-    /// True when a rebuild is due at `now` (seconds since app start) for a cap of `rate` Hz; the
-    /// timestamp is taken on the way out, so a `true` consumes the slot. The FIRST call is always
-    /// due — a lane that has never built has nothing to show.
-    pub(crate) fn due(&mut self, now: f32, rate: u32) -> bool {
-        if rate == 0 {
-            self.last = Some(now);
-            return true;
-        }
-        let interval = 1.0 / rate as f32;
-        // `now < last` (a time reset) is treated as due rather than as a very long wait.
-        let due = self
-            .last
-            .is_none_or(|last| now - last >= interval || now < last);
-        if due {
-            self.last = Some(now);
-        }
-        due
-    }
-
-    /// Forget the last rebuild, so the lane's next frame rebuilds immediately. Called when a lane
-    /// tears its caster down — the mesh it was pacing no longer exists.
-    pub(crate) fn reset(&mut self) {
-        self.last = None;
-    }
-}
-
 /// The tallest COMMON caster the reach law budgets for (the big Elwynn/Duskwood tree class, in world
 /// units). Not a clamp on what casts — only on how far past the resolve range collection hunts.
 const MAX_CASTER_HEIGHT: f32 = 35.0;
@@ -248,10 +190,6 @@ fn sun_snap_due(held: Option<Vec3>, live: Vec3) -> bool {
 fn shadow_travel(to_body: Vec3) -> Vec3 {
     -to_body.normalize_or(Vec3::Z)
 }
-
-/// Marks a layer-31 caster mesh (either lane's). Kept for teardown/inspection symmetry.
-#[derive(Component)]
-pub(crate) struct ShadowCaster;
 
 #[derive(Component)]
 // MONKEY (volumetric fog): identify the celestial map without touching other lights.
@@ -649,41 +587,6 @@ fn manage_rig(
 // Shared caster-building helpers, used by both lanes.
 // ---------------------------------------------------------------------------------------------
 
-/// Spawn a SOLID caster entity on the private shadow layer with the shared proxy material.
-pub(crate) fn spawn_solid_caster(
-    commands: &mut Commands,
-    mesh: Handle<Mesh>,
-    material: Handle<ShadowCasterMaterial>,
-) -> Entity {
-    commands
-        .spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            Visibility::Visible,
-            renderer_feeder::RendererFeeder::render_layers_layer(PLAYER_SHADOW_LAYER),
-            NoFrustumCulling,
-            NotShadowReceiver,
-            ShadowCaster,
-        ))
-        .id()
-}
-
-/// Append a triangle list, dropping WHOLE triangles whose indices exceed the vertex range (filtering
-/// single indices out of a `TriangleList` rewires the rest of the submesh into garbage).
-pub(crate) fn append_triangles(
-    source: &[u32],
-    vertex_count: u32,
-    base: u32,
-    indices: &mut Vec<u32>,
-) {
-    for triangle in source.as_chunks::<3>().0 {
-        if triangle.iter().all(|index| *index < vertex_count) {
-            indices.extend(triangle.iter().map(|index| base + *index));
-        }
-    }
-}
-
 /// Take a caster mesh's own buffers so a rebuild reuses their allocations. The mesh is left
 /// attribute-less until [`restore_mesh_buffers`] puts them back.
 pub(crate) fn take_mesh_buffers(mesh: &mut Mesh) -> (Vec<[f32; 3]>, Vec<u32>) {
@@ -726,201 +629,14 @@ pub(crate) fn empty_shadow_mesh() -> Mesh {
     mesh
 }
 
-/// Collect the per-frame ENTITY caster geometry a lane wants into its buffers. `want_creatures` /
-/// `want_environment` select which kinds this caster admits — the CHARACTER lane wants creatures,
-/// the WORLD lane wants entity-resident environment (gameobjects, faded doodads, WMO props). Returns
-/// `(admitted, occluder-rejected)` for the trace. Range-gates before any vertex work. The `parts`
-/// query is written inline (not aliased) so a lane can pass its own identically-typed query.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::type_complexity)] // the caster query a lane passes in, spelled out
-pub(crate) fn collect_entity_geometry(
-    parts: &Query<
-        (
-            Entity,
-            &PickMesh,
-            &ModelPart,
-            Option<&GlobalTransform>,
-            Option<&RigPart>,
-            &ShadowOccluder,
-            Option<&MeshMaterial3d<WowModelMaterial>>,
-        ),
-        Without<BillboardCard>,
-    >,
-    rigs: &Query<&RigSkin>,
-    palettes: &RigPalettes,
-    want_creatures: bool,
-    want_environment: bool,
-    light_position: Vec3,
-    creature_reach: f32,
-    doodad_reach: f32,
-    positions: &mut Vec<[f32; 3]>,
-    indices: &mut Vec<u32>,
-    mut built_parts: Option<&mut EntityHashSet>,
-) -> (u32, u32) {
-    let (mut admitted, mut rejected) = (0u32, 0u32);
-    for (entity, pick, part, global, rig_part, occluder, _material) in parts.iter() {
-        if !casts_realtime_shadow(part.kind, part.blend, want_creatures, want_environment) {
-            continue;
-        }
-        // The content half of the visibility law (toggles, far clip, distance fade, material
-        // alpha) — NOT `InheritedVisibility`, which folds camera-orientation verdicts a shadow
-        // caster must ignore (a tree behind the camera still blocks the sun).
-        if !occluder.0 {
-            rejected += 1;
-            continue;
-        }
-        let reach = match part.kind {
-            ModelKind::Creature | ModelKind::GameObject => creature_reach,
-            ModelKind::Doodad | ModelKind::Wmo => doodad_reach,
-        };
-        let anchor = global.map(GlobalTransform::translation).or_else(|| {
-            rig_part
-                .and_then(|rig_part| rigs.get(rig_part.0).ok())
-                .and_then(|rig| palettes.slot_origin(rig.slot))
-        });
-        let Some(anchor) = anchor else { continue };
-        if anchor.distance_squared(light_position) > reach * reach {
-            continue;
-        }
-        admitted += 1;
-        let base = positions.len() as u32;
-        if let Some(rig_part) = rig_part {
-            append_skinned(pick, rig_part, rigs, palettes, positions);
-        } else if let Some(global) = global {
-            positions.extend(
-                pick.0
-                    .positions
-                    .iter()
-                    .map(|p| global.transform_point(wow_to_bevy(*p)).to_array()),
-            );
-        }
-        let added = positions.len() as u32 - base;
-        if added != 0 {
-            let before = indices.len();
-            append_triangles(&pick.0.indices, added, base, indices);
-            // MONKEY (moon shadows): readiness is a successful triangle append, not admission
-            // or a material handle. Missing palettes / pending mesh data must keep the oval.
-            if indices.len() > before {
-                if let Some(built) = built_parts.as_deref_mut() {
-                    built.insert(entity);
-                }
-            }
-        }
-    }
-    (admitted, rejected)
-}
-
-/// The per-frame entity caster's admit law. CHARACTERS (creatures/players/mounts) are opaque +
-/// alpha-test (hair/fringe cards are small, so casting them solid doesn't box out). Entity-resident
-/// ENVIRONMENT (gameobjects, faded doodads, WMO props) is OPAQUE only — a foliage leaf-card cast
-/// solid becomes a box; the near map casts it leaf-shaped instead. Additive/transparent geometry never casts a solid shadow.
-fn casts_realtime_shadow(
-    kind: ModelKind,
-    blend: ModelBlend,
-    want_creatures: bool,
-    want_environment: bool,
-) -> bool {
-    match kind {
-        ModelKind::Creature => {
-            want_creatures && matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-        }
-        _ => want_environment && matches!(blend, ModelBlend::Opaque),
-    }
-}
-
-fn append_skinned(
-    pick: &PickMesh,
-    rig_part: &RigPart,
-    rigs: &Query<&RigSkin>,
-    palettes: &RigPalettes,
-    positions: &mut Vec<[f32; 3]>,
-) {
-    let Ok(rig) = rigs.get(rig_part.0) else {
-        return;
-    };
-    let Some(palette) = palettes.world_palette(rig.slot, rig.bones() as usize) else {
-        return;
-    };
-    for (index, position) in pick.0.positions.iter().enumerate() {
-        // A vertex without skinning data still gets an entry, or `positions` shortens against the
-        // index buffer and rewires later triangles. Seat it on the root matrix.
-        let (Some(joints), Some(weights)) = (pick.0.joints.get(index), pick.0.weights.get(index))
-        else {
-            let fallback = palette
-                .first()
-                .map(|matrix| matrix.transform_point3(wow_to_bevy(*position)))
-                .unwrap_or(Vec3::ZERO);
-            positions.push(fallback.to_array());
-            continue;
-        };
-        let mut skinned = Vec3::ZERO;
-        for lane in 0..4 {
-            if weights[lane] > 0.0 {
-                if let Some(matrix) = palette.get(joints[lane] as usize) {
-                    skinned += matrix.transform_point3(wow_to_bevy(*position)) * weights[lane];
-                }
-            }
-        }
-        positions.push(skinned.to_array());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        append_triangles, casts_realtime_shadow, clamp_shadow_map_size, shadow_reach_extension,
-        shadow_travel, static_collection_reach, sun_snap_due, RebuildRate, DEFAULT_SHADOW_DISTANCE,
-        DEFAULT_SHADOW_MAP_SIZE, MAX_CASTER_HEIGHT, SHADOW_MAP_SIZES, SHADOW_REACH_CAP,
-        STATIC_REBUILD_STEP, SUN_SNAP_RADIANS,
+        clamp_shadow_map_size, shadow_reach_extension, shadow_travel, static_collection_reach,
+        sun_snap_due, DEFAULT_SHADOW_DISTANCE, DEFAULT_SHADOW_MAP_SIZE, MAX_CASTER_HEIGHT,
+        SHADOW_MAP_SIZES, SHADOW_REACH_CAP, STATIC_REBUILD_STEP, SUN_SNAP_RADIANS,
     };
-    use benilla_world::model_render::ModelKind;
     use bevy::prelude::{Quat, Vec3};
-    use formats::ModelBlend;
-
-    #[test]
-    fn each_lane_admits_only_its_own_kinds() {
-        // The character lane wants creatures (opaque + alpha-test), not environment.
-        assert!(casts_realtime_shadow(
-            ModelKind::Creature,
-            ModelBlend::Opaque,
-            true,
-            false
-        ));
-        assert!(casts_realtime_shadow(
-            ModelKind::Creature,
-            ModelBlend::AlphaTest,
-            true,
-            false
-        ));
-        assert!(!casts_realtime_shadow(
-            ModelKind::Creature,
-            ModelBlend::Blend,
-            true,
-            false
-        ));
-        assert!(!casts_realtime_shadow(
-            ModelKind::Doodad,
-            ModelBlend::Opaque,
-            true,
-            false
-        ));
-        // The world lane wants environment (opaque only), not creatures.
-        for kind in [ModelKind::GameObject, ModelKind::Doodad, ModelKind::Wmo] {
-            assert!(casts_realtime_shadow(kind, ModelBlend::Opaque, false, true));
-            assert!(!casts_realtime_shadow(
-                kind,
-                ModelBlend::AlphaTest,
-                false,
-                true
-            ));
-        }
-        assert!(!casts_realtime_shadow(
-            ModelKind::Creature,
-            ModelBlend::Opaque,
-            false,
-            true
-        ));
-    }
 
     /// Step M4a: the rig aims along the delivered body, unclamped: a low sun's light travels
     /// nearly level (long shadows), and the bearing is the body's own.
@@ -1024,56 +740,6 @@ mod tests {
         assert!(
             static_collection_reach(Vec3::NEG_Y, DEFAULT_SHADOW_DISTANCE)
                 >= DEFAULT_SHADOW_DISTANCE + STATIC_REBUILD_STEP
-        );
-    }
-
-    #[test]
-    fn an_out_of_range_index_drops_its_whole_triangle_and_no_others() {
-        let mut out = Vec::new();
-        append_triangles(&[0, 1, 2, 1, 2, 9, 2, 0, 1], 3, 10, &mut out);
-        assert_eq!(out, vec![10, 11, 12, 12, 10, 11]);
-    }
-
-    /// MONKEY (sun shadow perf): the rate gate's arithmetic, which is the whole of the two lanes'
-    /// new behaviour. Three properties, each one a way the cap could go wrong in a way you would
-    /// only notice as a stuttering or frozen shadow:
-    /// 1. the FIRST call is always due (a lane with no mesh yet must not wait a frame-interval),
-    /// 2. a due call CONSUMES the slot (otherwise a 30 Hz cap rebuilds every frame forever),
-    /// 3. the interval is measured from the last GRANT, not from the last ask.
-    #[test]
-    fn the_rebuild_gate_paces_from_the_last_grant_and_first_call_is_always_due() {
-        let mut gate = RebuildRate::default();
-        assert!(gate.due(10.0, 30), "first call has nothing to show yet");
-        assert!(
-            !gate.due(10.01, 30),
-            "10 ms later is inside a 33 ms interval"
-        );
-        assert!(
-            !gate.due(10.03, 30),
-            "still inside, measured from the grant"
-        );
-        assert!(gate.due(10.04, 30), "past 1/30 s — due again");
-        assert!(!gate.due(10.05, 30), "the grant reset the clock");
-        // A reset (the lane tore its caster down) re-arms immediately.
-        gate.reset();
-        assert!(gate.due(10.051, 30));
-    }
-
-    /// `rate == 0` is the documented "every frame" escape hatch, and a backwards clock (a time
-    /// reset) must read as due rather than as a very long wait — a lane frozen until the clock
-    /// catches up would look exactly like a broken shadow.
-    #[test]
-    fn the_rebuild_gate_has_an_every_frame_arm_and_survives_a_clock_reset() {
-        let mut gate = RebuildRate::default();
-        for t in 0..5 {
-            assert!(gate.due(100.0 + t as f32 * 0.001, 0), "rate 0 never gates");
-        }
-        let mut gate = RebuildRate::default();
-        assert!(gate.due(100.0, 15));
-        assert!(!gate.due(100.01, 15));
-        assert!(
-            gate.due(0.0, 15),
-            "a clock that went backwards is due, not stuck"
         );
     }
 

@@ -1,5 +1,5 @@
 //! MONKEY (torch shadows, Phase 1) — the interior point-light shadow lane, a plug-in on
-//! [`super::shadow_core`], independent of [`super::world_shadow`]/[`super::character_shadow`].
+//! [`super::shadow_core`].
 //!
 //! **Why this is not Bevy's point shadows.** benilla's world camera sets
 //! `bevy::light::cluster::ClusterConfig::None`, which disables Bevy's point/spot clustering AND

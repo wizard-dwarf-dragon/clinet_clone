@@ -77,7 +77,6 @@ mod sky_quality;
 // MONKEY (ao): optional screen-space ambient occlusion plugin.
 mod ssao;
 // MONKEY (skybox): the zoneSkyboxes cvar bridge.
-mod character_shadow;
 mod entities;
 mod fishing_line;
 mod footprints;
@@ -226,7 +225,6 @@ mod vplates;
 mod weapon_trail;
 mod window_attention;
 mod world_backdrop;
-mod world_shadow;
 mod world_state;
 mod world_state_ui;
 

@@ -628,6 +628,28 @@ sequenceDiagram
 | The one sway law | `bevy-adapter/src/wind_hook.wgsl` |
 | Leaves and grass in the picture | `wow_model.wgsl`, `static_gx.wgsl`, through `scene::wind()` |
 
+### Poses, as built
+
+- **A posed object is always a mover.** Its bones change on the graphics card with no call, so it is in
+  no kept picture. The feeder calls `update_instance` only when it moves, takes other bones, or
+  outgrows the room its pose was given.
+- **Where a pose is.** The mesh names the memory its instances' bones are in, and which of its vertex
+  attributes name a point's bones and their weights. An instance's `Pose` says where in that memory
+  its bones begin, how many there are, and how far from its place the posed shape reaches. The picker
+  uses that reach in place of the unposed shape's box.
+- **A lazily posed prop** (animated scenery) is an unposed object until its rig wakes, and is then
+  registered again as a posed one.
+
+| In the diagrams | In the code |
+|---|---|
+| Animation, each rig's pose | `benilla-world/src/rig_palette.rs` (`RigPalettes`), final after `RigsPosed` |
+| Renderer feeder: characters, mounts, gear, posed objects | `benilla-world/src/model_render/feed.rs` (`feed_models`, `pose_of`) |
+| `update_instance`: place, pose | `renderer-feeder/src/world.rs` (`WorldFeeder::pose`) |
+| Instance pose | `render-records/src/world.rs` (`Pose`), `renderer/src/lib.rs` (`BonesData` in `MeshData`) |
+| World table: poses | `world_table.rs` (`InstanceRow`), `picker.rs` (`Table::posed`, `Table::bones`) |
+| Picker: movers | `picker.rs` (`mover_slices`), `picker.wgsl` |
+| Near map pass: posed shapes are posed | `near_map.wgsl` (`posed_vertex`, `posed_card_vertex`) |
+
 ### What changes hands
 
 ```mermaid

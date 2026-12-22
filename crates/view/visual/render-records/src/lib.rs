@@ -23,7 +23,7 @@ pub use material::{
 pub use weather::{FrameWeather, WindState};
 pub use world::{
     Bounds, CameraView, CreateError, InstanceChange, InstanceData, InstanceHandle, MaterialHandle,
-    MeshHandle, Placement, TextureHandle,
+    MeshHandle, Placement, Pose, TextureHandle,
 };
 
 /// One fog: a colour that fades in from `start` to `end` (yards from the eye).

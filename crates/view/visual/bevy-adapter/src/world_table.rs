@@ -25,7 +25,13 @@ pub(crate) struct InstanceRow {
     pub mover: u32,
     /// The point it sways about in the wind, in the world.
     pub foot: [f32; 3],
-    pub unused: u32,
+    /// Its bones' first row in their memory.
+    pub first_row: u32,
+    /// How many bones it has; 0 when it is not posed.
+    pub bones: u32,
+    /// How far a posed shape reaches from the object's place (yards).
+    pub reach: f32,
+    pub unused: [u32; 2],
 }
 
 /// A material's row: all the near map needs of it. All zero casts nothing.
@@ -240,6 +246,9 @@ impl WorldTable {
             data.placement = change.placement;
             data.foot = change.foot;
         }
+        if change.changed & InstanceChange::POSE != 0 {
+            data.pose = change.pose;
+        }
         if change.changed & InstanceChange::VISIBLE != 0 {
             *visible = change.visible;
         }
@@ -307,7 +316,10 @@ impl WorldTable {
                     visible: u32::from(*visible),
                     mover: 0,
                     foot: d.foot,
-                    unused: 0,
+                    first_row: d.pose.first_row,
+                    bones: d.pose.bones,
+                    reach: d.pose.reach,
+                    unused: [0; 2],
                 })
             }),
         }
@@ -324,6 +336,7 @@ mod tests {
             shared: bevy::asset::Handle::default(),
             indices: Some(0..3),
             bounds: Bounds::default(),
+            bones: None,
         }
     }
 
@@ -336,6 +349,7 @@ mod tests {
                 material,
                 placement: Placement::default(),
                 foot: [0.0; 3],
+                pose: Default::default(),
             })
             .unwrap();
         (mesh, material, instance)
@@ -395,6 +409,7 @@ mod tests {
             material,
             placement: Placement::default(),
             foot: [0.0; 3],
+            pose: Default::default(),
         };
         assert_eq!(t.create_instance(data), Err(CreateError::StaleMesh));
         assert_eq!(
@@ -470,6 +485,7 @@ mod tests {
                 material,
                 placement: Placement::default(),
                 foot: [0.0; 3],
+                pose: Default::default(),
             })
             .unwrap();
         t.take_changes();

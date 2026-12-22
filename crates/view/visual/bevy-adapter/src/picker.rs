@@ -21,11 +21,12 @@ use bevy::render::extract_resource::extract_resource;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use render_records::{CameraView, FrameWeather, SkySource};
-use renderer::{CallCounts, MeshData, Meter, TextureData};
+use renderer::{BonesData, CallCounts, MeshData, Meter, TextureData};
 
 use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
 use crate::near_slices::{self, Body, Quality, Region, Slice, SliceKeeper, SLICES};
@@ -191,6 +192,10 @@ struct Table {
     movers: HashMap<u32, f64>,
     /// The objects whose material sways, by row. While the wind blows they are movers too.
     swaying: BTreeSet<u32>,
+    /// The posed objects, by row. They are always movers: their bones move with no call.
+    posed: BTreeSet<u32>,
+    /// The memory every posed object's bones are in.
+    bones: Option<Buffer>,
     /// The farthest the wind carries a leaf now (yards); 0 while leaves hang still.
     sway: f32,
 }
@@ -215,6 +220,8 @@ impl Default for Table {
             changed: Vec::new(),
             movers: HashMap::new(),
             swaying: BTreeSet::new(),
+            posed: BTreeSet::new(),
+            bones: None,
             sway: 0.0,
         }
     }
@@ -236,6 +243,26 @@ impl Table {
         for (i, row) in &mut changes.instances {
             let old = self.instances.rows.get(*i as usize).copied();
             let was = self.movers.contains_key(i);
+            if row.bones > 0 {
+                // It leaves the kept picture once, where its row held something still before.
+                if let Some(old) = old.filter(|o| o.mover == 0) {
+                    self.note(&old);
+                }
+                self.movers.remove(i);
+                self.posed.insert(*i);
+                row.mover = 1;
+                self.instances.set(*i, *row);
+                movers.insert(*i);
+                continue;
+            }
+            if self.posed.remove(i) {
+                // It was in no kept picture; what takes its row starts anew.
+                self.instances.set(*i, InstanceRow::default());
+                if *row == InstanceRow::default() {
+                    movers.insert(*i);
+                }
+                continue;
+            }
             if *row == InstanceRow::default() {
                 if was {
                     self.movers.remove(i);
@@ -287,6 +314,9 @@ impl Table {
                 self.waiting.insert(i);
             } else {
                 self.waiting.remove(&i);
+            }
+            if let Some(b) = shape.as_ref().and_then(|s| s.bones.as_ref()) {
+                self.bones = Some(b.shared.clone());
             }
             put(&mut self.shapes, i, shape);
         }
@@ -395,7 +425,7 @@ impl Table {
     fn mover_slices(&self, slices: &[Slice; SLICES]) -> u32 {
         let swaying = self.swaying.iter().filter(|_| self.sway > 0.0);
         let mut found = 0u32;
-        for i in self.movers.keys().chain(swaying) {
+        for i in self.movers.keys().chain(&self.posed).chain(swaying) {
             if found == (1 << SLICES) - 1 {
                 break;
             }
@@ -412,9 +442,10 @@ impl Table {
         found
     }
 
-    /// Notes the box of an object that is drawn, as its row says. What sways is in no kept picture.
+    /// Notes the box of an object that is drawn, as its row says. What sways or is
+    /// posed is in no kept picture.
     fn note(&mut self, row: &InstanceRow) {
-        if self.sways(row) {
+        if self.sways(row) || row.bones > 0 {
             return;
         }
         if let Some(region) = self.region(row) {
@@ -425,7 +456,7 @@ impl Table {
     /// Notes the box of every drawn object whose row `uses` names.
     fn note_users(&mut self, uses: impl Fn(&InstanceRow) -> bool) {
         let found: Vec<Region> = (self.instances.rows.iter())
-            .filter(|row| uses(row) && !self.sways(row))
+            .filter(|row| uses(row) && row.bones == 0 && !self.sways(row))
             .filter_map(|row| self.region(row))
             .collect();
         self.changed.extend(found);
@@ -438,7 +469,11 @@ impl Table {
         if row.visible == 0 || mesh.index_count == 0 {
             return None;
         }
-        let (low, high) = (Vec3::from_array(mesh.low), Vec3::from_array(mesh.high));
+        let (low, high) = if row.bones > 0 {
+            (Vec3::splat(-row.reach), Vec3::splat(row.reach))
+        } else {
+            (Vec3::from_array(mesh.low), Vec3::from_array(mesh.high))
+        };
         let middle = (0.5 * (low + high)).extend(1.0);
         let half = 0.5 * (high - low);
         let rows = row.placement.map(Vec4::from_array);
@@ -460,13 +495,13 @@ impl Table {
     }
 
     /// Looks for the waiting shapes on the graphics card, then shares out the room for draws.
-    fn settle(&mut self, place: impl Fn(AssetId<Mesh>) -> Option<Place>) {
+    fn settle(&mut self, place: impl Fn(&MeshData) -> Option<Place>) {
         let mut found = Vec::new();
         for &i in &self.waiting {
             let Some(shape) = &self.shapes[i as usize] else {
                 continue;
             };
-            if let Some(p) = place(shape.shared.id()) {
+            if let Some(p) = place(shape) {
                 found.push((i, p));
             }
         }
@@ -734,6 +769,7 @@ impl Picker {
         Some(Lists {
             instances: table.instances.buffer.as_ref()?,
             materials: table.materials.buffer.as_ref()?,
+            bones: table.bones.as_deref(),
             draws: self.draws.as_ref()?,
             counts: self.counts.as_ref()?,
             room: table.room,
@@ -934,8 +970,9 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     }
 }
 
-/// How a mesh's vertices and indices lie in memory; `None` for one that is not indexed.
-fn lie(mesh: &RenderMesh) -> Option<(Lie, u32)> {
+/// How a mesh's vertices and indices lie in memory; `None` for one that is not indexed, or that is
+/// said to have bones and has none.
+fn lie(mesh: &RenderMesh, bones: Option<&BonesData>) -> Option<(Lie, u32)> {
     let RenderMeshBufferInfo::Indexed {
         count,
         index_format,
@@ -950,14 +987,25 @@ fn lie(mesh: &RenderMesh) -> Option<(Lie, u32)> {
         .attribute_ids()
         .iter()
         .position(|id| *id == Mesh::ATTRIBUTE_POSITION.id)?;
-    let uv = (mesh.layout.0.attribute_ids().iter())
-        .position(|id| *id == Mesh::ATTRIBUTE_UV_0.id)
-        .map(|at| layout.attributes[at])
-        .filter(|a| a.format == wgpu::VertexFormat::Float32x2);
+    let offset_of = |id, format| {
+        (mesh.layout.0.attribute_ids().iter())
+            .position(|have| *have == id)
+            .map(|at| layout.attributes[at])
+            .filter(|a| a.format == format)
+            .map(|a| a.offset)
+    };
+    let bones = match bones {
+        Some(b) => Some((
+            offset_of(b.joints, wgpu::VertexFormat::Uint16x4)?,
+            offset_of(b.weights, wgpu::VertexFormat::Float32x4)?,
+        )),
+        None => None,
+    };
     let lie = Lie {
         stride: layout.array_stride,
         position: layout.attributes[at].offset,
-        uv: uv.map(|a| a.offset),
+        uv: offset_of(Mesh::ATTRIBUTE_UV_0.id, wgpu::VertexFormat::Float32x2),
+        bones,
         indices: index_format,
     };
     Some((lie, count))
@@ -1002,8 +1050,9 @@ fn pick(
     }
     w.table
         .settle_textures(|row, image| row < most && images.get(image).is_some());
-    w.table.settle(|id| {
-        let (lie, count) = lie(meshes.get(id)?)?;
+    w.table.settle(|shape| {
+        let id = shape.shared.id();
+        let (lie, count) = lie(meshes.get(id)?, shape.bones.as_ref())?;
         let (Some(vertex), Some(index)) = allocator.mesh_slabs(&id) else {
             return None;
         };

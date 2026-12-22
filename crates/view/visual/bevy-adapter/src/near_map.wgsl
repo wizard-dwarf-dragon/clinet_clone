@@ -11,7 +11,12 @@ struct Instance {
     visible: u32,
     mover: u32,
     foot: vec3<f32>,
-    unused: u32,
+    // A posed object's bones: their first row, how many (0: not posed), and how far they carry it.
+    first_row: u32,
+    bones: u32,
+    reach: f32,
+    unused_0: u32,
+    unused_1: u32,
 }
 
 struct Material {
@@ -47,6 +52,8 @@ struct Shown {
 @group(0) @binding(2) var<uniform> number: vec4<u32>;
 
 @group(0) @binding(3) var<storage, read> materials: array<Material>;
+// Every posed object's bones, three rows each: the memory the picture's own models are posed from.
+@group(0) @binding(4) var<storage, read> bones: array<vec4<f32>>;
 // Every texture a cutout is cut to, with the way it repeats, by its row in the world table.
 @group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;
 @group(1) @binding(1) var samplers: binding_array<sampler>;
@@ -62,6 +69,26 @@ fn in_world(object: u32, position: vec3<f32>) -> vec3<f32> {
         dot(instances[object].place_y, p),
         dot(instances[object].place_z, p),
     );
+}
+
+// Row `i` of the matrix that bends a point which goes with `joints` by `weights`.
+fn bent_row(object: u32, i: u32, joints: vec4<u32>, weights: vec4<f32>) -> vec4<f32> {
+    let rows = instances[object].first_row + 3u * joints + i;
+    return weights.x * bones[rows.x] + weights.y * bones[rows.y]
+        + weights.z * bones[rows.z] + weights.w * bones[rows.w];
+}
+
+// A point of a posed object's mesh, in the world.
+fn posed(object: u32, position: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>) -> vec3<f32> {
+    if instances[object].bones == 0u {
+        return in_world(object, position);
+    }
+    let p = vec4(position, 1.0);
+    return in_world(object, vec3(
+        dot(bent_row(object, 0u, joints, weights), p),
+        dot(bent_row(object, 1u, joints, weights), p),
+        dot(bent_row(object, 2u, joints, weights), p),
+    ));
 }
 
 // Where a point of the world falls in the slice's picture.
@@ -82,6 +109,16 @@ fn vertex(
     return in_slice(in_world(object, position));
 }
 
+@vertex
+fn posed_vertex(
+    @location(0) position: vec3<f32>,
+    @location(2) joints: vec4<u32>,
+    @location(3) weights: vec4<f32>,
+    @builtin(instance_index) object: u32,
+) -> @builtin(position) vec4<f32> {
+    return in_slice(posed(object, position, joints, weights));
+}
+
 struct Card {
     @builtin(position) at: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -89,18 +126,33 @@ struct Card {
 }
 
 // A cutout: moved as the wind moves it in the picture, then cut to its texture's shape.
+fn card(object: u32, at: vec3<f32>, uv: vec2<f32>) -> Card {
+    let material = materials[instances[object].material];
+    var point = at;
+    if material.sways == 1u {
+        point += tree_offset(point, instances[object].foot, shown.eye, shown.wind);
+    }
+    return Card(in_slice(point), uv, material.texture);
+}
+
 @vertex
 fn card_vertex(
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @builtin(instance_index) object: u32,
 ) -> Card {
-    let material = materials[instances[object].material];
-    var point = in_world(object, position);
-    if material.sways == 1u {
-        point += tree_offset(point, instances[object].foot, shown.eye, shown.wind);
-    }
-    return Card(in_slice(point), uv, material.texture);
+    return card(object, in_world(object, position), uv);
+}
+
+@vertex
+fn posed_card_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) joints: vec4<u32>,
+    @location(3) weights: vec4<f32>,
+    @builtin(instance_index) object: u32,
+) -> Card {
+    return card(object, posed(object, position, joints, weights), uv);
 }
 
 @fragment

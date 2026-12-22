@@ -521,6 +521,27 @@ impl RigPalettes {
         ))
     }
 
+    /// How far from the slot's origin a shape inside the ball `(centre, radius)` of its own space gets
+    /// in the slot's present pose (yards).
+    ///
+    /// A posed point is a blend of what up to four bones make of it, so it lies between them: no
+    /// farther than the farthest any one bone takes the ball.
+    pub(crate) fn reach(&self, slot: u16, (centre, radius): (Vec3, f32)) -> f32 {
+        let s = slot as usize;
+        let from = 3 * self.table[s] as usize;
+        let rows = &self.rows[from..from + 3 * self.slot_len[s] as usize];
+        let point = centre.extend(1.0);
+        (rows.as_chunks::<3>().0.iter())
+            .map(|bone| {
+                let bone = bone.map(Vec4::from_array);
+                let at = Vec3::from_array(bone.map(|r| r.dot(point)));
+                // Its rows' lengths together are at least how much it stretches anything.
+                let stretch: f32 = bone.iter().map(|r| r.truncate().length_squared()).sum();
+                at.length() + radius * stretch.sqrt()
+            })
+            .fold(0.0, f32::max)
+    }
+
     /// How many live rigs have a computed palette (a non-zero first row); the FPS probe prints it,
     /// since an allocated but never-computed rig renders collapsed at the origin.
     pub fn computed_rigs(&self) -> usize {
@@ -569,6 +590,13 @@ impl RigSkin {
     /// The rig's allocated bone count; the collapsed lane has no joint list to measure.
     pub fn bones(&self) -> u32 {
         self.len
+    }
+
+    /// Where the rig's bones are in the shared light buffer: their first row, counted in rows of
+    /// four numbers from the buffer's start, and how many there are.
+    pub(crate) fn shared_rows(&self) -> (u32, u32) {
+        let first = palette_region_offset() + u64::from(self.base) * BONE_BYTES;
+        ((first / 16) as u32, self.len)
     }
 
     /// The rig's first bone row and its bone count, for the pooled lane's carve.
@@ -967,6 +995,10 @@ fn census_rig_palettes(
     );
 }
 
+/// Where the frame's poses are written; after it they are final.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RigsPosed;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<RigPalettes>()
         .init_resource::<RigPaletteExtract>()
@@ -980,6 +1012,7 @@ pub fn plugin(app: &mut App) {
                 publish_rig_palettes,
             )
                 .chain()
+                .in_set(RigsPosed)
                 // After the last joint-world writer: propagation, then the billboard joint pass,
                 // which rewrites joint `GlobalTransform`s in place.
                 .after(crate::billboard::BillboardPlace),
@@ -1030,6 +1063,30 @@ pub fn spawn_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bone carries a ball four yards up and doubles it: it reaches six yards; a slot whose pose
+    /// was never written reaches nothing.
+    #[test]
+    fn a_pose_reaches_as_far_as_its_farthest_bone_carries_the_shape() {
+        let mut palettes = RigPalettes::default();
+        let rig = RigSkin::allocate_bones(&mut palettes, 2, Handle::default()).unwrap();
+        let ball = (Vec3::ZERO, 1.0);
+        assert_eq!(palettes.reach(rig.slot, ball), 0.0);
+        let worlds = [
+            GlobalTransform::IDENTITY,
+            GlobalTransform::from(Transform::from_xyz(0.0, 4.0, 0.0).with_scale(Vec3::splat(2.0))),
+        ];
+        palettes.write_rig_worlds(&rig, &worlds, &[Mat4::IDENTITY; 2], Vec3::ZERO);
+        let reach = palettes.reach(rig.slot, ball);
+        assert!((6.0..=8.0).contains(&reach), "{reach}");
+        let (first, bones) = rig.shared_rows();
+        assert_eq!(bones, 2);
+        assert_eq!(
+            u64::from(first) * 16,
+            palette_region_offset(),
+            "a whole row"
+        );
+    }
 
     #[test]
     fn alloc_free_coalesce_roundtrip() {
