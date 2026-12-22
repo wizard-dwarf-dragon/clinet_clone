@@ -1323,15 +1323,10 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: rain wets sky-exposed surfaces and rings the water, 0 Off / 1 On",
     ),
-    // MONKEY (ao): opt-in contact shadows; the High graphics preset value is 2.
-    // GFX (ssilvb): tier 3 is the same lane carrying indirect COLOUR, not a second row — the
-    // bitmask that measures occlusion properly is what produces the bounce, so a player choosing
-    // between them would be choosing between two halves of one trace.
     ours(
         "ambientOcclusion",
         "0",
-        "benilla's own: screen-space ambient occlusion, 0 Off / 1 Low / 2 High / 3 Indirect \
-         Light (bounced colour, not only darkening)",
+        "benilla's own: the sky's light is dimmer where less of the sky is seen, 0 Off / 1 Low / 2 High",
     ),
     // MONKEY (skybox): the living player's zone skybox from `LightParams`; High sets 1.
     ours(
@@ -3010,10 +3005,7 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
     ("torchTerrainShadows",  ["0",    "0",       "1",     "1"]),
     // MONKEY (integration): the three rows that landed in round 3. Low keeps them off (AO and
     // the lamp halos are GPU passes; the zone skybox is a look change), Medium takes the Low tiers.
-    // GFX (ssilvb): Ultra takes tier 3, the indirect-light bitmask. It is the one rung that was
-    // sitting on High's value with nothing above it, and a tier that costs real GPU time is what
-    // the top rung is for.
-    ("ambientOcclusion",     ["0",    "1",       "2",     "3"]),
+    ("ambientOcclusion",     ["0",    "1",       "2",     "2"]),
     // GFX (sharpening): the same shape as the row above it, and for the same reason. Low's job
     // is hardware that cannot afford what this machine can —
     // which is not the argument here, since the pass is one 5-tap cross on a GPU two thirds idle,
@@ -4506,7 +4498,7 @@ mod tests {
     #[test]
     fn the_top_grade_is_the_owners_configuration() {
         const OWNERS: &[(&str, &str)] = &[
-            ("ambientOcclusion", "3"),
+            ("ambientOcclusion", "2"),
             ("anisotropic", "16"),
             ("autoExposure", "1"),
             ("autoExposureStrength", "0.2"),
@@ -4699,8 +4691,7 @@ mod tests {
         let mut cvars = fresh_registry();
         cvars.load_file(file);
         assert!(cvars.reapply_saved_presets() > 0);
-        // GFX (ssilvb): Ultra's AO rung is tier 3, the indirect-light bitmask.
-        assert_eq!(cvars.get("ambientOcclusion"), Some("3"));
+        assert_eq!(cvars.get("ambientOcclusion"), Some("2"));
         assert_eq!(cvars.get("lampFog"), Some("2"));
         assert_eq!(cvars.get("farclip"), Some("1497"));
         assert_eq!(cvars.get("zoneSkyboxes"), Some("0"), "a saved row stays");
@@ -4745,7 +4736,7 @@ mod tests {
         )]));
         owned.reapply_saved_presets();
         assert_eq!(owned.get("farclip"), Some("500"));
-        assert_eq!(owned.get("ambientOcclusion"), Some("3"));
+        assert_eq!(owned.get("ambientOcclusion"), Some("2"));
     }
 
     /// MONKEY (followups): a saved Lighting Quality rung fills the lighting members the file

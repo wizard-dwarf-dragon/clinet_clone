@@ -348,7 +348,8 @@ fn gx_lit(
     e.cavity = cavity;
     e.sun_vis = sun_vis;
     e.moon_vis = moon_vis;
-    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u);
+    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u)
+        * scene::sky_visibility(in.world_position.xyz);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
     return light_hook::linear_to_srgb_ext(
         scene::light_surface(e) + light_hook::emitted(albedo_g * glow_g));

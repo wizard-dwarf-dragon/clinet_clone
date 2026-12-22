@@ -97,12 +97,12 @@ const SUBJECT_REACH: f32 = 6.0;
 
 /// Submits the world camera, and the character it follows. Where there is none (the login screen), there is no world to see.
 fn describe_view(
-    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Projection, &Camera), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     focus: Option<Res<ViewFocus>>,
     mut rendering: ResMut<crate::Rendering>,
 ) {
-    let Ok((at, Projection::Perspective(lens))) = camera.single() else {
+    let Ok((at, Projection::Perspective(lens), picture)) = camera.single() else {
         return;
     };
     let subject = focus.and_then(|f| f.followed());
@@ -112,6 +112,9 @@ fn describe_view(
         up: at.up().to_array(),
         vertical_fov: lens.fov,
         aspect: lens.aspect_ratio,
+        picture: renderer_feeder::RendererFeeder::camera_physical_viewport_size(picture)
+            .unwrap_or_default()
+            .to_array(),
         near: lens.near,
         view_distance: distance.farclip,
         subject: subject.unwrap_or_default().to_array(),

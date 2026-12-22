@@ -316,6 +316,7 @@ mod tests {
             up: [0.0, 1.0, 0.0],
             vertical_fov: 1.0,
             aspect: 16.0 / 9.0,
+            picture: [0, 0],
             near: 0.1,
             view_distance: 350.0,
             subject: [102.0, 18.5, -54.0],

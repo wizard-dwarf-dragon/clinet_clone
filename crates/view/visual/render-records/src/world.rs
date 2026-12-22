@@ -170,6 +170,8 @@ pub struct CameraView {
     pub vertical_fov: f32,
     /// The picture's width over its height.
     pub aspect: f32,
+    /// The picture's width and height, in pixels.
+    pub picture: [u32; 2],
     /// How near it sees (yards).
     pub near: f32,
     /// How far the world is drawn (yards).
@@ -194,6 +196,6 @@ mod tests {
         assert_eq!(size_of::<Pose>(), 12);
         assert_eq!(size_of::<InstanceData>(), 88);
         assert_eq!(size_of::<InstanceChange>(), 80);
-        assert_eq!(size_of::<CameraView>(), 68);
+        assert_eq!(size_of::<CameraView>(), 76);
     }
 }

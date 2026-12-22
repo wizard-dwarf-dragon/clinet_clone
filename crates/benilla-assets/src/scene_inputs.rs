@@ -16,6 +16,8 @@ use bevy::shader::ShaderDefVal;
 pub const SCENE_GROUP_DEF: &str = "SCENE_GROUP";
 /// The shader def that gives a pipeline `scene::sun_visibility` (`scene.wgsl`).
 pub const SUN_VISIBILITY_DEF: &str = "SUN_VISIBILITY";
+/// How much of the sky each point of the picture sees (`texture_2d`, fragment).
+pub const SCENE_SKY_SEEN_BINDING: u32 = 87;
 /// The near map (`texture_depth_2d_array`, fragment).
 pub const SCENE_NEAR_MAP_BINDING: u32 = 88;
 /// What the adapter tells every surface: where the near map's slices are, and the wind
@@ -55,7 +57,7 @@ pub fn set_material_scene_group(descriptor: &mut RenderPipelineDescriptor) {
 /// The scene group's layout for a hand-built pipeline (the static pass): all the inputs at their
 /// numbers. The blob and the adapter's slices and wind are read by both stages (the vertex stage's
 /// sway, waterlines and skins); the shadow atlas, sampler and table by the fragment stage only.
-pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
+pub fn scene_layout_entries() -> BindGroupLayoutEntries<7> {
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
         ShaderStages::FRAGMENT,
         (
@@ -82,6 +84,10 @@ pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
             (
                 SCENE_NEAR_SLICES_BINDING,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entry_builder_visibility(<active_renderer::ActiveRenderer as ::renderer::Renderer>::storage_buffer_read_only_sized(false, None), ShaderStages::VERTEX_FRAGMENT),
+            ),
+            (
+                SCENE_SKY_SEEN_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     )
@@ -122,7 +128,7 @@ pub fn air_layout_entries() -> BindGroupLayoutEntries<4> {
 /// whose shaders ask no shadow question (the far terrain); `scene_material! { sun: <struct> }` adds
 /// what `scene::sun_visibility` reads as well (`scene_near_map`, `scene_near_slices`; the water);
 /// `scene_material! { full: <struct> }` adds the light-shadow atlas, its comparison sampler and its table as well
-/// (`scene_shadow_atlas`, `scene_shadow_table`). The atlas image and the table buffer are created
+/// (`scene_shadow_atlas`, `scene_shadow_table`), and how much of the sky is seen (`scene_sky_seen`). The atlas image and the table buffer are created
 /// once at startup and always bound: a material built against a missing image never gets a bind
 /// group, and every surface drawn with it blanks.
 #[macro_export]
@@ -181,6 +187,9 @@ macro_rules! scene_material {
             /// read it.
             #[storage(89, read_only, buffer, visibility(vertex, fragment))]
             pub scene_near_slices: bevy::render::render_resource::Buffer,
+            /// How much of the sky each point of the picture sees (the adapter works it out every frame).
+            #[texture(87, visibility(fragment))]
+            pub scene_sky_seen: bevy::asset::Handle<bevy::image::Image>,
         }
     };
 }
@@ -194,6 +203,7 @@ mod tests {
     fn the_material_fields_use_the_scene_numbers() {
         let src = include_str!("scene_inputs.rs");
         for attr in [
+            format!("#[texture({SCENE_SKY_SEEN_BINDING}, visibility(fragment))]"),
             format!("#[texture({SCENE_NEAR_MAP_BINDING}, dimension = \"2d_array\""),
             format!("#[storage({SCENE_NEAR_SLICES_BINDING}, read_only, buffer, visibility(vertex, fragment))]"),
             format!("#[storage({SCENE_LIGHT_BINDING}, read_only, buffer, visibility(vertex, fragment))]"),

@@ -17,7 +17,7 @@
 #import benilla::wet_hook
 #import benilla::wind_hook
 #ifdef SUN_VISIBILITY
-#import benilla::scene_layout::{near_map, near_slices}
+#import benilla::scene_layout::{near_map, near_slices, sky_seen}
 #import benilla::shadow_hook
 #endif
 
@@ -222,6 +222,43 @@ fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     // The other body gives no direct light without its shadow (rule 1): it is at the horizon, its
     // disc partly up only while the map changes hands.
     return select(vec2<f32>(0.0, lit), vec2<f32>(lit, 0.0), body == 1u);
+}
+
+#endif
+
+#ifdef SUN_VISIBILITY
+
+// How much of the sky `p` sees past what stands near it: 1 all of it, 0 none
+// (docs/architecture/sky-occlusion.md). The adapter worked it out from the world's depth before
+// anything was lit, at half the picture's size; of the four texels around the point, those at its own
+// distance answer. Only the sky's light takes it: every other light has its own shadow.
+fn sky_visibility(p: vec3<f32>) -> f32 {
+    if (near_slices.sky_asked == 0u || blob.frame.world.x < 0.5) {
+        return 1.0;
+    }
+    let at = near_slices.eye_clip * vec4<f32>(p - near_slices.eye, 1.0);
+    if (at.w <= 0.0 || max(abs(at.x), abs(at.y)) > at.w) {
+        return 1.0;
+    }
+    let place = (at.xy / at.w * vec2<f32>(0.5, -0.5) + 0.5) * near_slices.sky_used - 0.5;
+    let first = floor(place);
+    let part = place - first;
+    var sum = 0.0;
+    var weight = 0.0;
+    var nearest = 1.0;
+    for (var i = 0; i < 4; i += 1) {
+        let o = vec2<f32>(f32(i & 1), f32(i >> 1u));
+        let texel = clamp(first + o, vec2<f32>(0.0), near_slices.sky_used - 1.0);
+        let seen = textureLoad(sky_seen, vec2<i32>(texel), 0).rg;
+        let off = abs(seen.g - at.w) / at.w;
+        nearest = min(nearest, off);
+        let share = mix(1.0 - part, part, o);
+        let w = share.x * share.y / (0.02 + off) + 1e-5;
+        sum += w * seen.r;
+        weight += w;
+    }
+    // Nothing the camera saw is where this point is: it was not asked about.
+    return select(sum / weight, 1.0, nearest > 0.1);
 }
 
 #endif

@@ -31,6 +31,12 @@ struct NearSlices {
     taps: u32,   // samples the edge filter takes
     movers: u32, // bit i: slice i has movers drawn on top, in layer NEAR_SLICES + i
     wind: wind_hook::Wind, // the frame's wind (`scene::wind()`)
+    // How much of the sky is seen (`scene::sky_visibility`): from a place measured from the eye to the
+    // camera's picture, the texels of the answer in use, and 0 when nobody asked.
+    eye_clip: mat4x4<f32>,
+    sky_used: vec2<f32>,
+    sky_asked: u32,
+    unused: u32,
 }
 
 // The last part of a slice, over which it hands over to the next.

@@ -278,6 +278,8 @@ pub struct TorchBinds {
     pub near_map: Handle<Image>,
     /// Where its slices are (→ `scene_near_slices`).
     pub near_slices: Buffer,
+    /// How much of the sky each point of the picture sees (→ `scene_sky_seen`).
+    pub sky_seen: Handle<Image>,
 }
 
 impl MaterialExtension for WowModelExt {
@@ -1127,6 +1129,7 @@ mod tests {
                 SCENE_SHADOW_TABLE_BINDING,
                 "var<storage, read> shadow_table: TorchTable;",
             ),
+            (SCENE_SKY_SEEN_BINDING, "var sky_seen: texture_2d<f32>;"),
             (
                 SCENE_NEAR_MAP_BINDING,
                 "var near_map: texture_depth_2d_array;",
@@ -1159,6 +1162,7 @@ mod tests {
                 "struct TorchLight",
                 "wow_light",
                 "near_slices",
+                "@binding(87)",
                 "@binding(88)",
                 "@binding(89)",
                 "@binding(90)",

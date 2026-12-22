@@ -538,7 +538,7 @@
                 -- MONKEY (volumetric fog): localised atmospheric quality row.
                 volumetricFog = "Volumetric Fog",
                 -- GFX (froxel volumetrics): the row's fourth tier. Named for what it is rather
-                -- than "Ultra", like `aoIndirect` below, because it is not more of the same thing.
+                -- than "Ultra", because it is not more of the same thing.
                 fogVolume = "Volume",
                 volumetricFogShadow = "Shadowed Air",
                 -- MONKEY (post): HDR excess + halo quality.
@@ -558,9 +558,6 @@
                 qMedium = "Medium",
                 qHigh = "High",
                 qCustom = "Custom",
-                -- GFX (ssilvb): the Ambient Occlusion row's fourth tier. Named for what it adds
-                -- rather than "Ultra", because it is not more of the same thing.
-                aoIndirect = "Indirect Light",
                 sunShadows = "Sun and Moon Shadows",
                 everyFrame = "Every frame",
                 hz = "%d per second",
@@ -858,18 +855,11 @@
                         .. "Applies on Apply, because every patch of grass already drawn has to be "
                         .. "rebuilt to the new distance.",
                     AMBIENT_OCCLUSION =
-                        "Soft contact shadows where surfaces meet: under props and furniture, in the corners "
-                        .. "between walls and floors, and around characters' feet. Low uses fewer samples; "
-                        .. "High is smoother and reaches a little further.\n\n"
-                        .. "Indirect Light goes further than shadow: it also lets surfaces throw "
-                        .. "their own colour onto what is near them, so a red rug warms the floor "
-                        .. "around it and a sunlit wall lights the shade beside it. It measures "
-                        .. "the darkening more carefully at the same time, so corners stop "
-                        .. "doubling up on themselves. The most expensive setting on this page, "
-                        .. "though on a modern card that is still a fraction of a millisecond "
-                        .. "and nothing at all on the processor.\n\n"
-                        .. "Fades out with distance and spares the sky, water, lit windows and flames. "
-                        .. "Off leaves the image unchanged.",
+                        "Darkens places that see less of the sky: under props and furniture, in the corners "
+                        .. "between walls and floors, and around characters' feet. Only the sky's own light is "
+                        .. "dimmed there; the sun, the moon, lamps and fires have their own shadows. "
+                        .. "High looks more closely than Low and costs more.\n\n"
+                        .. "Off takes the whole sky as seen everywhere.",
                     -- MONKEY (integration): daylight window split.
                     -- MONKEY (lampfog)
                     LAMP_FOG =
@@ -921,7 +911,6 @@
                 everyFrame = "Каждый кадр",
                 hz = "%d в секунду",
                 -- GFX (ssilvb)
-                aoIndirect = "Непрямой свет",
                 -- GFX (auto-exposure)
                 autoExposure = "Автоэкспозиция",
                 autoExposureStrength = "Сила автоэкспозиции",
@@ -1215,17 +1204,11 @@
                         .. "Применяется по кнопке «Применить»: всю уже нарисованную траву нужно "
                         .. "перестроить под новое расстояние.",
                     AMBIENT_OCCLUSION =
-                        "Мягкие контактные тени там, где поверхности соприкасаются: под предметами и мебелью, "
-                        .. "в углах между стенами и полом, у ног персонажей. «Низкое» использует меньше выборок; "
-                        .. "«Высокое» — более плавное и захватывает чуть больше.\n\n"
-                        .. "«Непрямой свет» идёт дальше теней: поверхности начинают отбрасывать "
-                        .. "собственный цвет на то, что рядом, — красный ковёр согревает пол "
-                        .. "вокруг себя, освещённая солнцем стена подсвечивает тень возле неё. "
-                        .. "Заодно затенение измеряется точнее, и углы перестают затемняться "
-                        .. "дважды. Самая дорогая настройка на этой странице — но на современной "
-                        .. "видеокарте это доли миллисекунды, а процессору она не стоит ничего.\n\n"
-                        .. "Ослабевает с расстоянием и не затрагивает небо, воду, освещённые окна и пламя. "
-                        .. "«Выкл» оставляет изображение без изменений.",
+                        "Затемняет места, откуда видно меньше неба: под предметами и мебелью, "
+                        .. "в углах между стенами и полом, у ног персонажей. Ослабляется только свет самого неба; "
+                        .. "у солнца, луны, ламп и костров есть собственные тени. "
+                        .. "«Высокое» точнее, чем «Низкое», и стоит дороже.\n\n"
+                        .. "«Выкл» считает, что небо отовсюду видно целиком.",
                     -- MONKEY (integration): daylight window split.
                     -- MONKEY (lampfog)
                     LAMP_FOG =
@@ -3933,8 +3916,6 @@
                                                     { text = BENILLA_ADVGFX.fogOff, value = "0" },
                                                     { text = BENILLA_ADVGFX.qLow, value = "1" },
                                                     { text = BENILLA_ADVGFX.qHigh, value = "2" },
-                                                    -- GFX (ssilvb)
-                                                    { text = BENILLA_ADVGFX.aoIndirect, value = "3" },
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>

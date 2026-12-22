@@ -370,6 +370,7 @@ pub struct TorchShared<'w> {
     image: Option<Res<'w, TorchDepthImage>>,
     table: Option<Res<'w, SharedTorchBuffer>>,
     near: Option<Res<'w, bevy_adapter::NearMap>>,
+    sky: Option<Res<'w, bevy_adapter::SkyVisibility>>,
 }
 
 impl TorchShared<'_> {
@@ -380,6 +381,7 @@ impl TorchShared<'_> {
             table: self.table.as_ref()?.0.clone(),
             near_map: self.near.as_ref()?.depth.clone(),
             near_slices: self.near.as_ref()?.slices.clone(),
+            sky_seen: self.sky.as_ref()?.0.clone(),
         })
     }
 }

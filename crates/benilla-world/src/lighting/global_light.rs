@@ -368,6 +368,11 @@ impl Default for SunShadows {
     }
 }
 
+/// What working out how much of the sky each point sees may cost (the `ambientOcclusion` setting), 1 or
+/// 2; at 0 the whole sky is taken as seen. Bridged from benilla-app and submitted with the frame's light.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AmbientOcclusion(pub u32);
+
 /// **An authored WoW point light source** — an M2 light, a WMO MOLT omni, a carried torch —
 /// as the packed light table reads it. This used to be Bevy's `PointLight`, kept purely as a
 /// data carrier: [`build_light_data`] was its only reader in the engine, every lit surface
@@ -451,6 +456,7 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
         .init_resource::<SunShadows>()
+        .init_resource::<AmbientOcclusion>()
         // GFX (normal maps): the normal-map strength dial (0 = flat normals, bit for bit).
         .init_resource::<super::normal_maps::NormalMapStrength>()
         // GFX (height blend): the terrain height-blend dial (0 = the stock splat, bit for bit).
@@ -663,6 +669,7 @@ fn build_light_data(
     mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
     sun_shadows: Res<SunShadows>,
+    ambient_occlusion: Res<AmbientOcclusion>,
     // The live light dials (reach scale, flicker).
     dynamic_interiors: Res<DynamicInteriors>,
     // MONKEY (integration): one tuple param, so the system stays within Bevy's 16-param limit.
@@ -700,6 +707,7 @@ fn build_light_data(
         // MONKEY (post): the 0/1/2 glow tier.
         glow_tier: u32::from(emissive.0.min(2)),
         sun_shadows: sun_shadows.0,
+        sky_visibility: ambient_occlusion.0,
     };
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
@@ -1269,6 +1277,7 @@ mod tests {
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
             .init_resource::<SunShadows>()
+            .init_resource::<AmbientOcclusion>()
             .init_resource::<DynamicInteriors>()
             .init_resource::<FireLightGain>()
             // MONKEY (post): the packer reads the live HDR tier too.

@@ -1143,7 +1143,14 @@ fn kill_bit(killed: &[u64], i: usize) -> u32 {
 #[derive(Resource)]
 struct GxSceneBind {
     group: BindGroup,
-    key: (BufferId, BufferId, TextureId, BufferId, TextureId),
+    key: (
+        BufferId,
+        BufferId,
+        TextureId,
+        BufferId,
+        TextureId,
+        TextureId,
+    ),
 }
 
 fn prepare_scene_bind(
@@ -1156,10 +1163,12 @@ fn prepare_scene_bind(
     targets: Option<Res<super::torch_depth::TorchDepthTargets>>,
     image: Option<Res<super::torch_depth::TorchDepthImage>>,
     near: Option<Res<bevy_adapter::NearMap>>,
+    sky: Option<Res<bevy_adapter::SkyVisibility>>,
     images: Res<RenderAssets<GpuImage>>,
     cached: Option<Res<GxSceneBind>>,
 ) {
-    let (Some(light), Some(table), Some(targets), Some(near)) = (light, table, targets, near)
+    let (Some(light), Some(table), Some(targets), Some(near), Some(sky)) =
+        (light, table, targets, near, sky)
     else {
         return;
     };
@@ -1167,6 +1176,13 @@ fn prepare_scene_bind(
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
             &images,
             &near.depth,
+        )
+    else {
+        return;
+    };
+    let Some(sky_seen) =
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
+            &images, &sky.0,
         )
     else {
         return;
@@ -1182,6 +1198,7 @@ fn prepare_scene_bind(
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&gpu_image.texture),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&near.slices),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&near_map.texture),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&sky_seen.texture),
     );
     if cached.is_some_and(|c| c.key == key) {
         return;
@@ -1206,6 +1223,10 @@ fn prepare_scene_bind(
             (
                 benilla_assets::scene_inputs::SCENE_SHADOW_TABLE_BINDING,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&table.0),
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_SKY_SEEN_BINDING,
+                &sky_seen.texture_view,
             ),
             (
                 benilla_assets::scene_inputs::SCENE_NEAR_MAP_BINDING,

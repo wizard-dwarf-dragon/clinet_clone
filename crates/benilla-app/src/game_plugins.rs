@@ -188,8 +188,6 @@ impl PluginGroup for GamePlugins {
             .add(crate::post::PostPlugin)
             // MONKEY (sky): the sky tier bridge.
             .add(crate::sky_quality::SkyQualityPlugin)
-            // MONKEY (ao): contact shadows after the opaque pass, before the water copy.
-            .add(crate::ssao::AmbientOcclusionPlugin)
             // MONKEY (skybox): bridge the zone-skybox setting to the world lane.
             .add(crate::zone_skybox::ZoneSkyboxPlugin)
             // A CVar knob too, so before CvarPlugin for the same reason.

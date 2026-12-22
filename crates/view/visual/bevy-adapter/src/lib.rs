@@ -37,10 +37,12 @@ use renderer::{MeshData, Meter, Renderer, TextureData};
 mod near_map;
 mod near_slices;
 mod picker;
+mod sky_visibility;
 mod world_table;
 
 pub use near_map::NearMap;
 pub use picker::NearMapLabel;
+pub use sky_visibility::SkyVisibility;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
 /// packer, the fog effects, the sky, the clouds, the water).
@@ -176,7 +178,7 @@ impl Plugin for BevyAdapterPlugin {
             .init_resource::<SceneLight>()
             // No light of Bevy's own casts (the near map answers): its shadow picture stays one texel.
             .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1 })
-            .add_systems(PreStartup, near_map::make)
+            .add_systems(PreStartup, (near_map::make, sky_visibility::make))
             .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
             .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));
     }

@@ -93,6 +93,9 @@ pub struct FrameLight {
     pub glow_tier: u32,
     /// What the sun's and moon's shadows may cost, 0 (least) to 2. They are never off.
     pub sun_shadows: u32,
+    /// What working out how much of the sky each point sees may cost, 1 or 2; 0 takes the whole sky as
+    /// seen everywhere.
+    pub sky_visibility: u32,
 }
 
 /// A point light's `shadow_slot` when it casts no shadow.

@@ -378,7 +378,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     e.cavity = par_occ;
     e.sun_vis = vis.x * par_sun;
     e.moon_vis = vis.y;
-    e.sky_vis = 1.0;
+    e.sky_vis = scene::sky_visibility(in.world_position.xyz);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
     var tuned = light_hook::linear_to_srgb_ext(scene::light_surface(e));
     // MONKEY (wet): the wet sheen, where the body in the sky reaches.

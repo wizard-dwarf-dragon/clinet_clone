@@ -858,9 +858,9 @@ mod tests {
         // `FfxCombinePipeline` compiles covered the same way (first frame, pre-world, a bake's
         // fixed format; a world view's pair every frame in `prepare_textures`); this mention of
         // its name is what passes it here.
-        // - MONKEY (integration) ShaftPipeline (`post::sun_shafts`), FogPipeline
-        //   (`volumetric_fog`, incl. lamp fog) and AoPipeline (`ssao`): fullscreen passes keyed
-        //   only on the view's target format and MSAA (plus the AO stage/debug flag). Each lane's
+        // - MONKEY (integration) ShaftPipeline (`post::sun_shafts`) and FogPipeline
+        //   (`volumetric_fog`, incl. lamp fog): fullscreen passes keyed only on the view's target
+        //   format and MSAA. Each lane's
         //   `prepare_pipelines` specialises every such key for EVERY `Camera3d` view on every
         //   frame, whether its cvar is on or not, so the variants compile behind the entry cover
         //   and a player enabling the row later hits the cache, not a live compile.

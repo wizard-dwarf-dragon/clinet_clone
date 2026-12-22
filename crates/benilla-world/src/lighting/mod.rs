@@ -36,8 +36,9 @@ pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
 pub use global_light::height_fade;
 pub use global_light::{
-    air_scene_group, interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors,
-    FireLightGain, LightPack, LightReach, SharedLightBuffer, SunShadows, SyntheticFireLight,
+    air_scene_group, interior_reach, m2_light_reach, new_shared_light_buffer, AmbientOcclusion,
+    DynamicInteriors, FireLightGain, LightPack, LightReach, SharedLightBuffer, SunShadows,
+    SyntheticFireLight,
 };
 // MONKEY (merge 2026-09-17): upstream's world-light component, adopted as THE world light.
 pub use global_light::WorldPointLight;

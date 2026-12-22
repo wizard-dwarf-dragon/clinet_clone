@@ -1,5 +1,6 @@
 // The picker (docs/architecture/l3-sun-shadows.md): for every slice of the near map, which objects
-// of the world table it needs, written as a draw list the graphics card then follows by itself.
+// of the world table it needs, and which the camera sees
+// (docs/architecture/sky-occlusion.md), written as a draw list the graphics card then follows by itself.
 // The records match world_table.rs, near_slices.rs and picker.rs.
 
 struct Instance {
@@ -68,6 +69,8 @@ struct Pick {
     unused_0: u32,
     unused_1: u32,
     slices: array<Slice, SLICES>,
+    // The sides of what the camera sees: a point is inside where each gives 0 or more.
+    eye: array<vec4<f32>, 6>,
 }
 
 struct Draw {
@@ -86,6 +89,72 @@ struct Draw {
 @group(0) @binding(4) var<storage, read> part_start: array<u32>;
 @group(0) @binding(5) var<storage, read_write> draws: array<Draw>;
 @group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>>;
+
+// An object's box in the world: its middle and its three half sides.
+struct Box {
+    centre: vec4<f32>,
+    x: vec3<f32>,
+    y: vec3<f32>,
+    z: vec3<f32>,
+}
+
+fn box_of(object: Instance, mesh: Mesh) -> Box {
+    var low = vec3(mesh.low_x, mesh.low_y, mesh.low_z);
+    var high = vec3(mesh.high_x, mesh.high_y, mesh.high_z);
+    if object.bones > 0u {
+        low = vec3(-object.reach);
+        high = vec3(object.reach);
+    }
+    let middle = vec4(0.5 * (low + high), 1.0);
+    let half_size = 0.5 * (high - low);
+    return Box(
+        vec4(
+            dot(object.place_x, middle),
+            dot(object.place_y, middle),
+            dot(object.place_z, middle),
+            1.0,
+        ),
+        half_size.x * vec3(object.place_x.x, object.place_y.x, object.place_z.x),
+        half_size.y * vec3(object.place_x.y, object.place_y.y, object.place_z.y),
+        half_size.z * vec3(object.place_x.z, object.place_y.z, object.place_z.z),
+    );
+}
+
+// How far a box reaches from its middle along `way`.
+fn box_reach(b: Box, way: vec3<f32>) -> f32 {
+    return abs(dot(way, b.x)) + abs(dot(way, b.y)) + abs(dot(way, b.z));
+}
+
+// Puts object `row` at the end of its part of list `list`.
+fn add(list: u32, row: u32, mesh: Mesh, casts: u32) {
+    let part = 2u * mesh.block + casts - 1u;
+    let n = atomicAdd(&counts[list * pick.parts + part], 1u);
+    draws[list * pick.room + part_start[part] + n] =
+        Draw(mesh.index_count, 1u, mesh.first_index, mesh.base_vertex, row);
+}
+
+// What the camera sees, still things and movers alike: the last list.
+@compute @workgroup_size(64)
+fn eye(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= pick.instances {
+        return;
+    }
+    let object = instances[id.x];
+    let material = materials[object.material];
+    let mesh = meshes[object.mesh];
+    if object.visible == 0u || material.casts == 0u || mesh.index_count == 0u {
+        return;
+    }
+    let b = box_of(object, mesh);
+    let sway = f32(material.sways) * pick.sway;
+    for (var i = 0u; i < 6u; i += 1u) {
+        let side = pick.eye[i];
+        if dot(side, b.centre) + box_reach(b, side.xyz) + sway < 0.0 {
+            return;
+        }
+    }
+    add(2u * SLICES, id.x, mesh, material.casts);
+}
 
 // Two lists a slice: id.z 0 the still things, 1 the movers.
 @compute @workgroup_size(64)
@@ -106,38 +175,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if mesh.index_count == 0u {
         return;
     }
-    var low = vec3(mesh.low_x, mesh.low_y, mesh.low_z);
-    var high = vec3(mesh.high_x, mesh.high_y, mesh.high_z);
-    if object.bones > 0u {
-        low = vec3(-object.reach);
-        high = vec3(object.reach);
-    }
-    let middle = vec4(0.5 * (low + high), 1.0);
-    let half_size = 0.5 * (high - low);
-    let centre = vec4(
-        dot(object.place_x, middle),
-        dot(object.place_y, middle),
-        dot(object.place_z, middle),
-        1.0,
-    );
-    // The box's three half sides, in the world.
-    let side_x = half_size.x * vec3(object.place_x.x, object.place_y.x, object.place_z.x);
-    let side_y = half_size.y * vec3(object.place_x.y, object.place_y.y, object.place_z.y);
-    let side_z = half_size.z * vec3(object.place_x.z, object.place_y.z, object.place_z.z);
-
+    let b = box_of(object, mesh);
     let slice = pick.slices[id.y];
-    if dot(side_x, side_x) + dot(side_y, side_y) + dot(side_z, side_z)
-        < slice.smallest * slice.smallest {
+    if dot(b.x, b.x) + dot(b.y, b.y) + dot(b.z, b.z) < slice.smallest * slice.smallest {
         return;
     }
-    let at = vec3(dot(slice.across, centre), dot(slice.along, centre), dot(slice.toward, centre));
+    let at = vec3(
+        dot(slice.across, b.centre),
+        dot(slice.along, b.centre),
+        dot(slice.toward, b.centre),
+    );
     let reach = vec3(
-        abs(dot(slice.across.xyz, side_x)) + abs(dot(slice.across.xyz, side_y))
-            + abs(dot(slice.across.xyz, side_z)),
-        abs(dot(slice.along.xyz, side_x)) + abs(dot(slice.along.xyz, side_y))
-            + abs(dot(slice.along.xyz, side_z)),
-        abs(dot(slice.toward.xyz, side_x)) + abs(dot(slice.toward.xyz, side_y))
-            + abs(dot(slice.toward.xyz, side_z)),
+        box_reach(b, slice.across.xyz),
+        box_reach(b, slice.along.xyz),
+        box_reach(b, slice.toward.xyz),
     ) + sway;
     // Out to the side, or wholly past the slice as the light travels. An object between the slice
     // and the body is kept, however far: its shadow falls into the slice.
@@ -145,9 +196,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         || at.z + reach.z < -slice.radius {
         return;
     }
-    let list = id.z * SLICES + id.y;
-    let part = 2u * mesh.block + material.casts - 1u;
-    let n = atomicAdd(&counts[list * pick.parts + part], 1u);
-    draws[list * pick.room + part_start[part] + n] =
-        Draw(mesh.index_count, 1u, mesh.first_index, mesh.base_vertex, id.x);
+    add(id.z * SLICES + id.y, id.x, mesh, material.casts);
 }

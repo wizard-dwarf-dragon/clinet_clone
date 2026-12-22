@@ -7,6 +7,7 @@
 // The bindings live in the group the pipeline names with the shader def `SCENE_GROUP`: a Bevy
 // material's own group (`MATERIAL_BIND_GROUP`), the static pass's group 2, the effect pass's
 // group 1. Their numbers are the same everywhere (`benilla_assets::scene_inputs`):
+//   87 how much of the sky each point of the picture sees,
 //   88 the near map (sun and moon), 89 where its slices are,
 //   90 the light blob, 91 the light-shadow atlas, 92 its comparison sampler, 93 its table.
 // A pipeline binds only what its shaders use; the static pass and the surface materials bind all
@@ -87,6 +88,7 @@ struct LightBlob {
 
 @group(#{SCENE_GROUP}) @binding(90) var<storage, read> blob: LightBlob;
 // The light-shadow atlas (Depth32, reverse-Z), its comparison sampler and its table.
+@group(#{SCENE_GROUP}) @binding(87) var sky_seen: texture_2d<f32>;
 @group(#{SCENE_GROUP}) @binding(88) var near_map: texture_depth_2d_array;
 @group(#{SCENE_GROUP}) @binding(89) var<storage, read> near_slices: NearSlices;
 @group(#{SCENE_GROUP}) @binding(91) var shadow_atlas: texture_depth_2d_array;

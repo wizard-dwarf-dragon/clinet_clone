@@ -181,6 +181,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         up: [0.0, 1.0, 0.0],
         vertical_fov: 0.9,
         aspect: 1.6,
+        picture: [0, 0],
         near: 0.1,
         view_distance: 400.0,
         subject: [9004.0, 9.0, 0.0],
@@ -197,6 +198,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         slices,
         ALL,
         0,
+        None,
         false,
         &device,
         &queue,
@@ -220,6 +222,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         slices,
         ALL,
         0,
+        None,
         false,
         &device,
         &queue,
@@ -334,6 +337,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         up: [0.0, 1.0, 0.0],
         vertical_fov: 0.9,
         aspect: 1.6,
+        picture: [0, 0],
         near: 0.1,
         view_distance: 300.0,
         // The first slice is the close-up around it.
@@ -442,6 +446,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             slices,
             ALL,
             0,
+            None,
             fresh,
             &device,
             &queue,
@@ -528,6 +533,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
         slices,
         1,
         1,
+        None,
         fresh,
         &device,
         &queue,
@@ -795,6 +801,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
         up: [0.0, 1.0, 0.0],
         vertical_fov: 0.9,
         aspect: 1.6,
+        picture: [0, 0],
         near: 0.1,
         view_distance: 300.0,
         // The first slice is the close-up around it.
@@ -942,6 +949,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
             slices,
             1,
             movers,
+            None,
             fresh,
             &device,
             &queue,
@@ -1089,31 +1097,17 @@ fn no_leaf_goes_farther_than_the_widest_sway() {
     );
 }
 
-/// Haze in front of a fire has the fire's own colour, however strong the fire: over black it is the
-/// lamp's hue, and over a dark log it adds the same light (docs/architecture/fire-light.md).
-#[test]
-fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
-    let Some((device, queue)) = gpu() else {
-        eprintln!("skipped: no graphics card");
-        return;
-    };
+/// What the one lighting law (`light_hook.wgsl`) says to `ask`, a program run 64 times that writes a
+/// row each time into `said`.
+fn ask_the_law(device: &wgpu::Device, queue: &wgpu::Queue, ask: &str) -> Vec<f32> {
     const ASKED: usize = 64;
+    const SAID: &str = "
+@group(0) @binding(0) var<storage, read_write> said: array<vec4<f32>>;";
     let law = include_str!("../../../../../benilla-assets/src/shaders/light_hook.wgsl")
         .replace("#define_import_path benilla::light_hook", "");
-    // The burning wood pile of the Kharanos inn, from a spark to far past any fire.
-    let ask = "
-@group(0) @binding(0) var<storage, read_write> hue: array<vec4<f32>>;
-@compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
-    let strength = exp2(f32(id.x) * 0.25 - 8.0);
-    let light = point_intensity(vec3(1.0, 0.295, 0.04) * strength) * 0.01;
-    let log = vec3(0.14, 0.13, 0.12);
-    let over_black = srgb_to_linear(add_light(vec3(0.0), light));
-    let over_log = srgb_to_linear(add_light(log, light)) - srgb_to_linear(log);
-    hue[id.x] = vec4(over_black.gb / over_black.r, length(over_log - light) / length(light), over_black.r);
-}";
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{law}{ask}").into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{law}{SAID}{ask}").into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -1124,19 +1118,19 @@ fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
         cache: None,
     });
     let zero = vec![0u8; ASKED * 16];
-    let hue = hold(
-        &device,
-        &queue,
+    let said = hold(
+        device,
+        queue,
         &zero,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
-    let out = hold(&device, &queue, &zero, wgpu::BufferUsages::MAP_READ);
+    let out = hold(device, queue, &zero, wgpu::BufferUsages::MAP_READ);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: hue.as_entire_binding(),
+            resource: said.as_entire_binding(),
         }],
     });
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -1146,12 +1140,76 @@ fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&hue, 0, &out, 0, hue.size());
+    encoder.copy_buffer_to_buffer(&said, 0, &out, 0, said.size());
     queue.submit([encoder.finish()]);
+    read_back(device, &out)
+}
+
+/// What stands near a point dims the sky's light there, and no other: whatever share of the sky is
+/// seen, the sun, the moon and a fire send as much as ever (docs/architecture/sky-occlusion.md).
+#[test]
+fn seeing_less_of_the_sky_dims_only_its_own_light() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    let ask = "
+@compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let turn = f32(id.x) * 0.7;
+    var e: Exterior;
+    e.albedo_g = vec3(0.6, 0.5, 0.4);
+    e.filter_g = vec3(1.0);
+    e.n = normalize(vec3(0.8 * cos(turn), 0.6, 0.8 * sin(turn)));
+    e.v = normalize(vec3(0.3, 0.8, 0.2));
+    e.alpha = 0.4;
+    e.cavity = 0.9;
+    e.sun_vis = 0.7;
+    e.moon_vis = 1.0;
+    e.points_l = vec3(0.4, 0.15, 0.03);
+    let sun = Directional(normalize(vec3(0.5, 0.7, 0.1)), vec3(0.9, 0.8, 0.6));
+    let moon = Directional(normalize(vec3(-0.6, 0.4, 0.3)), vec3(0.1, 0.12, 0.2));
+    let gains = vec4(1.0);
+    let s = exterior_surface(e);
+    let others = direct_light(s, sun.to, sun.colour, e.sun_vis)
+        + direct_light(s, moon.to, moon.colour, e.moon_vis) + e.points_l;
+    let share = f32(id.x) / 63.0;
+    e.sky_vis = 0.0;
+    let none = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
+    e.sky_vis = 1.0;
+    let all = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
+    e.sky_vis = share;
+    let some = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
+    said[id.x] = vec4(length(none - others), length(some - mix(none, all, share)), length(all - none), 0.0);
+}";
+    for (i, h) in ask_the_law(&device, &queue, ask).chunks(4).enumerate() {
+        assert!(h[0] < 1e-5, "{i}: the other lights changed by {}", h[0]);
+        assert!(h[1] < 1e-5, "{i}: not by the share seen, off by {}", h[1]);
+        assert!(h[2] > 0.01, "{i}: the sky sends light: {}", h[2]);
+    }
+}
+
+/// Haze in front of a fire has the fire's own colour, however strong the fire: over black it is the
+/// lamp's hue, and over a dark log it adds the same light (docs/architecture/fire-light.md).
+#[test]
+fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    // The burning wood pile of the Kharanos inn, from a spark to far past any fire.
+    let ask = "
+@compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let strength = exp2(f32(id.x) * 0.25 - 8.0);
+    let light = point_intensity(vec3(1.0, 0.295, 0.04) * strength) * 0.01;
+    let log = vec3(0.14, 0.13, 0.12);
+    let over_black = srgb_to_linear(add_light(vec3(0.0), light));
+    let over_log = srgb_to_linear(add_light(log, light)) - srgb_to_linear(log);
+    said[id.x] = vec4(over_black.gb / over_black.r, length(over_log - light) / length(light), over_black.r);
+}";
     let linear = |x: f32| ((x + 0.055) / 1.055).powf(2.4);
     let (green, blue) = (linear(0.295), 0.04 / 12.92);
     let mut before = 0.0;
-    for (i, h) in read_back(&device, &out).chunks(4).enumerate() {
+    for (i, h) in ask_the_law(&device, &queue, ask).chunks(4).enumerate() {
         assert!((h[0] / green - 1.0).abs() < 0.01, "{i}: green {}", h[0]);
         assert!((h[1] / blue - 1.0).abs() < 0.02, "{i}: blue {}", h[1]);
         assert!(h[2] < 0.02, "{i}: over a log {}", h[2]);
@@ -1179,6 +1237,7 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
         up: [0.0, 1.0, 0.0],
         vertical_fov: 0.9,
         aspect: 1.6,
+        picture: [0, 0],
         near: 0.1,
         view_distance: 300.0,
         // The first slice is the close-up around it.
@@ -1308,6 +1367,7 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
         slices,
         1,
         1,
+        None,
         fresh,
         &device,
         &queue,
@@ -1370,4 +1430,227 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
     table.apply(world.take_changes(), 101.0);
     assert!(table.take_changed().is_empty());
     assert_eq!(table.mover_slices(&slices), 0);
+}
+
+/// Half-precision number `h`, as the sky visibility's picture holds it.
+fn from_half(h: u16) -> f32 {
+    let (power, rest) = (i32::from(h >> 10 & 31), f32::from(h & 1023));
+    match power {
+        0 => rest * 2f32.powi(-24),
+        _ => (1.0 + rest / 1024.0) * 2f32.powi(power - 15),
+    }
+}
+
+/// A low wall stands on open ground. The camera's depth is as far as things are; the open ground sees
+/// the whole sky; and in front of the wall the ground sees what is left of an even sky over a wall as
+/// high as that, which is known exactly: half of one more than the cosine of the angle to its top. What is behind
+/// the camera is not drawn.
+#[test]
+fn the_ground_sees_the_sky_a_wall_leaves_it() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
+    let Some(mut pass) = NearMapPass::new(&device, &queue) else {
+        eprintln!("skipped: the card cannot follow a list");
+        return;
+    };
+    let sky = SkyVisibilityPass::new(&device);
+    let eye_at = Vec3::new(9000.0, 6.0, -3000.0);
+    let view = CameraView {
+        position: eye_at.to_array(),
+        forward: Vec3::new(1.0, -1.0, 0.0).normalize().to_array(),
+        up: Vec3::new(1.0, 1.0, 0.0).normalize().to_array(),
+        vertical_fov: 0.9,
+        aspect: 1.6,
+        picture: [1600, 1000],
+        near: 0.1,
+        view_distance: 300.0,
+        subject: [0.0; 3],
+        subject_reach: 0.0,
+    };
+    assert_eq!(Eye::of(view, 0), None, "level 0 asks nothing");
+    let card: [[f32; 3]; 4] = [
+        [-1.0, 0.0, -1.0],
+        [1.0, 0.0, -1.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+    ];
+    let order: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let bytes = |b: &[u8], usage| hold(&device, &queue, b, usage);
+    let vertices = bytes(bytemuck::cast_slice(&card), wgpu::BufferUsages::VERTEX);
+    let indices = bytes(bytemuck::cast_slice(&order), wgpu::BufferUsages::INDEX);
+    let mut world = WorldTable::default();
+    let material = world.create_material(MaterialData::default()).unwrap();
+    let mesh = world
+        .create_mesh(MeshData {
+            shared: Handle::default(),
+            indices: None,
+            bounds: Bounds {
+                min: [-1.0, 0.0, -1.0],
+                max: [1.0, 0.0, 1.0],
+            },
+            bones: None,
+        })
+        .unwrap();
+    let wall = |x: f32| {
+        [
+            [0.0, 0.0, 0.0, x],
+            [0.5, 0.0, 0.0, 0.5],
+            [0.0, 0.0, 40.0, -3000.0],
+        ]
+    };
+    let ground = [
+        [200.0, 0.0, 0.0, 9000.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 200.0, -3000.0],
+    ];
+    for rows in [ground, wall(9006.0), wall(8950.0)] {
+        world
+            .create_instance(InstanceData {
+                mesh,
+                material,
+                placement: render_records::Placement { rows },
+                foot: [0.0; 3],
+                pose: Default::default(),
+            })
+            .unwrap();
+    }
+    let mut table = Table::default();
+    table.apply(world.take_changes(), 0.0);
+    table.settle(|_| {
+        Some(Place {
+            block: (0, 0),
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 6,
+            lie: LIE,
+        })
+    });
+    let mut picker = Picker::new(&device);
+    let near = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 2 * SLICES as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let size = wgpu::Extent3d {
+        width: 2560,
+        height: 1440,
+        depth_or_array_layers: 1,
+    };
+    let answer = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg16Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    // More looks around a point come closer to the exact answer.
+    for (level, off) in [(1, 0.075), (2, 0.045)] {
+        let eye = Eye::of(view, level).unwrap();
+        assert_eq!(eye.used(), [800.0, 500.0]);
+        let shown = Shown {
+            eye: view.position,
+            ..Default::default()
+        }
+        .seen_by(Some(&eye));
+        let shown = bytes(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(picker.encode(
+            &mut table,
+            Default::default(),
+            0,
+            0,
+            Some(eye.sides()),
+            true,
+            &device,
+            &queue,
+            &mut encoder
+        ));
+        let (parts, _) = table.part_draws(|_| Some((vertices.clone(), indices.clone())));
+        let lists = picker.lists(&table).unwrap();
+        let group = pass.encode(
+            &lists,
+            &parts,
+            Vec::new(),
+            &shown,
+            &near,
+            0,
+            0,
+            4.0,
+            &device,
+            &mut encoder,
+        );
+        pass.draw_eye(
+            &lists,
+            &parts,
+            &group,
+            &sky.eye_depth,
+            eye.used(),
+            &mut encoder,
+        );
+        let to = answer.create_view(&Default::default());
+        sky.encode(&eye, &to, &device, &queue, &mut encoder);
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 2560 * 1440 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            answer.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(2560 * 4),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        let counted = copy_counts(&picker, table.parts(), &device, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+        let counts = read_back(&device, &counted.buffer);
+        let seen: u32 = counts[(EYE_LIST * table.parts()) as usize..]
+            .iter()
+            .map(|c| c.to_bits())
+            .sum();
+        assert_eq!(seen, 2, "the wall behind the camera is not drawn");
+        let found = read_back(&device, &out);
+        // The share of the sky a place sees, and how far off the picture says it is.
+        let at = |p: Vec3| {
+            let q = eye.clip() * (p - eye_at).extend(1.0);
+            let x = (q.x / q.w * 0.5 + 0.5) * 800.0;
+            let y = (0.5 - q.y / q.w * 0.5) * 500.0;
+            let texel = found[y as usize * 2560 + x as usize].to_bits();
+            let far = from_half((texel >> 16) as u16);
+            assert!((far - q.w).abs() < 0.03 * q.w, "{far} for {}", q.w);
+            from_half(texel as u16)
+        };
+        for z in [-3003.0, -3000.0, -2998.5] {
+            let open = at(Vec3::new(9002.5, 0.0, z));
+            assert!(open > 0.995, "open ground at level {level}: {open}");
+            for away in [0.15f32, 0.3, 0.5, 1.0, 2.0] {
+                let here = at(Vec3::new(9006.0 - away, 0.0, z));
+                let exact = 0.5 * (1.0 + away / away.hypot(1.0));
+                assert!(
+                    (here - exact).abs() < off,
+                    "level {level}, {away} yd: {here}, not {exact}"
+                );
+            }
+        }
+    }
 }

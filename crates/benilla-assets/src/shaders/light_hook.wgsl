@@ -259,7 +259,8 @@ struct Exterior {
     sun_vis: f32,
     moon_vis: f32,
     // How much of the sky the point sees (1 = open sky). The GI seam: until the indirect pass
-    // (step C) measures it, an authored indoor surface takes `INDOOR_SKY_VIS`, everything else 1.
+    // (step C) measures it whole, an authored indoor surface takes `INDOOR_SKY_VIS`, everything else 1,
+    // times what stands near the point leaves of it (`scene::sky_visibility`).
     sky_vis: f32,
     // The local lights' radiance, LINEAR (the receiver sums `point_light` over its fixtures on
     // `exterior_surface(e)`); filtered like the sun and sky.

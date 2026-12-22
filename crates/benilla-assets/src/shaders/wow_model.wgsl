@@ -762,7 +762,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.cavity = cavity;
         e.sun_vis = sun_vis;
         e.moon_vis = vis.y;
-        e.sky_vis = mix(1.0, light_hook::INDOOR_SKY_VIS, indoor_w);
+        e.sky_vis = mix(1.0, light_hook::INDOOR_SKY_VIS, indoor_w)
+            * scene::sky_visibility(in.world_position.xyz);
         e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
         // The SIDN night glow and the highlight are emitted light, the glow path's own.
         let glow = light_hook::emitted(albedo_g * (sidn_e + highlight));

@@ -17,6 +17,8 @@ use bevy::render::renderer::RenderDevice;
 use render_records::{SkySource, WindState};
 
 use crate::near_slices::{Body, Quality, Slice, LEVELS, MARGIN, PICTURE_TEXELS, SLICES};
+use crate::picker::EYE_LIST;
+use crate::sky_visibility::Eye;
 
 pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -52,6 +54,13 @@ pub(crate) struct Shown {
     /// The frame's wind: the one copy on the graphics card, for the leaves and grass in the picture
     /// and for the leaves' shadows.
     pub wind: Wind,
+    /// From a place measured from the eye to the camera's picture (`sky_visibility.rs`).
+    pub eye_clip: [[f32; 4]; 4],
+    /// The part of the sky visibility's picture in use, in texels.
+    pub sky_used: [f32; 2],
+    /// 0: nobody asked how much of the sky is seen, and every point sees all of it.
+    pub sky_asked: u32,
+    pub unused: u32,
 }
 
 /// The wind as the shaders read it (`wind_hook.wgsl`'s `Wind`).
@@ -111,6 +120,18 @@ impl Shown {
             taps: quality.taps,
             movers: 0,
             wind: wind.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The same, with where the camera's own picture is asked for it.
+    pub fn seen_by(self, eye: Option<&Eye>) -> Self {
+        let Some(eye) = eye else { return self };
+        Self {
+            eye_clip: eye.clip().to_cols_array_2d(),
+            sky_used: eye.used(),
+            sky_asked: 1,
+            ..self
         }
     }
 }
@@ -205,6 +226,13 @@ pub(crate) struct Lists<'a> {
     pub parts: u32,
 }
 
+/// Where a list is drawn: a picture, the texels of it in use, and whether it is wiped first.
+struct Target<'a> {
+    view: &'a wgpu::TextureView,
+    used: [f32; 2],
+    clear: bool,
+}
+
 /// The program that draws the near map.
 pub(crate) struct NearMapPass {
     shader: wgpu::ShaderModule,
@@ -268,11 +296,12 @@ impl NearMapPass {
         let number_step = device.limits().min_uniform_buffer_offset_alignment.max(16);
         let numbers = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("near_map_slice_numbers"),
-            size: u64::from(number_step) * SLICES as u64,
+            // The last is the camera's.
+            size: u64::from(number_step) * (SLICES as u64 + 1),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        for i in 0..SLICES as u32 {
+        for i in 0..=SLICES as u32 {
             let at = u64::from(i * number_step);
             queue.write_buffer(&numbers, at, bytemuck::bytes_of(&[i, 0, 0, 0]));
         }
@@ -331,7 +360,8 @@ impl NearMapPass {
     /// Draws the still things of each slice of `picture` in `redraw` (bit `i` for slice `i`) into
     /// its kept picture, then its pyramid; then, for each slice in `movers`, copies the kept picture
     /// to the shown one, draws the movers on top and builds that pyramid. `textures` are the world
-    /// table's, by row; `texels` is what a slice needs at this quality.
+    /// table's, by row; `texels` is what a slice needs at this quality. Returns what the draws read,
+    /// for [`Self::draw_eye`].
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -345,7 +375,7 @@ impl NearMapPass {
         texels: f32,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) {
+    ) -> wgpu::BindGroup {
         if let Some(cutouts) = &mut self.cutouts {
             cutouts.bind(textures, &self.slice_layout, device);
         }
@@ -399,7 +429,12 @@ impl NearMapPass {
         // A slice is drawn with its margin, at the same texel.
         let used = texels * (1.0 + MARGIN);
         for slice in (0..SLICES as u32).filter(|i| redraw & (1 << i) != 0) {
-            self.draw_list(lists, parts, &group, picture, slice, slice, used, encoder);
+            let to = Target {
+                view: &level_view(picture, slice, 0),
+                used: [used, used],
+                clear: true,
+            };
+            self.draw_list(lists, parts, &group, slice, slice, to, encoder);
             self.pyramid.encode(picture, slice, used, device, encoder);
         }
         let side = picture.width();
@@ -417,36 +452,58 @@ impl NearMapPass {
                 depth_or_array_layers: 1,
             };
             encoder.copy_texture_to_texture(layer(slice), layer(shown), size);
-            self.draw_list(lists, parts, &group, picture, slice, shown, used, encoder);
+            let to = Target {
+                view: &level_view(picture, shown, 0),
+                used: [used, used],
+                clear: false,
+            };
+            self.draw_list(lists, parts, &group, slice, shown, to, encoder);
             self.pyramid.encode(picture, shown, used, device, encoder);
         }
+        group
     }
 
-    /// Draws list `list` (a slice's still things, or `SLICES` on, its movers) of `slice` into layer
-    /// `layer` of `picture`: cleared first for the still things, on top for the movers.
+    /// Draws the depth of what the camera sees into the first `used` texels of `view`; `group` is
+    /// what [`Self::encode`] returned this frame.
+    pub fn draw_eye(
+        &self,
+        lists: &Lists,
+        parts: &[PartDraws],
+        group: &wgpu::BindGroup,
+        view: &wgpu::TextureView,
+        used: [f32; 2],
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let to = Target {
+            view,
+            used,
+            clear: true,
+        };
+        self.draw_list(lists, parts, group, SLICES as u32, EYE_LIST, to, encoder);
+    }
+
+    /// Draws list `list` as seen from slice `number` (or, for the number after the slices', from the
+    /// camera) into `to`. A slice has two lists: its still things, and `SLICES` on, its movers.
     #[allow(clippy::too_many_arguments)]
     fn draw_list(
         &self,
         lists: &Lists,
         parts: &[PartDraws],
         group: &wgpu::BindGroup,
-        picture: &wgpu::Texture,
-        slice: u32,
-        layer: u32,
-        used: f32,
+        number: u32,
+        list: u32,
+        to: Target,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        let list = layer;
-        let load = if layer < SLICES as u32 {
+        let load = if to.clear {
             wgpu::LoadOp::Clear(0.0)
         } else {
             wgpu::LoadOp::Load
         };
-        let view = level_view(picture, layer, 0);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("near_map"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &view,
+                view: to.view,
                 depth_ops: Some(wgpu::Operations {
                     load,
                     store: wgpu::StoreOp::Store,
@@ -455,8 +512,8 @@ impl NearMapPass {
             }),
             ..Default::default()
         });
-        pass.set_viewport(0.0, 0.0, used, used, 0.0, 1.0);
-        pass.set_bind_group(0, group, &[slice * self.number_step]);
+        pass.set_viewport(0.0, 0.0, to.used[0], to.used[1], 0.0, 1.0);
+        pass.set_bind_group(0, group, &[number * self.number_step]);
         // The solid shapes first: a card behind one is then not looked at.
         let solid = parts.iter().filter(|p| !p.cutouts);
         for block in solid.chain(parts.iter().filter(|p| p.cutouts)) {

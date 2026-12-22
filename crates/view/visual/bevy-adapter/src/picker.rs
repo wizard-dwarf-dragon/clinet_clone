@@ -30,6 +30,7 @@ use renderer::{BonesData, CallCounts, MeshData, Meter, TextureData};
 
 use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
 use crate::near_slices::{self, Body, Quality, Region, Slice, SliceKeeper, SLICES};
+use crate::sky_visibility::{Eye, SkyVisibility, SkyVisibilityPass};
 use crate::world_table::{Changes, Held, InstanceRow, MaterialRow, CUTOUT};
 use crate::{Inbox, SceneLight};
 
@@ -61,10 +62,14 @@ struct Pick {
     sway: f32,
     unused: [u32; 2],
     slices: [Slice; SLICES],
+    /// The sides of what the camera sees.
+    eye: [[f32; 4]; 6],
 }
 
-/// Two lists a slice: the still things, then the movers (`picker.wgsl`).
-pub(crate) const LISTS: u32 = 2 * SLICES as u32;
+/// The list of what the camera sees, after the slices' (`picker.wgsl`).
+pub(crate) const EYE_LIST: u32 = 2 * SLICES as u32;
+/// Two lists a slice, the still things, then the movers; and the camera's.
+pub(crate) const LISTS: u32 = EYE_LIST + 1;
 
 /// One indexed draw, as the graphics card reads it from a draw list.
 pub(crate) const DRAW_BYTES: u64 = 20;
@@ -637,7 +642,10 @@ fn put<T: Default>(rows: &mut Vec<T>, i: u32, value: T) {
 
 /// The picker's program and the lists it writes.
 struct Picker {
+    /// Picks for the slices.
     pipeline: wgpu::ComputePipeline,
+    /// Picks for the camera.
+    eye: wgpu::ComputePipeline,
     pick: wgpu::Buffer,
     draws: Option<wgpu::Buffer>,
     counts: Option<wgpu::Buffer>,
@@ -649,15 +657,19 @@ impl Picker {
             label: Some("world_table_picker"),
             source: wgpu::ShaderSource::Wgsl(include_str!("picker.wgsl").into()),
         });
-        Self {
-            pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let program = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("world_table_picker"),
                 layout: None,
                 module: &shader,
-                entry_point: Some("main"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
-            }),
+            })
+        };
+        Self {
+            pipeline: program("main"),
+            eye: program("eye"),
             pick: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("world_table_pick"),
                 size: std::mem::size_of::<Pick>() as u64,
@@ -670,7 +682,8 @@ impl Picker {
     }
 
     /// Writes into `encoder` the work that fills the still list of each slice in `redraw` (bit `i`
-    /// for slice `i`) and the movers list of each in `movers`, which with `fresh` hold nothing else.
+    /// for slice `i`) and the movers list of each in `movers`, and the camera's list when it is asked
+    /// for with the sides of what `eye` sees; with `fresh` the lists hold nothing else.
     /// `false` when there is nothing to pick from.
     #[allow(clippy::too_many_arguments)]
     fn encode(
@@ -679,6 +692,7 @@ impl Picker {
         slices: [Slice; SLICES],
         redraw: u32,
         movers: u32,
+        eye: Option<[[f32; 4]; 6]>,
         fresh: bool,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -696,7 +710,7 @@ impl Picker {
         if table.room == 0 {
             return false;
         }
-        if redraw == 0 && movers == 0 {
+        if redraw == 0 && movers == 0 && eye.is_none() {
             return true;
         }
         let pick = Pick {
@@ -708,6 +722,7 @@ impl Picker {
             sway: table.sway,
             unused: [0; 2],
             slices,
+            eye: eye.unwrap_or_default(),
         };
         queue.write_buffer(&self.pick, 0, bytemuck::bytes_of(&pick));
         let list = |held: &mut Option<wgpu::Buffer>, label, needed: u64| {
@@ -745,11 +760,13 @@ impl Picker {
                 resource: b.as_entire_binding(),
             })
             .collect();
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world_table_picker"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
+        let group = |program: &wgpu::ComputePipeline| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("world_table_picker"),
+                layout: &program.get_bind_group_layout(0),
+                entries: &entries,
+            })
+        };
         encoder.clear_buffer(&counts, 0, None);
         if fresh {
             encoder.clear_buffer(&draws, 0, None);
@@ -758,9 +775,16 @@ impl Picker {
             label: Some("world_table_picker"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 2);
+        if redraw != 0 || movers != 0 {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &group(&self.pipeline), &[]);
+            pass.dispatch_workgroups(instances.div_ceil(GROUP), SLICES as u32, 2);
+        }
+        if eye.is_some() {
+            pass.set_pipeline(&self.eye);
+            pass.set_bind_group(0, &group(&self.eye), &[]);
+            pass.dispatch_workgroups(instances.div_ceil(GROUP), 1, 1);
+        }
         true
     }
 
@@ -795,6 +819,9 @@ pub(crate) struct GpuWorld {
     table: Table,
     picker: Option<Picker>,
     near_map: Option<NearMapPass>,
+    sky: Option<SkyVisibilityPass>,
+    /// The camera, while it is asked how much of the sky is seen from its picture.
+    looking: Option<Eye>,
     /// The graphics card cannot draw the near map, and it has been said.
     cannot: bool,
     /// There are more textures than the card can cut shapes to, and it has been said.
@@ -876,6 +903,8 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             table: Table::default(),
             picker: None,
             near_map: None,
+            sky: None,
+            looking: None,
             cannot: false,
             too_many: false,
             weather: FrameWeather::default(),
@@ -890,7 +919,14 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             readback: None,
             clock: std::time::Instant::now(),
         })
-        .add_systems(ExtractSchedule, (take_changes, extract_resource::<NearMap>))
+        .add_systems(
+            ExtractSchedule,
+            (
+                take_changes,
+                extract_resource::<NearMap>,
+                extract_resource::<SkyVisibility>,
+            ),
+        )
         .add_systems(Render, pick.in_set(RenderSystems::PrepareResources));
     build_graph(app);
 }
@@ -939,6 +975,7 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     w.body =
         near_slices::body_up(&light.sun, &light.moon).map(|now| near_slices::steady(w.body, now));
     w.eye = view.as_ref().map_or(w.eye, |v| v.position);
+    w.looking = view.and_then(|v| Eye::of(v, light.sky_visibility));
     w.wanted = view.zip(w.body).map(|(view, (body, toward))| Wanted {
         view,
         body,
@@ -1021,6 +1058,7 @@ fn pick(
     images: Res<RenderAssets<GpuImage>>,
     // Required: without it no surface is drawn right, so a lost hand-over must not pass silently.
     map: Res<NearMap>,
+    sky: Res<SkyVisibility>,
     work: Res<NearMapWork>,
 ) {
     let w = &mut *world;
@@ -1073,11 +1111,7 @@ fn pick(
     };
     let say = |shown: &Shown| queue.write_buffer(&map.slices, 0, bytemuck::bytes_of(shown));
     let changed = w.table.take_changed();
-    let (Some(wanted), Some(near_map), Some(picture)) = (
-        w.wanted.as_ref(),
-        w.near_map.as_mut(),
-        images.get(&map.depth),
-    ) else {
+    let (Some(near_map), Some(picture)) = (w.near_map.as_mut(), images.get(&map.depth)) else {
         w.keeper.forget();
         say(&nothing);
         return;
@@ -1087,26 +1121,35 @@ fn pick(
         w.picture = Some(texture.clone());
         w.keeper.forget();
     }
-    let quality = wanted.quality;
-    let (slices, redraw) = w.keeper.keep(
-        &wanted.view,
-        wanted.body,
-        wanted.toward,
-        quality.texels,
-        &changed,
-    );
-    // Each of these slices shows the movers on top.
-    let movers = w.table.mover_slices(&slices);
-    let shown = Shown {
-        movers,
-        ..Shown::new(
-            slices,
-            wanted.view.position,
+    let sky = images.get(&sky.0);
+    let looking = w.looking.filter(|_| sky.is_some());
+    // The slices to draw, those with movers on top, and what the shaders are told of them. With no body
+    // up there are none.
+    let (slices, redraw, movers, shown, texels) = if let Some(wanted) = &w.wanted {
+        let quality = wanted.quality;
+        let (slices, redraw) = w.keeper.keep(
+            &wanted.view,
             wanted.body,
-            &wanted.source,
-            quality,
-            wind,
-        )
+            wanted.toward,
+            quality.texels,
+            &changed,
+        );
+        let movers = w.table.mover_slices(&slices);
+        let shown = Shown {
+            movers,
+            ..Shown::new(
+                slices,
+                wanted.view.position,
+                wanted.body,
+                &wanted.source,
+                quality,
+                wind,
+            )
+        };
+        (slices, redraw, movers, shown, quality.texels)
+    } else {
+        w.keeper.forget();
+        (default(), 0, 0, nothing, 0.0)
     };
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
     let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1118,6 +1161,7 @@ fn pick(
         slices,
         redraw,
         movers,
+        looking.map(|eye| eye.sides()),
         fresh,
         gpu,
         &queue,
@@ -1127,7 +1171,7 @@ fn pick(
         say(&nothing);
         return;
     }
-    say(&shown);
+    say(&shown.seen_by(looking.as_ref()));
     let (parts, all_found) = w.table.part_draws(|mesh| {
         Some((
             allocator.mesh_vertex_slice(&mesh)?.buffer.deref().clone(),
@@ -1149,7 +1193,7 @@ fn pick(
         })
         .collect();
     if let Some(lists) = picker.lists(&w.table) {
-        near_map.encode(
+        let group = near_map.encode(
             &lists,
             &parts,
             textures,
@@ -1157,10 +1201,22 @@ fn pick(
             &picture.texture,
             redraw,
             movers,
-            quality.texels,
+            texels,
             gpu,
             &mut encoder,
         );
+        if let (Some(eye), Some(answer)) = (&looking, sky) {
+            let pass = w.sky.get_or_insert_with(|| SkyVisibilityPass::new(gpu));
+            near_map.draw_eye(
+                &lists,
+                &parts,
+                &group,
+                &pass.eye_depth,
+                eye.used(),
+                &mut encoder,
+            );
+            pass.encode(eye, &answer.texture_view, gpu, &queue, &mut encoder);
+        }
     }
     let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
     let asked = ask
@@ -1178,9 +1234,10 @@ fn pick(
             let counts: &[u32] = bytemuck::cast_slice(&bytes);
             counts.chunks(r.parts).map(|s| s.iter().sum()).collect()
         };
-        let (still, movers) = picked.split_at(SLICES.min(picked.len()));
+        let (slices, eye) = picked.split_at((EYE_LIST as usize).min(picked.len()));
+        let (still, movers) = slices.split_at(SLICES.min(slices.len()));
         info!(
-            "world table: objects picked for each slice, near to far: {still:?}, movers {movers:?}"
+            "world table: objects picked for each slice, near to far: {still:?}, movers {movers:?}; for the camera {eye:?}"
         );
     }
 }

@@ -2329,17 +2329,8 @@ fn ambient_occlusion_dropdown_is_localised_and_live() {
         .next()
         .unwrap();
     for (locale, title, labels) in [
-        // GFX (ssilvb): the fourth tier is named, not numbered, and so is its localisation.
-        (
-            "enUS",
-            "Ambient Occlusion",
-            ["Off", "Low", "High", "Indirect Light"],
-        ),
-        (
-            "ruRU",
-            "Затенение окружения",
-            ["Выкл", "Низкое", "Высокое", "Непрямой свет"],
-        ),
+        ("enUS", "Ambient Occlusion", ["Off", "Low", "High"]),
+        ("ruRU", "Затенение окружения", ["Выкл", "Низкое", "Высокое"]),
     ] {
         let mut s = audio_harness();
         s.run(&format!("function GetLocale() return '{locale}' end"))

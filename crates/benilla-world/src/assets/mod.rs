@@ -58,6 +58,7 @@ fn open_world_assets(
     device: Res<RenderDevice>,
     mut images: ResMut<Assets<Image>>,
     near_map: Res<bevy_adapter::NearMap>,
+    sky_seen: Res<bevy_adapter::SkyVisibility>,
 ) {
     // The one shared global-light buffer, created here (RenderDevice is live by Startup) so it exists
     // before any material is built. Inserted FIRST — ahead of the install lookup, so no early return
@@ -79,6 +80,7 @@ fn open_world_assets(
         table: torch_buffer.0.clone(),
         near_map: near_map.depth.clone(),
         near_slices: near_map.slices.clone(),
+        sky_seen: sky_seen.0.clone(),
     };
     commands.insert_resource(torch_image);
     commands.insert_resource(torch_buffer);

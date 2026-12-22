@@ -1,5 +1,6 @@
 // Draws one slice of the near map (near_map.rs): the depth of every object the picker listed, as
-// seen from the sun or the moon. The records match world_table.rs, near_slices.rs and near_map.rs.
+// seen from the sun or the moon; or, in the same way, the world's depth as the camera sees it
+// (sky_visibility.rs). The records match world_table.rs, near_slices.rs and near_map.rs.
 // The one sway law (`wind_hook.wgsl`) is put in front of this text, and `Wind` is its record.
 
 struct Instance {
@@ -48,6 +49,11 @@ struct Shown {
     taps: u32,
     movers: u32,
     wind: Wind,
+    // From a place measured from the eye to the camera's picture.
+    eye_clip: mat4x4<f32>,
+    sky_used: vec2<f32>,
+    sky_asked: u32,
+    unused: u32,
 }
 
 @group(0) @binding(0) var<storage, read> instances: array<Instance>;
@@ -94,8 +100,12 @@ fn posed(object: u32, position: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>
     ));
 }
 
-// Where a point of the world falls in the slice's picture.
+// Where a point of the world falls in the slice's picture, or in the camera's, which is the number
+// after the slices'.
 fn in_slice(point: vec3<f32>) -> vec4<f32> {
+    if number.x == SLICES {
+        return shown.eye_clip * vec4(point - shown.eye, 1.0);
+    }
     let world = vec4(point, 1.0);
     let slice = shown.slices[number.x];
     let at = vec3(dot(slice.across, world), dot(slice.along, world), dot(slice.toward, world));
