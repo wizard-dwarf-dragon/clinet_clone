@@ -19,11 +19,6 @@
 #ifdef SUN_VISIBILITY
 #import benilla::scene_layout::{near_map, near_slices}
 #import benilla::shadow_hook
-#ifdef OLD_MAP_IN_SCENE_GROUP
-#import benilla::scene_layout::{old_lights, old_map}
-#else
-#import bevy_pbr::{shadows, mesh_view_bindings::lights}
-#endif
 #endif
 
 // ---- The frame's settings -------------------------------------------------------------------
@@ -119,32 +114,14 @@ fn light_surface(e: light_hook::Exterior) -> vec3<f32> {
 
 // ---- The sun shadow -------------------------------------------------------------------------
 
-// The directional shadow's weights. ONE signed lane carries both (`global_light::pack_shadow_lane`,
-// keep the two ends in sync): `+w` is the sun's, `−w` the moon's, never both at once (the rig
-// holds one body's map at a time).
-fn sun_shadow_weight() -> f32 {
-    return max(blob.frame.fog_params.z, 0.0);
-}
-
-fn moon_shadow_weight() -> f32 {
-    return max(-blob.frame.fog_params.z, 0.0);
-}
-
-// How far (yd) the old map reaches; its shadow fades out over the last band.
-fn shadow_reach() -> f32 {
-    return blob.frame.room_fog_params.z;
-}
-
 #ifdef SUN_VISIBILITY
 
 // How much of the sun (`.x`) and of the moon (`.y`) reaches `p`: 1 all of it, 0 none. The one
 // question every surface, the water, the fog and the light shafts ask. `n` is the surface's true
 // normal (`face_normal`), not one smoothed or mapped for looks; zero for a point in the air.
-//
-// Two maps answer until step L3.3: the near map (ground, buildings, solid scenery) and the old one
-// (characters, leafy cards, models drawn one by one). A point is lit by what passes both.
+// The near map answers it: everything that casts is in it.
 fn sun_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
-    return near_visibility(p, n) * old_visibility(p, p, n);
+    return near_visibility(p, n);
 }
 
 // The true normal of the triangle at a pixel, from how its position changes to the pixels beside it,
@@ -165,14 +142,6 @@ fn air_visibility(p: vec3<f32>) -> f32 {
     // larger.
     let both = sun_visibility(p, vec3<f32>(0.0));
     return max(both.x, both.y);
-}
-
-// The same for a skinned unit, which asks the old map once, at its place between the feet, nudged
-// toward the body: that map holds a copy of the unit itself, which would shadow it in speckles.
-// Goes with the old map (L3.3).
-fn unit_sun_visibility(p: vec3<f32>, n: vec3<f32>, place: vec3<f32>) -> vec2<f32> {
-    let at = place - 2.5 * shadow_travel();
-    return near_visibility(p, n) * old_visibility(at, p, vec3<f32>(0.0, 1.0, 0.0));
 }
 
 // The layer that shows slice `i`: its kept picture, or, with movers in it, the copy they are drawn on.
@@ -249,51 +218,6 @@ fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     // disc partly up only while the map changes hands.
     return select(vec2<f32>(0.0, lit), vec2<f32>(lit, 0.0), body == 1u);
 }
-
-// The old map's answer at `at`, for a point seen at `p`: it fades out over the last yards of its
-// reach and while the map changes hands between the bodies.
-const OLD_EDGE_BAND: f32 = 14.0;
-
-fn old_visibility(at: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
-    let weights = vec2<f32>(sun_shadow_weight(), moon_shadow_weight());
-    let away = distance(p, near_slices.eye);
-    if (weights.x + weights.y <= 0.0 || away >= shadow_reach()) {
-        return vec2<f32>(1.0);
-    }
-    let fade = 1.0 - smoothstep(shadow_reach() - OLD_EDGE_BAND, shadow_reach(), away);
-    return vec2<f32>(1.0) - (1.0 - old_lit(at, n)) * fade * weights;
-}
-
-// One light holds the old map (the shadow rig's), in one cascade.
-#ifdef OLD_MAP_IN_SCENE_GROUP
-fn old_lit(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    for (var i = 0u; i < old_lights.n_directional_lights; i += 1u) {
-        let light = &old_lights.directional_lights[i];
-        if (((*light).flags & 1u) == 0u) {
-            continue;
-        }
-        let q = (*light).cascades[0].clip_from_world
-            * vec4<f32>(p + (*light).direction_to_light * (*light).shadow_depth_bias, 1.0);
-        let ndc = q.xyz / q.w;
-        let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
-        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) {
-            return 1.0;
-        }
-        return textureSampleCompareLevel(old_map, shadow_sampler, uv,
-            i32((*light).depth_texture_base_index), ndc.z);
-    }
-    return 1.0;
-}
-#else
-fn old_lit(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
-        if ((lights.directional_lights[i].flags & 1u) != 0u) {
-            return shadows::fetch_directional_shadow(i, vec4<f32>(p, 1.0), n, 0.0);
-        }
-    }
-    return 1.0;
-}
-#endif
 
 #endif
 

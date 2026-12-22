@@ -38,7 +38,6 @@
 //! - The grid is a fixed froxel BUDGET, not a fixed divisor, so 1080p and 4K both solve about
 //!   160x90x64 froxels and the cost and the volume's memory are the same on every monitor.
 use crate::{
-    shadow_core::ShadowSet,
     video::VideoConfig,
     volumetric_fog::{self, FogLabel, FogLamps, MAX_FOG_LAMPS},
     volumetric_light,
@@ -53,8 +52,6 @@ use bevy::camera::primitives::Frustum;
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::pbr::ViewLightsUniformOffset;
-use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
 use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
 use bevy::render::camera::ExtractedCamera;
@@ -337,10 +334,7 @@ impl Plugin for FroxelPlugin {
         let tune = FroxelTune::from_env();
         app.insert_resource(tune)
             .add_plugins(ExtractComponentPlugin::<FroxelView>::default())
-            .add_systems(
-                Last,
-                update_views.after(ShadowSet::Lanes).run_if(lane_wanted),
-            );
+            .add_systems(Last, update_views.run_if(lane_wanted));
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
@@ -530,9 +524,7 @@ struct ViewFroxelPipeline(CachedRenderPipelineId);
 
 /// The defs of a pass in the air that asks `scene::sun_visibility`, its scene inputs in group 1.
 pub(crate) fn air_defs() -> impl Iterator<Item = ShaderDefVal> {
-    benilla_assets::scene_inputs::sun_defs(1)
-        .into_iter()
-        .chain([benilla_assets::scene_inputs::OLD_MAP_DEF.into()])
+    benilla_assets::scene_inputs::sun_defs(1).into_iter()
 }
 
 fn light_defs() -> Vec<ShaderDefVal> {
@@ -858,8 +850,6 @@ struct FroxelSolveNode;
 impl ViewNode for FroxelSolveNode {
     type ViewQuery = (
         &'static ViewUniformOffset,
-        &'static ViewLightsUniformOffset,
-        &'static ViewShadowBindings,
         // Gates the pass: the uniform and the volumes outlive a disabled frame.
         &'static FroxelView,
         &'static FroxelUniform,
@@ -870,11 +860,7 @@ impl ViewNode for FroxelSolveNode {
         &self,
         _graph: &mut RenderGraphContext,
         context: &mut RenderContext<'w>,
-        (view_offset, light_offset, shadows, _, uniform, volumes): QueryItem<
-            'w,
-            '_,
-            Self::ViewQuery,
-        >,
+        (view_offset, _, uniform, volumes): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
@@ -888,11 +874,8 @@ impl ViewNode for FroxelSolveNode {
         ) else {
             return Ok(());
         };
-        let Some(air) = benilla_world::lighting::air_scene_group(
-            world,
-            &settings.air_layout,
-            &shadows.directional_light_depth_texture_view,
-        ) else {
+        let Some(air) = benilla_world::lighting::air_scene_group(world, &settings.air_layout)
+        else {
             return Ok(());
         };
         let current = volumes.current;
@@ -928,7 +911,7 @@ impl ViewNode for FroxelSolveNode {
             &mut pass,
             1,
             &air,
-            &[light_offset.offset],
+            &[],
         );
         // One thread per screen column of froxels; each walks every slice.
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::compute_pass_dispatch_workgroups(

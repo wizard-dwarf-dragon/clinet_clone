@@ -34,14 +34,11 @@ pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
+pub use global_light::height_fade;
 pub use global_light::{
     air_scene_group, interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors,
-    FireLightGain, LightPack, LightReach, ShadowDistance, ShadowFilterGaussian, SharedLightBuffer,
-    SunShadows, SyntheticFireLight,
+    FireLightGain, LightPack, LightReach, SharedLightBuffer, SunShadows, SyntheticFireLight,
 };
-// The two halves of the shadow hand-over law the SHADOW RIG has to agree with the light packer
-// about: which body the one directional light is aimed at, and how much it may cast.
-pub use global_light::{moon_shadow_weight, sun_shadow_strength, ShadowBody, ShadowHandover};
 // MONKEY (merge 2026-09-17): upstream's world-light component, adopted as THE world light.
 pub use global_light::WorldPointLight;
 // MONKEY (spellLightGain): the spell lane's marker + its live gain — the two-word world-side

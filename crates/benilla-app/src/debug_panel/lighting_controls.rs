@@ -10,9 +10,6 @@ use benilla_ui::script::UiScript;
 use bevy_egui::egui;
 
 use crate::cvars::REGISTERED;
-use crate::shadow_core::{
-    CASTER_REACH_RANGE, MAX_SHADOW_RATE, SHADOW_DISTANCE_RANGE, SHADOW_MAP_SIZES,
-};
 use crate::video::VideoConfig;
 
 enum Widget {
@@ -138,52 +135,12 @@ const GROUPS: &[(&str, &[Knob])] = &[
     ),
     (
         "Sun shadows",
-        &[
-            knob!(flag "characterShadows", character_shadows, "Realtime character silhouettes instead of blobs."),
-            knob!(
-                "sunShadows",
-                sun_shadows,
-                Integer(0.0..=2.0),
-                "Detail of the shadows of ground, buildings and scenery; never off."
-            ),
-            knob!(flag "worldShadows", world_shadows, "Shadows of foliage and of models drawn one by one."),
-            knob!(
-                "shadowDistance",
-                shadow_distance,
-                Slider(SHADOW_DISTANCE_RANGE),
-                "Shadow distance in yards."
-            ),
-            knob!(
-                "shadowMapSize",
-                shadow_map_size,
-                Choice(&SHADOW_MAP_SIZES),
-                "Map edge in texels; larger maps cost more GPU time and memory."
-            ),
-            knob!(
-                "shadowFilter",
-                shadow_filter,
-                Widget::Toggle,
-                "0 hardware 2x2, 1 Gaussian PCF."
-            ),
-            knob!(
-                "characterShadowRate",
-                character_shadow_rate,
-                Integer(0.0..=MAX_SHADOW_RATE as f32),
-                "Character shadow update Hz; 0 = every frame."
-            ),
-            knob!(
-                "worldShadowRate",
-                world_shadow_rate,
-                Integer(0.0..=MAX_SHADOW_RATE as f32),
-                "World shadow update Hz; 0 = every frame."
-            ),
-            knob!(
-                "shadowCasterReach",
-                shadow_caster_reach,
-                Slider(CASTER_REACH_RANGE),
-                "Caster collection reach multiplier."
-            ),
-        ],
+        &[knob!(
+            "sunShadows",
+            sun_shadows,
+            Integer(0.0..=2.0),
+            "Detail of the shadows of ground, buildings and scenery; never off."
+        )],
     ),
 ];
 

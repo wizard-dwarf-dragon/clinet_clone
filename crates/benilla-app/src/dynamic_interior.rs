@@ -17,9 +17,9 @@
 //! MONKEY (spellLightGain): and `spellLightGain` → [`benilla_world::lighting::SpellLightGain`],
 //! the third of the same shape.
 //!
-//! Water quality and lava glow use the same guarded bridge into their renderer resources.
+//! Water quality, lava glow and the detail of the sun's shadows use the same guarded bridge.
 use benilla_world::lighting::{
-    DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, SpellLightGain,
+    DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, SpellLightGain, SunShadows,
 };
 use bevy::prelude::*;
 
@@ -54,6 +54,8 @@ fn bridge(
     // an interior knob at all: a fireball down a street takes it exactly as one down a corridor
     // does, and `FireLightGain` beside it already stands as the precedent for that.
     mut spell: ResMut<SpellLightGain>,
+    // What the sun's and moon's shadows may cost, for the light the game sends.
+    mut sun_shadows: ResMut<SunShadows>,
     // How much the water spends, live: the water plugin reads it every frame and rebuilds
     // nothing until it moves.
     mut water: ResMut<benilla_world::liquid::WaterQuality>,
@@ -121,6 +123,7 @@ fn bridge(
     if spell.0 != video.spell_light_gain {
         spell.0 = video.spell_light_gain;
     }
+    sun_shadows.set_if_neq(SunShadows(video.sun_shadows));
     let want = DynamicInteriors {
         // MONKEY (interior attenuation): the authored-window scale — the light packer folds it
         // into every authored light's packed reach, so `SetCVar("interiorAttenScale", 2)` widens
@@ -148,6 +151,7 @@ mod tests {
             .init_resource::<SpellLightGain>()
             .init_resource::<LavaLightGain>()
             .init_resource::<EmissiveTier>()
+            .init_resource::<SunShadows>()
             // The water knob the bridge drives; the liquid plugin owns it in a real app.
             .init_resource::<benilla_world::liquid::WaterQuality>()
             .add_plugins(DynamicInteriorPlugin);
@@ -168,6 +172,7 @@ mod tests {
                 let mut video = app.world_mut().resource_mut::<VideoConfig>();
                 video.water_quality = water;
                 video.lava_light_gain = lava;
+                video.sun_shadows = u32::from(water);
             }
             app.world_mut().run_schedule(Update);
             assert_eq!(
@@ -175,10 +180,15 @@ mod tests {
                 WaterQuality::from_cvar(f32::from(water))
             );
             assert_eq!(app.world().resource::<LavaLightGain>().0, lava);
+            assert_eq!(
+                *app.world().resource::<SunShadows>(),
+                SunShadows(u32::from(water))
+            );
             app.world_mut().clear_trackers();
             app.world_mut().run_schedule(Update);
             assert!(!app.world().resource_ref::<WaterQuality>().is_changed());
             assert!(!app.world().resource_ref::<LavaLightGain>().is_changed());
+            assert!(!app.world().resource_ref::<SunShadows>().is_changed());
         }
     }
 }

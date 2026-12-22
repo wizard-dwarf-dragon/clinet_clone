@@ -122,10 +122,6 @@ impl PluginGroup for GamePlugins {
             // The combat log, ahead of the animation layer, whose two shared kinds run second.
             .add(crate::combat_log::CombatLogPlugin)
             .add(CreatureAnimPlugin)
-            // The blob shadow (`0x6d7920`), sized from the Stand box (`playableAnimationLookup[0]`,
-            // fixed per model), never the playing sequence.
-            // MONKEY (shadows): `worldShadows 1` hands unit shadows to the shadow-map path and this
-            // lane hides (the gate inside `update_shadows`); `0`, the default, draws it as 1.12 does.
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
             .add(crate::go_anim::plugin)
@@ -168,11 +164,10 @@ impl PluginGroup for GamePlugins {
             .add(UiScriptPlugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::video::VideoPlugin)
-            // MONKEY (shadows): the shared rig (loads first) + the independent lane plugins. Here,
-            // between `VideoPlugin` and `RealmlistPlugin`, because every one of them registers cvars
+            // MONKEY (shadows): the lights' shadow cubes. Here,
+            // between `VideoPlugin` and `RealmlistPlugin`, because it reads cvars
             // that `CvarPlugin` (two lines down) must already see when `load_config` applies the
             // saved values at Startup — the same edge that pins the two knob plugins around them.
-            .add(crate::shadow_core::ShadowCorePlugin)
             .add(crate::torch_shadow::TorchShadowPlugin)
             // MONKEY (dynamic interiors): the fixture-lit interior lane's cvar bridge — independent
             // of the shadow lanes, a plain drop-in.

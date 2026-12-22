@@ -492,15 +492,14 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         base_color = pbr_bindings::material.base_color * texel;
 #endif
         pbr_input.material.base_color = base_color;
-        // The sun march runs outdoors only, and leaves with the sun at night like the realtime
-        // shadow it joins.
+        // The sun march runs outdoors only; it joins the sun's own visibility.
         let shade = scene::settings().relief_b;
         // TEMPORARY gate (LEFTOVERS row 30, M3b): INDOORS skips the march.
         if (shade.x > 0.0 && !sb::has(m.surface.x, sb::INDOORS)) {
             let ps = parallax_hook::parallax_self_shadow_flat(
                 normal_texture, pbr_bindings::base_color_sampler, hit, gx, gy, ray, shade.x,
             );
-            par_sun = mix(1.0, ps, scene::sun_shadow_weight());
+            par_sun = ps;
         }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth_flat(
@@ -696,15 +695,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // Each body's visibility: x the sun's, y the moon's.
     let vis_off = nm_cam_offset(in.position);
     let vis_n = scene::face_normal(dpdx(vis_off), dpdy(vis_off), wow_normalize(in.world_normal));
-#ifdef WOW_RIG_SKIN
-    let vis = scene::unit_sun_visibility(
-        in.world_position.xyz,
-        vis_n,
-        model_regions::rig_origin((fade_tag >> 19u) & 0x7ffu),
-    );
-#else
     let vis = scene::sun_visibility(in.world_position.xyz, vis_n);
-#endif
     // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
     let sun_vis = vis.x * par_sun;
 

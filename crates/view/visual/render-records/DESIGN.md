@@ -39,8 +39,6 @@ classDiagram
         fog : Fog
         room_fog : Fog
         fog_enabled, far_clip, night
-        directional_shadow
-        shadow_distance
         glow_tier
     }
     class Fog {
@@ -568,7 +566,6 @@ classDiagram
             moon : SkySource
             sky : colour
             fog, room_fog, far_clip, night
-            directional_shadow, shadow_distance
             glow_tier
         }
         class SkySource {

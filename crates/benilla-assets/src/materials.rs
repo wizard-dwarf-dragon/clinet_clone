@@ -1135,11 +1135,6 @@ mod tests {
                 SCENE_NEAR_SLICES_BINDING,
                 "var<storage, read> near_slices: NearSlices;",
             ),
-            (SCENE_OLD_LIGHTS_BINDING, "var<uniform> old_lights: Lights;"),
-            (
-                SCENE_OLD_MAP_BINDING,
-                "var old_map: texture_depth_2d_array;",
-            ),
         ] {
             let line = format!("@group(#{{{SCENE_GROUP_DEF}}}) @binding({binding}) {decl}");
             assert!(layout.contains(&line), "scene_layout.wgsl lost `{line}`");

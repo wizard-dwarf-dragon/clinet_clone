@@ -89,11 +89,6 @@ pub struct FrameLight {
     pub far_clip: f32,
     /// How far into the night the sky is, 0 = day, 1 = night.
     pub night: f32,
-    /// The one directional shadow's weight, signed: `+w` the sun casts, `-w` the moon casts,
-    /// `0` neither. The two never cast together.
-    pub directional_shadow: f32,
-    /// How far the directional shadow reaches (yards).
-    pub shadow_distance: f32,
     /// The glow tier, 0 (off) to 2.
     pub glow_tier: u32,
     /// What the sun's and moon's shadows may cost, 0 (least) to 2. They are never off.

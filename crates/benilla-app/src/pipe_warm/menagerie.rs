@@ -57,9 +57,6 @@ pub(super) struct WarmLanes<'w> {
     pub(super) images: ResMut<'w, Assets<Image>>,
     /// For the minimap interior composite's tile material, through its production builder.
     ui_quads: ResMut<'w, Assets<crate::ui_pass::UiQuadMaterial>>,
-    /// MONKEY (leftovers): the sun-shadow proxy lane.
-    /// `Option`: an app without the shadow plugins (tests, the glue) has no store.
-    shadow_solid: Option<ResMut<'w, Assets<crate::shadow_core::ShadowCasterMaterial>>>,
 }
 
 /// A portrait booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a
@@ -565,38 +562,6 @@ pub(super) fn spawn_menagerie(
     ));
     count += 1;
 
-    // MONKEY (leftovers): the sun-shadow proxy lane. Production proxies live on the private layer 31,
-    // which the sun rig's directional light casts from and the world camera also draws (forward
-    // discards every fragment). The rig sits on layers 0 and 31: the world camera mints the forward
-    // pipeline, the shadow views (when a sun rig is live) the depth one. The mesh is the production
-    // attribute set (`empty_shadow_mesh`), non-empty.
-    let proxy_layers = renderer_feeder::RendererFeeder::render_layers_from_layers(&[
-        0,
-        crate::shadow_core::PLAYER_SHADOW_LAYER,
-    ]);
-    let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
-    let mut solid_mesh = crate::shadow_core::empty_shadow_mesh();
-    renderer_feeder::RendererFeeder::mesh_insert_attribute(
-        &mut solid_mesh,
-        Mesh::ATTRIBUTE_POSITION,
-        tri.to_vec(),
-    );
-    renderer_feeder::RendererFeeder::mesh_insert_indices(
-        &mut solid_mesh,
-        Indices::U32(vec![0, 1, 2]),
-    );
-    if let Some(store) = lanes.shadow_solid.as_mut() {
-        let solid = store.add(crate::shadow_core::ShadowCasterMaterial {});
-        spawn_lane_rig(
-            commands,
-            cam,
-            Some(proxy_layers),
-            &meshes.add(solid_mesh),
-            None,
-            solid,
-            &mut count,
-        );
-    }
     count
 }
 

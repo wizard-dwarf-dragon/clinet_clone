@@ -1,6 +1,7 @@
 # Visibility, step L3: our own sun shadows (design)
 
-Status: **Draft, 2026-12-15, on hold.** No code yet. It was written before the restructure plan:
+Status: **Superseded** by [l3-sun-shadows.md](../../../../docs/architecture/l3-sun-shadows.md),
+which is built. This draft of 2026-12-15 is kept for its reasons only. It was written before the restructure plan:
 it is redone inside the Bevy adapter, through the rendering interface, when the lighting resumes
 ([restructure-plan.md](../../../../docs/architecture/restructure-plan.md), phase 5). This file
 then moves to the adapter's folder. Diagrams are Mermaid (GitHub draws

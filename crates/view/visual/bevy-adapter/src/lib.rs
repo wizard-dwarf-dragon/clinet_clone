@@ -43,7 +43,7 @@ pub use near_map::NearMap;
 pub use picker::NearMapLabel;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
-/// packer, the fog effects, the sky, the clouds, the water, the shadow rig).
+/// packer, the fog effects, the sky, the clouds, the water).
 #[derive(Resource, Default)]
 pub struct SceneLight {
     /// Sun, sky, fog and the directional shadow's weight.
@@ -174,6 +174,8 @@ impl Plugin for BevyAdapterPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.inbox.clone())
             .init_resource::<SceneLight>()
+            // No light of Bevy's own casts (the near map answers): its shadow picture stays one texel.
+            .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1 })
             .add_systems(PreStartup, near_map::make)
             .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
             .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));

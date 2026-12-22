@@ -121,7 +121,6 @@ mod run_mode;
 mod screen_fade;
 mod screenshot;
 mod shaders;
-mod shadow_core;
 mod zone_skybox;
 
 mod game_tip;

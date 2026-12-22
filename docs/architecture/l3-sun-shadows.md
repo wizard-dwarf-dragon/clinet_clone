@@ -313,7 +313,7 @@ flowchart LR
 | Every surface | `terrain.wgsl`, `wow_model.wgsl`, `static_gx.wgsl`. Not yet: lit particles (`wow_effect.wgsl`), ledger row L7 |
 | Water | `liquid.wgsl`, its surface and its mist |
 | Fog, light shafts | `volumetric_fog.rs`, `froxel.wgsl`, `volumetric_light.wgsl`, through `air_visibility`: the same question for a point in the air |
-| Old shadow map | `shadow_core.rs`, `character_shadow.rs`, `world_shadow.rs`: characters and posed objects only, since leafy cards moved to the near map (section 10) |
+| Old shadow map | Deleted in L3.3 (section 10) |
 
 - **A surface and its own shadow.** The map holds true depths. The lookup compares each texel with
   the depth the surface itself has there, from the true direction of its face, so it needs to ask
@@ -674,11 +674,24 @@ flowchart LR
 
 **Deleted in this step:** `shadow_core.rs`, `world_shadow.rs`, `character_shadow.rs`,
 `static_gx/shadow.rs`, the old map's half of `sun_visibility` and its fade at low sun, and the
-settings `worldShadows`, `characterShadows`, `worldShadowRate`, `characterShadowRate`,
-`shadowDistance` and `shadowFilter`. `sunShadows` stays, the one setting (rule 6). Ledger rows F4
+settings that steered only that map: `worldShadows`, `characterShadows`, `worldShadowRate`,
+`characterShadowRate`, `shadowDistance`, `shadowFilter`, `shadowMapSize` and `shadowCasterReach`. `sunShadows` stays, the one setting (rule 6). Ledger rows F4
 and L2 and leftovers row 6 close.
 
-### Where each part lives (planned)
+### The old map deleted, as built
+
+- **`sun_visibility` is the near map's answer** and nothing else, for every surface, the water, the
+  fog and the light shafts. The passes in the air bind four inputs, no longer six.
+- **The light record lost two fields,** the hand-over weight and the reach (ledger row F1).
+- **A light's own shadow** (lamps, torches) no longer waits for the old map to be up, and no longer
+  ends at `shadowDistance` from the camera. It is drawn when the player is within four reaches of the
+  light, as before.
+- **The relief's own shade** joins the sun's visibility at full strength at every height of the sun
+  (rule 1). It used to fade with the old map.
+- **The night fraction and the light shafts** keep their ramp with the body's height
+  (`height_fade`). They are not shadows; the shafts are replaced in step W2.
+
+### Where each part lives
 
 | In the diagram | In the code |
 |---|---|

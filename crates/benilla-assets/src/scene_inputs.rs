@@ -16,13 +16,6 @@ use bevy::shader::ShaderDefVal;
 pub const SCENE_GROUP_DEF: &str = "SCENE_GROUP";
 /// The shader def that gives a pipeline `scene::sun_visibility` (`scene.wgsl`).
 pub const SUN_VISIBILITY_DEF: &str = "SUN_VISIBILITY";
-/// The shader def of a pass without Bevy's view group, which binds the old shadow map in the scene
-/// group. Goes with that map (step L3.3), and the two bindings with it.
-pub const OLD_MAP_DEF: &str = "OLD_MAP_IN_SCENE_GROUP";
-/// The old map's light (`var<uniform>`, at the view's offset).
-pub const SCENE_OLD_LIGHTS_BINDING: u32 = 84;
-/// The old map (`texture_depth_2d_array`).
-pub const SCENE_OLD_MAP_BINDING: u32 = 85;
 /// The near map (`texture_depth_2d_array`, fragment).
 pub const SCENE_NEAR_MAP_BINDING: u32 = 88;
 /// What the adapter tells every surface: where the near map's slices are, and the wind
@@ -95,19 +88,11 @@ pub fn scene_layout_entries() -> BindGroupLayoutEntries<6> {
 }
 
 /// The scene group's layout for a pass in the air (the fog, the light shafts): what
-/// `scene::sun_visibility` reads, with the old map, whose light sits at the view's offset.
-pub fn air_layout_entries() -> BindGroupLayoutEntries<6> {
+/// `scene::sun_visibility` reads.
+pub fn air_layout_entries() -> BindGroupLayoutEntries<4> {
     <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_with_indices(
         ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
         (
-            (
-                SCENE_OLD_LIGHTS_BINDING,
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::uniform_buffer::<bevy::pbr::GpuLights>(true),
-            ),
-            (
-                SCENE_OLD_MAP_BINDING,
-                <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),
-            ),
             (
                 SCENE_NEAR_MAP_BINDING,
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_2d_array(TextureSampleType::Depth),

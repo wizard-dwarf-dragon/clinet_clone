@@ -1,8 +1,7 @@
 //! GFX (volumetric light): shadow-mapped light shafts for the SUN and the MOON.
 //!
-//! The directional light that holds the realtime shadow map (`shadow_core`'s one rig, aimed at
-//! the sun by day and at the moon at night) is ray-marched through the air in front of every
-//! pixel: a few jittered samples along the view ray each ask the cascade "is this point of air
+//! The light of the body that is up is ray-marched through the air in front of every
+//! pixel: a few jittered samples along the view ray each ask `scene::air_visibility` "is this point of air
 //! lit?", and the lit air in-scatters the light toward the eye with a forward-peaked phase. The
 //! result is real light shafts (god rays) through tree canopies, between buildings and past
 //! the player, including right in front of the camera, which the screen-space `sunShafts` lane
@@ -28,9 +27,9 @@
 //!
 //! No temporal accumulation: the jitter is fixed per pixel and removed by the blur, so a still
 //! frame is stable and the pass has no history to invalidate on camera cuts.
-use crate::{shadow_core::ShadowSet, video::VideoConfig, volumetric_fog::FogLabel};
+use crate::{video::VideoConfig, volumetric_fog::FogLabel};
 use benilla_world::{
-    lighting::{moon_shadow_weight, sun_shadow_strength, WorldTime, WowLighting},
+    lighting::{height_fade, WorldTime, WowLighting},
     view::WorldCamera,
     weather::WeatherState,
     wmo_portal::CameraInteriorClaim,
@@ -38,8 +37,6 @@ use benilla_world::{
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::pbr::ViewLightsUniformOffset;
-use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
 use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
 use bevy::render::camera::ExtractedCamera;
@@ -181,7 +178,7 @@ impl Plugin for VolumetricLightPlugin {
         app.insert_resource(VolLightOverride(tier))
             .insert_resource(VolLightTune::from_env())
             .add_plugins(ExtractComponentPlugin::<VolLightView>::default())
-            .add_systems(Last, update_views.after(ShadowSet::Lanes));
+            .add_systems(Last, update_views);
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
         }
@@ -223,7 +220,7 @@ pub(crate) fn light_body(lighting: &WowLighting, scene: &SceneLight) -> Option<(
         scene.to_sun().normalize_or_zero(),
         scene.to_moon().normalize_or_zero(),
     );
-    let by_day = sun_shadow_strength(sun.y);
+    let by_day = height_fade(sun.y);
     if by_day > 0.0 {
         let colour =
             Vec3::from_array(lighting.diffuse).lerp(Vec3::ONE, 0.5) * (SUN_SHAFT_GAIN * by_day);
@@ -232,8 +229,7 @@ pub(crate) fn light_body(lighting: &WowLighting, scene: &SceneLight) -> Option<(
     // The moon: the light it sends (the delivered record, linear), under the same gain and its own
     // height. LEFTOVERS row 18: W2's one froxel volume replaces both branches.
     let m = &scene.frame.moon;
-    let colour = Vec3::from_array(m.colour)
-        * (m.strength * SUN_SHAFT_GAIN * moon_shadow_weight(sun.y, moon.y));
+    let colour = Vec3::from_array(m.colour) * (m.strength * SUN_SHAFT_GAIN * height_fade(moon.y));
     (colour.max_element() > 0.0).then_some((moon, colour))
 }
 
@@ -620,8 +616,6 @@ impl ViewNode for VolLightNode {
         &'static ViewTarget,
         &'static ViewDepthTexture,
         &'static ViewUniformOffset,
-        &'static ViewLightsUniformOffset,
-        &'static ViewShadowBindings,
         // Gates the pass: the uniform, textures and pipelines outlive a disabled frame.
         &'static VolLightView,
         &'static VolLightUniform,
@@ -633,11 +627,7 @@ impl ViewNode for VolLightNode {
         &self,
         _graph: &mut RenderGraphContext,
         context: &mut RenderContext<'w>,
-        (target, depth, view_offset, light_offset, shadows, _, uniform, half, ids): QueryItem<
-            'w,
-            '_,
-            Self::ViewQuery,
-        >,
+        (target, depth, view_offset, _, uniform, half, ids): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
@@ -671,11 +661,8 @@ impl ViewNode for VolLightNode {
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_render_device(
                 context,
             );
-        let Some(air) = benilla_world::lighting::air_scene_group(
-            world,
-            &settings.air_layout,
-            &shadows.directional_light_depth_texture_view,
-        ) else {
+        let Some(air) = benilla_world::lighting::air_scene_group(world, &settings.air_layout)
+        else {
             return Ok(());
         };
         let march_bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "vol_light_march",
@@ -753,7 +740,7 @@ impl ViewNode for VolLightNode {
                     &mut pass,
                     1,
                     air,
-                    &[light_offset.offset],
+                    &[],
                 );
             }
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(

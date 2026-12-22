@@ -150,21 +150,13 @@ fn wow_effect_wgsl_compiles() {
     check_at(&path, 1, &refs);
 }
 
-/// The passes in the air that ask `scene::air_visibility`, their scene inputs in group 1 with the
-/// old map beside them (`scene_inputs::air_layout_entries`).
+/// The passes in the air that ask `scene::air_visibility`, their scene inputs in group 1
+/// (`scene_inputs::air_layout_entries`).
 #[test]
 fn the_air_shaders_compile() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benilla-app/src");
-    check_at(
-        &app.join("volumetric_light.wgsl"),
-        1,
-        &[&["OLD_MAP_IN_SCENE_GROUP", "VL_MARCH"]],
-    );
-    check_at(
-        &app.join("froxel.wgsl"),
-        1,
-        &[&["OLD_MAP_IN_SCENE_GROUP", "FROXEL_SOLVE"]],
-    );
+    check_at(&app.join("volumetric_light.wgsl"), 1, &[&["VL_MARCH"]]);
+    check_at(&app.join("froxel.wgsl"), 1, &[&["FROXEL_SOLVE"]]);
     // The fog pass keeps its shader in its Rust file, as one raw string.
     let path = app.join("volumetric_fog.rs");
     let code = std::fs::read_to_string(&path).expect("the fog pass");
@@ -173,5 +165,5 @@ fn the_air_shaders_compile() {
         .and_then(|(_, rest)| rest.split_once("\"#;"))
         .expect("the fog pass's shader")
         .0;
-    check_source(&path, shader.into(), 1, &[&["OLD_MAP_IN_SCENE_GROUP"]]);
+    check_source(&path, shader.into(), 1, &[&[]]);
 }

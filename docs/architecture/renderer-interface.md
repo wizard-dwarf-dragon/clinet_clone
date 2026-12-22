@@ -590,7 +590,7 @@ classDiagram
     }
     class BevyRenderingCode {
         light packer, fog, sky, clouds
-        water, shadow rig
+        water
     }
     ProgramStartUp --> Rendering : hands the renderer to
     ProgramStartUp --> Counting : wraps the adapter in
@@ -639,7 +639,7 @@ classDiagram
   Each takes its call out of the Inbox and writes into `SceneLight` only what changed, so a reader
   that watches for changes sees one only when the light moved.
 - **`SceneLight`** is the frame's light as the adapter delivered it. **Bevy's rendering code** reads
-  it: the light packer, the fog, the sky, the clouds, the water and the shadow rig. Outside the
+  it: the light packer, the fog, the sky, the clouds and the water. Outside the
   rendering code only the debug panel reads it (ledger row L1b).
 - No arrow goes from the adapter to the game. The adapter knows only the interface it implements
   and the records.

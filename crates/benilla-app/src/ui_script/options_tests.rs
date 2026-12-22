@@ -1871,115 +1871,6 @@ fn trilinear_greys_under_anisotropy_and_multisampling_lists_the_devices_formats(
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// GFX (shadow rig): the five shadow rows that had no seat. The two that need watching are the
-/// update-rate caps, where `0` is **every frame** and not "off" — the opposite reading, and the one
-/// a "0 per second" readout would invite — and the gating, which is per-lane for the rates and
-/// per-cascade for the filter and the reach.
-#[test]
-fn the_shadow_rate_rows_name_every_frame_at_zero_and_gate_on_their_own_lane() {
-    formats::wow_data_or_skip!();
-    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
-    let mut s = audio_harness();
-    s.set_cvar_host("characterShadows", "1");
-    s.set_cvar_host("worldShadows", "1");
-    s.set_cvar_host("characterShadowRate", "30");
-    let mut s = harness_on(s);
-    s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
-        .unwrap();
-
-    let readout = |s: &mut UiScript, row: &str| {
-        s.eval::<String>(&format!("return {base}Row{row}ControlValue:GetText()"))
-            .unwrap()
-    };
-    assert_eq!(readout(&mut s, "CharacterShadowRate"), "30 per second");
-    s.run(&format!(
-        "{base}RowCharacterShadowRateControlSlider:SetValue(0)"
-    ))
-    .unwrap();
-    assert_eq!(
-        readout(&mut s, "CharacterShadowRate"),
-        "Every frame",
-        "0 is the cap removed, not the shadows switched off — the two toggles above do that"
-    );
-    // A live row: the cap costs nothing to move, so it writes on the drag.
-    assert_eq!(
-        s.eval::<String>("return GetCVar('characterShadowRate')")
-            .unwrap(),
-        "0"
-    );
-    // The reach reads as a share of the untouched law, so the shipped value is 100%, not 43% of
-    // a 0.25..2 groove.
-    assert_eq!(readout(&mut s, "ShadowCasterReach"), "100%");
-
-    // ── Gating: per-lane for the rates ──
-    // A disabled slider row hides its thumb and greys its readout (`OptionsRow_SetEnabled`);
-    // the slider itself has no `IsEnabled`.
-    let live = |s: &mut UiScript, row: &str| {
-        s.eval::<bool>(&format!(
-            "return {base}Row{row}ControlSliderThumb:IsShown() and true or false"
-        ))
-        .unwrap()
-    };
-    s.run("SetCVar('characterShadows', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
-        .unwrap();
-    assert!(!live(&mut s, "CharacterShadowRate"));
-    assert!(
-        live(&mut s, "WorldShadowRate"),
-        "the world lane is still on, so its own cap stays live"
-    );
-    // ...and per-cascade for the filter and the reach: one lane left is enough to keep them.
-    assert!(live(&mut s, "ShadowCasterReach"));
-    s.run("SetCVar('worldShadows', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
-        .unwrap();
-    assert!(
-        !live(&mut s, "ShadowCasterReach"),
-        "with both sun lanes off there is no cascade to size"
-    );
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
-/// The five rows' labels in both locales, as every Advanced Graphics row carries them.
-#[test]
-fn the_shadow_rig_rows_are_localised() {
-    formats::wow_data_or_skip!();
-    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
-    for (locale, filter, lights) in [
-        ("enUS", "Soft Shadow Edges", "Light Shadows"),
-        ("ruRU", "Мягкие края теней", "Тени от источников света"),
-    ] {
-        let s = audio_harness();
-        s.run(&format!("function GetLocale() return '{locale}' end"))
-            .unwrap();
-        let s = harness_on(s);
-        s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
-            .unwrap();
-        assert_eq!(
-            s.eval::<String>(&format!("return {base}RowShadowFilterLabel:GetText()"))
-                .unwrap(),
-            filter,
-            "{locale}"
-        );
-        assert_eq!(
-            s.eval::<String>(&format!("return {base}RowInteriorShadowsLabel:GetText()"))
-                .unwrap(),
-            lights,
-            "{locale}"
-        );
-        // The readout is localised too, which is the half a label-only check would miss.
-        s.run(&format!(
-            "{base}RowWorldShadowRateControlSlider:SetValue(0)"
-        ))
-        .unwrap();
-        assert!(!s
-            .eval::<String>(&format!(
-                "return {base}RowWorldShadowRateControlValue:GetText()"
-            ))
-            .unwrap()
-            .is_empty());
-        assert!(s.errors().is_empty(), "{locale}: {:?}", s.errors());
-    }
-}
-
 /// GFX (interior rig): the indoor shadow rows. The three shadow budgets need the shadows on —
 /// a budget row left live while its shadows are off is a dial that does nothing. MODERN (lighting,
 /// step A): the live-fixture lane and its look rows are gone; the light reach row needs nothing.
@@ -2596,10 +2487,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // M4b: the moon is a real light and night comes from the sun setting, so Moon Shadows,
         // Night Darkness and Moonlight retired: 50 -> 47.
         // L3.2: Sun and Moon Shadows joined: 47 -> 48.
+        // L3.3: the old shadow map's eight rows retired: 48 -> 40.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            48
+            40
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2616,8 +2508,9 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // MODERN (lighting, step B): Outdoor Torch Shadows left the list above it — 23 -> 22.
         // M4b: Moon Shadows left it too — 22 -> 21.
         // L3.2: Sun and Moon Shadows joined it — 21 -> 22.
+        // L3.3: the old shadow map's four rows above it retired — 22 -> 18.
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[22]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[18]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -2700,9 +2593,9 @@ fn advanced_graphics_fire_spell_and_lava_sliders_read_and_write_the_full_range()
 fn advanced_graphics_selects_its_locale_at_load_including_yards() {
     formats::wow_data_or_skip!();
     for (locale, title, distance) in [
-        ("enUS", "Advanced Graphics", "80 yd"),
-        ("ruRU", "Расширенная графика", "80 ярд."),
-        ("deDE", "Advanced Graphics", "80 yd"),
+        ("enUS", "Advanced Graphics", "70 yd"),
+        ("ruRU", "Расширенная графика", "70 ярд."),
+        ("deDE", "Advanced Graphics", "70 yd"),
     ] {
         let s = audio_harness();
         s.run(&format!("function GetLocale() return '{locale}' end"))
@@ -2720,7 +2613,7 @@ fn advanced_graphics_selects_its_locale_at_load_including_yards() {
         );
         assert_eq!(
             s.eval::<String>(&format!(
-                "return {ADVGFX}RowShadowDistanceControlValue:GetText()"
+                "return {ADVGFX}RowFoliageDistanceControlValue:GetText()"
             ))
             .unwrap(),
             distance
@@ -2736,15 +2629,11 @@ fn advanced_graphics_selects_its_locale_at_load_including_yards() {
 /// is the point of checking one page rather than one row: this is the first page in the window
 /// carrying a dropdown, a checkbox and four sliders whose store is a benilla CVar with no
 /// reference counterpart, and the first whose labels come out of a table rather than a literal.
-///
-/// The three rows that moved here off Graphics are checked BOTH ways: present here, and gone from
-/// there. A row that was copied rather than moved would show up as two live controls over one
-/// CVar, which nothing else in this file would catch.
 #[test]
 fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     formats::wow_data_or_skip!();
     let mut s = audio_harness();
-    s.set_cvar_host("shadowMapSize", "4096");
+    s.set_cvar_host("sunShadows", "2");
     s.set_cvar_host("interiorShadows", "0");
     let s = harness_on(s);
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -2766,7 +2655,7 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
         "Defaults is live on a page with rows"
     );
 
-    // The dropdowns: the ladder reads the registered default, the resolution reads the seed.
+    // The dropdowns: each reads its own CVar.
     assert_eq!(
         s.eval::<String>(&format!(
             "return {ADVGFX}RowLightingQualityDropdownText:GetText()"
@@ -2777,17 +2666,12 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     );
     assert_eq!(
         s.eval::<String>(&format!(
-            "return {ADVGFX}RowShadowResolutionDropdownText:GetText()"
+            "return {ADVGFX}RowSunShadowsDropdownText:GetText()"
         ))
         .unwrap(),
-        "4096"
+        "High"
     );
     // The checkboxes read the table, not a restated default.
-    assert!(s
-        .eval::<bool>(&format!(
-            "return {ADVGFX}RowCharacterShadowsCheck:GetChecked()"
-        ))
-        .unwrap());
     assert!(!s
         .eval::<bool>(&format!(
             "return {ADVGFX}RowInteriorShadowsCheck:GetChecked()"
@@ -2795,7 +2679,7 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
         .unwrap());
     // The sliders, each on its own registry clamp with its own readout grammar.
     for (row, text) in [
-        ("RowShadowDistance", "80 yd"),
+        ("RowFoliageDistance", "70 yd"),
         ("RowFireFlicker", "30%"),
         ("RowSpellLights", "25%"),
         ("RowLavaGlow", "100%"),
@@ -2815,20 +2699,6 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
         "Light Shadows"
     );
 
-    // MOVED, not copied: the Graphics page has no shadow rows left.
-    for row in [
-        "RowCharacterShadows",
-        "RowWorldShadows",
-        "RowShadowDistance",
-    ] {
-        assert!(
-            !s.eval::<bool>(&format!(
-                "return BenillaOptionsFrameContainerBodyGraphics{row} ~= nil"
-            ))
-            .unwrap(),
-            "{row} is still seated on the Graphics page"
-        );
-    }
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -2947,25 +2817,14 @@ fn the_advanced_graphics_masters_grey_what_they_gate() {
         ))
         .unwrap()
     };
-    assert!(live(&s, "RowShadowResolution"));
-    // Both sun lanes off leave nothing for the cascade rows to size.
-    s.run(&format!("{ADVGFX}RowCharacterShadowsCheck:Click()"))
+    assert!(live(&s, "RowTorchSoft"));
+    // Without light shadows there is no edge to soften.
+    s.run(&format!("{ADVGFX}RowInteriorShadowsCheck:Click()"))
         .unwrap();
-    s.run(&format!("{ADVGFX}RowWorldShadowsCheck:Click()"))
+    assert!(!live(&s, "RowTorchSoft"));
+    s.run(&format!("{ADVGFX}RowInteriorShadowsCheck:Click()"))
         .unwrap();
-    assert!(!live(&s, "RowShadowResolution"));
-    assert!(!live(&s, "RowShadowDistance"));
-    // …and one of them back on wakes them, with their values untouched.
-    s.run(&format!("{ADVGFX}RowWorldShadowsCheck:Click()"))
-        .unwrap();
-    assert!(live(&s, "RowShadowResolution"));
-    assert_eq!(
-        s.eval::<String>(&format!(
-            "return {ADVGFX}RowShadowDistanceControlValue:GetText()"
-        ))
-        .unwrap(),
-        "80 yd"
-    );
+    assert!(live(&s, "RowTorchSoft"));
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -3614,24 +3473,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowWaterQuality",
             ),
             ("BENILLA_TOOLTIP_LAVA_GLOW", "AdvancedGraphicsRowLavaGlow"),
-            // GFX (shadow rig): the five shadow rows a player could not reach. 1.12 has no text
-            // for any of them — it had none of the settings.
-            (
-                "BENILLA_TOOLTIP_SHADOW_FILTER",
-                "AdvancedGraphicsRowShadowFilter",
-            ),
-            (
-                "BENILLA_TOOLTIP_SHADOW_CASTER_RANGE",
-                "AdvancedGraphicsRowShadowCasterReach",
-            ),
-            (
-                "BENILLA_TOOLTIP_CHARACTER_SHADOW_UPDATES",
-                "AdvancedGraphicsRowCharacterShadowRate",
-            ),
-            (
-                "BENILLA_TOOLTIP_WORLD_SHADOW_UPDATES",
-                "AdvancedGraphicsRowWorldShadowRate",
-            ),
             // GFX (interior rig): the interior light reach and shadow rows, likewise ours — 1.12 has none
             // of these settings, so it has no string for any of them.
             (
@@ -3720,24 +3561,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             // MONKEY (advanced graphics): the whole Advanced Graphics page. Every row on it is
             // benilla's own mechanism — 1.12 has no realtime shadow, no fixture-lit interior and
             // no invented light — so there is no `OPTION_TOOLTIP_*` any of them could resolve,
-            // and each carries a `BENILLA_` key for the same reason the four above it do. The
-            // first three are the rows that MOVED here off the Graphics page: same keys, same
-            // texts, new seat, which is why they read `AdvancedGraphicsRow…` now.
-            (
-                "BENILLA_TOOLTIP_CHARACTER_SHADOWS",
-                "AdvancedGraphicsRowCharacterShadows",
-            ),
+            // and each carries a `BENILLA_` key for the same reason the four above it do.
             (
                 "BENILLA_TOOLTIP_SUN_SHADOWS",
                 "AdvancedGraphicsRowSunShadows",
-            ),
-            (
-                "BENILLA_TOOLTIP_WORLD_SHADOWS",
-                "AdvancedGraphicsRowWorldShadows",
-            ),
-            (
-                "BENILLA_TOOLTIP_SHADOW_DISTANCE",
-                "AdvancedGraphicsRowShadowDistance",
             ),
             (
                 "BENILLA_TOOLTIP_LIGHTING_QUALITY",
@@ -3751,10 +3578,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             (
                 "BENILLA_TOOLTIP_RENDER_DISTANCE",
                 "AdvancedGraphicsRowRenderDistance",
-            ),
-            (
-                "BENILLA_TOOLTIP_SHADOW_RESOLUTION",
-                "AdvancedGraphicsRowShadowResolution",
             ),
             (
                 "BENILLA_TOOLTIP_INTERIOR_SHADOWS",
@@ -3847,7 +3670,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // L0: Modern Fog and Improved Water are the only fog and water, so both rows retired. 137 -> 135.
     // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
     // L3.2: Sun and Moon Shadows joined. 132 -> 133.
-    assert_eq!(checked, 133, "every tipped row carries a live key");
+    // L3.3: the old shadow map's eight rows retired. 133 -> 125.
+    assert_eq!(checked, 125, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3966,7 +3790,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // L0: the Modern Fog and Improved Water rows retired. 137 -> 135.
     // M4b: Moon Shadows, Night Darkness and Moonlight retired. 135 -> 132.
     // L3.2: Sun and Moon Shadows joined. 132 -> 133.
-    assert_eq!(raised, 133, "every row but Auto Loot raises a description");
+    // L3.3: the old shadow map's eight rows retired. 133 -> 125.
+    assert_eq!(raised, 125, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

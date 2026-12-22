@@ -1361,72 +1361,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: brightness of lava lighting its surroundings, 0..4 (0 = no glow)",
     ),
-    // Benilla's opt-in realtime shadow-map path, split into two INDEPENDENT lanes over one shared
-    // shadow rig (one sun / one map). `worldShadows` = foliage and models drawn one by one
-    // cast realtime shadows; `characterShadows` = players/NPCs/creatures/mounts cast realtime
-    // silhouettes.
-    //
-    // `ours(...)`, not `same(...)`: the reference has no realtime shadow at all — it bakes MCSH
-    // into the terrain and draws an oval under every unit — so there is no registered default for
-    // these two to agree with, and claiming `Same` would put a false entry in the one column
-    // [`Reference`] exists to keep honest. (They read `same("…", "1")` until the 2303 registry
-    // port; the default string is unchanged.)
-    // What the sun's and moon's near map costs: ground, buildings and solid scenery out to the view
-    // distance (docs/architecture/l3-sun-shadows.md). It has no off.
+    // What the sun's and moon's near map costs: everything that casts, out to the view distance
+    // (docs/architecture/l3-sun-shadows.md). It has no off.
     ours(
         "sunShadows",
         "1",
-        "benilla's own: detail of the sun and moon shadows of ground, buildings and scenery, \
+        "benilla's own: detail of the sun and moon shadows, \
          0 low, 1 medium, 2 high; they are never off",
-    ),
-    ours(
-        "worldShadows",
-        "1",
-        "benilla's own: foliage and models drawn one by one cast a realtime shadow; the reference \
-         bakes its terrain shadow and has no such switch",
-    ),
-    ours(
-        "characterShadows",
-        "1",
-        "benilla's own: units cast a realtime silhouette instead of the reference's oval blob \
-         decal, which is all 1.12 has and is therefore not a setting there",
-    ),
-    // Realtime-shadow render distance in yards (the shadow-map cascade range + caster reach).
-    // benilla's own — the reference has no realtime shadow to size. Clamped to SHADOW_DISTANCE_RANGE.
-    ours(
-        "shadowDistance",
-        "80",
-        "1900: benilla's own realtime-shadow render-distance slider; the reference bakes MCSH and \
-         has no cascade to size",
-    ),
-    // MONKEY (sun shadow perf): the five live dials over the sun lanes' ~5 ms/frame (RTX 3070,
-    // 1080p, both lanes on: 45-47 fps, and 68-73 with both off). All benilla's own — the reference
-    // bakes MCSH and has no realtime shadow to tune. `shadow_core`'s constants block holds the cost
-    // split each one takes; every row is LIVE, so the whole set A/Bs from one chat line.
-    ours(
-        "shadowMapSize",
-        "1024",
-        "benilla's own: directional shadow-map edge in texels, 1024/2048/4096 (cost is quadratic)",
-    ),
-    ours(
-        "shadowFilter",
-        "1",
-        "benilla's own: shadow PCF kernel: 0 hardware-2x2 (1 sample), 1 gaussian (9, the look)",
-    ),
-    ours(
-        "characterShadowRate",
-        "30",
-        "benilla's own: Hz cap on the character shadow proxy re-skin+upload, 0..120 (0 = per frame)",
-    ),
-    ours(
-        "worldShadowRate",
-        "30",
-        "benilla's own: Hz cap on the world lane's environment caster, 0..120 (0 = per frame)",
-    ),
-    ours(
-        "shadowCasterReach",
-        "1",
-        "benilla's own: multiplier on the shadow caster-collection reach, 0.25..2 (1 = unchanged)",
     ),
     // MONKEY (soft falloff): the live scale on every interior fixture's AUTHORED attenuation
     // window (WMO MOLT `+0x28/+0x2c`; M2 sources bucket by intensity instead — their authored pair
@@ -2842,19 +2783,15 @@ impl Plugin for CvarPlugin {
 /// a preset lists, so a row nobody's preset mentions never pushes the ladder to `Custom`.
 ///
 /// Order matters twice: the ladder reads Low → Ultra for a human, and the first preset whose whole
-/// member list matches wins. They are mutually exclusive on `characterShadows` /
-/// `worldShadows` / `interiorShadowCasters`, so no value can answer to two of them — a property
+/// member list matches wins. They are mutually exclusive on `sunShadows` /
+/// `interiorShadows` / `interiorShadowCasters`, so no value can answer to two of them — a property
 /// `every_preset_derives_back_to_its_own_name` holds rather than a reader has to check.
 pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
-    // Character silhouettes and lit rooms, and the least the sun's shadows can cost: no foliage
-    // lane, no torch maps indoors or out, no moon term, and the smallest sun map on the ladder.
+    // The least the sun's and moon's shadows can cost, and no light shadows.
     (
         "Low",
         &[
-            ("characterShadows", "1"),
-            ("worldShadows", "0"),
             ("sunShadows", "0"),
-            ("shadowMapSize", "1024"),
             ("interiorShadows", "0"),
             ("spellLightGain", "0.25"),
             ("waterQuality", "1"),
@@ -2871,16 +2808,11 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("foliageWind", "1"),
         ],
     ),
-    // Both sun lanes and indoor torch shadows at half the residency — but no
-    // OUTDOOR torch shadows, which are the one lane whose cost is paid in the open world where the
-    // sun lanes are already paying.
+    // Light shadows at half the residency.
     (
         "Medium",
         &[
-            ("characterShadows", "1"),
-            ("worldShadows", "1"),
             ("sunShadows", "1"),
-            ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "6"),
             ("interiorShadowDynamic", "2"),
@@ -2905,10 +2837,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
     (
         "High",
         &[
-            ("characterShadows", "1"),
-            ("worldShadows", "1"),
             ("sunShadows", "1"),
-            ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "12"),
             ("interiorShadowDynamic", "4"),
@@ -2935,16 +2864,13 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("foliageWind", "2"),
         ],
     ),
-    // MONKEY (presets): High plus every lane at its maximum — the 4096 sun map, all sixteen
+    // MONKEY (presets): High plus every lane at its maximum — the finest sun shadows, all sixteen
     // resident torch maps with eight of them tracking movers, mirror-reflection water and the
-    // High fog march. Disjoint from High on `shadowMapSize`, so derivation never confuses them.
+    // High fog march. Disjoint from High on `sunShadows`, so derivation never confuses them.
     (
         "Ultra",
         &[
-            ("characterShadows", "1"),
-            ("worldShadows", "1"),
             ("sunShadows", "2"),
-            ("shadowMapSize", "1024"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "16"),
             ("interiorShadowDynamic", "8"),
@@ -3135,7 +3061,7 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
 
 /// GFX (first boot): **the machine rows** — settings that are a judgement about a machine and
 /// not a quality tier, so no rung of the ladder above governs them: picking High in the dropdown
-/// leaves a player's anti-aliasing, shadow reach and grass horizon where they put them, and
+/// leaves a player's anti-aliasing and grass horizon where they put them, and
 /// moving one never turns the label Custom. One value per [`GRAPHICS_PRESET_NAMES`] column, for
 /// the two writers that DO judge the machine: the first boot ([`Cvars::seed_hardware`]) and the
 /// dropdown's [`GRAPHICS_RECOMMENDED`] entry.
@@ -3144,14 +3070,12 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 4])] = &[
 /// (`crate::hardware`); `the_top_grade_is_the_owners_configuration` holds this table, the ladder
 /// and the registered defaults to it together. The columns under it step down what each row
 /// spends: `gxMultisample` is fill and bandwidth (and a count the GPU does not offer is clamped
-/// to one it does, `video::on_cvar`), `shadowDistance` is caster collection on the main thread
-/// plus a thinner map, `foliageDistance` is main thread per chunk of grass. Low is the
+/// to one it does, `video::on_cvar`), `foliageDistance` is main thread per chunk of grass. Low is the
 /// registered defaults, which are the reference's own.
 #[rustfmt::skip]
 pub(crate) const MACHINE_ROWS: &[(&str, [&str; 4])] = &[
     //                        Low    Medium    High    Ultra
     ("gxMultisample",        ["1",   "2",      "4",    "8"]),
-    ("shadowDistance",       ["80",  "80",     "120",  "200"]),
     ("foliageDistance",      ["70",  "100",    "150",  "300"]),
 ];
 
@@ -4069,7 +3993,7 @@ mod tests {
         // ── MONKEY (lighting): the weld for the dynamic light + shadow system's whole row set ──
         //
         // **All of them, as one census, with the count asserted.** Every one of them lands on
-        // `VideoConfig` and is read from there per frame (`shadow_core::update_shadows`,
+        // `VideoConfig` and is read from there per frame (
         // `dynamic_interior::bridge`, `torch_shadow`), so a registered default that drifts from
         // the struct's literal is a setting that reads one way in `config.toml` and renders
         // another — invisible until someone compares a fresh install against a configured one.
@@ -4078,7 +4002,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 29] = [
+        let lighting: [(&str, f32); 21] = [
             // GFX (volumetric light): the shafts' rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -4094,17 +4018,7 @@ mod tests {
             ("sunShafts", flag(shadows.sun_shafts)),
             ("colorGrading", flag(shadows.color_grading)),
             ("lavaLightGain", shadows.lava_light_gain),
-            // The two sun lanes and the cascade they share.
             ("sunShadows", shadows.sun_shadows as f32),
-            ("worldShadows", flag(shadows.world_shadows)),
-            ("characterShadows", flag(shadows.character_shadows)),
-            ("shadowDistance", shadows.shadow_distance),
-            // MONKEY (sun shadow perf): the five cost dials.
-            ("shadowMapSize", shadows.shadow_map_size as f32),
-            ("shadowFilter", shadows.shadow_filter as f32),
-            ("characterShadowRate", shadows.character_shadow_rate as f32),
-            ("worldShadowRate", shadows.world_shadow_rate as f32),
-            ("shadowCasterReach", shadows.shadow_caster_reach),
             // MONKEY (soft falloff): the authored light reach scale.
             ("interiorAttenScale", shadows.interior_atten_scale),
             // MONKEY (torch shadows): the cube-map lane, indoors and out.
@@ -4142,7 +4056,7 @@ mod tests {
         // MODERN (lighting, step A): the interior lane's eight knobs retired. 41 -> 33.
         // M4b: `moonLight`, `moonShadowStrength` and `nightGain` retired. 31 -> 28.
         // L3.2: `sunShadows` joined. 28 -> 29.
-        assert_eq!(welded.len(), 29, "the lighting lane welds 29 distinct rows");
+        assert_eq!(welded.len(), 21, "the lighting lane welds 21 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -4299,11 +4213,11 @@ mod tests {
             for (name, _) in LIGHTING_PRESETS {
                 let mut cvars = fresh_registry();
                 apply_lighting_preset(&mut cvars, from);
-                cvars.set("shadowDistance", "120");
+                cvars.set("foliageDistance", "120");
                 cvars.set("interiorShadowSoft", "2.5");
                 assert!(apply_lighting_preset(&mut cvars, name), "{name}: applied");
                 assert_eq!(derive_lighting_quality(&cvars), *name, "{from} -> {name}");
-                assert_eq!(cvars.get("shadowDistance"), Some("120"));
+                assert_eq!(cvars.get("foliageDistance"), Some("120"));
                 assert_eq!(cvars.get("interiorShadowSoft"), Some("2.5"));
                 for member in [
                     "fireLightGain",
@@ -4466,7 +4380,7 @@ mod tests {
             for name in GRAPHICS_PRESET_NAMES {
                 let mut cvars = fresh_registry();
                 cvars.set("graphicsQuality", from);
-                cvars.set("shadowDistance", "120");
+                cvars.set("foliageDistance", "120");
                 cvars.set("interiorShadowSoft", "2.5");
                 cvars.set("graphicsQuality", name);
                 lighting_quality(&mut cvars);
@@ -4477,7 +4391,7 @@ mod tests {
                     cvars.get("lightingQuality"),
                     Some(GRAPHICS_PRESETS[0].1[col])
                 );
-                assert_eq!(cvars.get("shadowDistance"), Some("120"));
+                assert_eq!(cvars.get("foliageDistance"), Some("120"));
                 assert_eq!(cvars.get("interiorShadowSoft"), Some("2.5"));
             }
         }
@@ -4512,7 +4426,7 @@ mod tests {
                 let mut cvars = fresh_registry();
                 apply_graphics_preset(&mut cvars, name);
                 let (row, moved) = if *k == "lightingQuality" {
-                    ("characterShadows", "0".to_string())
+                    ("fireFlicker", "0.9".to_string())
                 } else {
                     let v: f32 = values[col].parse().unwrap();
                     let to = if *k == "farclip" {
@@ -4597,8 +4511,6 @@ mod tests {
             ("autoExposure", "1"),
             ("autoExposureStrength", "0.2"),
             ("bloom", "2"),
-            ("characterShadowRate", "30"),
-            ("characterShadows", "1"),
             ("colorGrading", "1"),
             ("farclip", "1497"),
             ("fieldOfView", "45"),
@@ -4618,10 +4530,6 @@ mod tests {
             ("lavaLightGain", "1"),
             ("rainSurfaces", "1"),
             ("renderScale", "1"),
-            ("shadowCasterReach", "1"),
-            ("shadowDistance", "200"),
-            ("shadowFilter", "1"),
-            ("shadowMapSize", "1024"),
             ("sharpening", "2"),
             ("normalMaps", "1"),
             ("heightBlend", "1"),
@@ -4641,8 +4549,6 @@ mod tests {
             ("volumetricLightStrength", "1"),
             ("waterQuality", "3"),
             ("weatherDensity", "3"),
-            ("worldShadowRate", "30"),
-            ("worldShadows", "1"),
             ("zoneSkyboxes", "1"),
         ];
         // Both writers reach it: the first boot's seed, and the dropdown's Recommended entry.
@@ -4726,12 +4632,10 @@ mod tests {
     #[test]
     fn only_recommended_moves_the_machine_rows() {
         let mut cvars = fresh_registry();
-        cvars.set("shadowDistance", "160");
         cvars.set("foliageDistance", "220");
         cvars.set("graphicsQuality", "Low");
         lighting_quality(&mut cvars);
         assert_eq!(cvars.get("graphicsQuality"), Some("Low"));
-        assert_eq!(cvars.get("shadowDistance"), Some("160"));
         assert_eq!(cvars.get("foliageDistance"), Some("220"));
 
         // An unrelated latched row the player staged stays staged.
@@ -4740,7 +4644,6 @@ mod tests {
         cvars.set("graphicsQuality", GRAPHICS_RECOMMENDED);
         lighting_quality(&mut cvars);
         assert_eq!(cvars.get("graphicsQuality"), Some("Medium"));
-        assert_eq!(cvars.get("shadowDistance"), Some("80"));
         assert_eq!(cvars.get("foliageDistance"), Some("100"));
         assert_eq!(
             cvars.get("gxMultisample"),
@@ -4874,7 +4777,7 @@ mod tests {
             "Low".to_string(),
         )]));
         low.reapply_saved_presets();
-        assert_eq!(low.get("worldShadows"), Some("0"));
+        assert_eq!(low.get("sunShadows"), Some("0"));
         lighting_quality(&mut low);
         assert_eq!(low.get("lightingQuality"), Some("Low"));
 
@@ -4979,11 +4882,8 @@ mod tests {
                 apply(&mut app, k, value);
                 let video = res::<VideoConfig>(&app);
                 let applied = match *k {
-                    "characterShadows" => video.character_shadows as u32 as f32,
-                    "worldShadows" => video.world_shadows as u32 as f32,
                     "sunShadows" => video.sun_shadows as f32,
                     "interiorShadows" => video.interior_shadows as u32 as f32,
-                    "shadowMapSize" => video.shadow_map_size as f32,
                     "interiorShadowCasters" => video.interior_shadow_casters as f32,
                     "interiorShadowDynamic" => video.interior_shadow_dynamic as f32,
                     "spellLightGain" => video.spell_light_gain,
@@ -5028,20 +4928,20 @@ mod tests {
                     .unwrap();
                 if flush_preset_first {
                     app.world_mut().run_schedule(Update);
-                    assert_eq!(res::<VideoConfig>(&app).shadow_map_size, 1024);
+                    assert_eq!(res::<VideoConfig>(&app).water_quality, 1);
                 }
                 app.world_mut()
                     .non_send_resource_mut::<UiScript>()
-                    .run("SetCVar('shadowMapSize', '4096')")
+                    .run("SetCVar('waterQuality', '3')")
                     .unwrap();
                 for _ in 0..3 {
                     app.world_mut().run_schedule(Update);
                     let cvars = res::<Cvars>(&app);
-                    assert_eq!(cvars.get("shadowMapSize"), Some("4096"));
+                    assert_eq!(cvars.get("waterQuality"), Some("3"));
                     assert_eq!(cvars.get("lightingQuality"), Some(LIGHTING_CUSTOM));
-                    assert_eq!(res::<VideoConfig>(&app).shadow_map_size, 4096);
+                    assert_eq!(res::<VideoConfig>(&app).water_quality, 3);
                     let script = app.world().non_send_resource::<UiScript>();
-                    assert_eq!(script.cvar("shadowMapSize").as_deref(), Some("4096"));
+                    assert_eq!(script.cvar("waterQuality").as_deref(), Some("3"));
                     assert_eq!(
                         script.cvar("lightingQuality").as_deref(),
                         Some(LIGHTING_CUSTOM)

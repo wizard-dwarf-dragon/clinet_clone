@@ -2,7 +2,7 @@
 //! Runs after world transparencies and before the world's gamma decode. Bevy's physical
 //! fog loses energy in shade; this artistic lane preserves luminance while converging
 //! toward the zone fog chromaticity. All shader code lives here with its pipeline.
-use crate::{shadow_core::ShadowSet, video::VideoConfig};
+use crate::video::VideoConfig;
 use benilla_world::{
     lighting::{WorldTime, WowLighting},
     view::WorldCamera,
@@ -14,8 +14,6 @@ use bevy::camera::primitives::Sphere as CullSphere;
 use bevy::core_pipeline::core_3d::graph::Core3d;
 use bevy::core_pipeline::core_3d::graph::Node3d;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::pbr::ViewLightsUniformOffset;
-use bevy::pbr::ViewShadowBindings;
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
 use bevy::pbr::MAX_DIRECTIONAL_LIGHTS;
 use bevy::render::extract_component::ExtractComponent;
@@ -179,7 +177,7 @@ impl Plugin for VolumetricFogPlugin {
             shaft_gain,
         })
         .add_plugins(ExtractComponentPlugin::<FogView>::default())
-        .add_systems(Last, update_fog.after(ShadowSet::Lanes));
+        .add_systems(Last, update_fog);
         // Keep headless policy tests independent of the renderer.
         if !app.is_plugin_added::<AssetPlugin>() {
             return;
@@ -623,8 +621,6 @@ impl ViewNode for FogNode {
         &'static ViewTarget,
         &'static ViewDepthTexture,
         &'static ViewUniformOffset,
-        &'static ViewLightsUniformOffset,
-        &'static ViewShadowBindings,
         &'static FogUniform,
         &'static ViewFogPipeline,
         Option<&'static crate::froxel::FroxelVolumes>,
@@ -633,11 +629,7 @@ impl ViewNode for FogNode {
         &self,
         _graph: &mut RenderGraphContext,
         context: &mut RenderContext<'w>,
-        (target, depth, view_offset, light_offset, shadows, fog, id, air): QueryItem<
-            'w,
-            '_,
-            Self::ViewQuery,
-        >,
+        (target, depth, view_offset, fog, id, air): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let cache = world.resource::<PipelineCache>();
@@ -656,11 +648,8 @@ impl ViewNode for FogNode {
             return Ok(());
         };
         let settings = world.resource::<FogPipeline>();
-        let Some(air_scene) = benilla_world::lighting::air_scene_group(
-            world,
-            &settings.air_layout,
-            &shadows.directional_light_depth_texture_view,
-        ) else {
+        let Some(air_scene) = benilla_world::lighting::air_scene_group(world, &settings.air_layout)
+        else {
             return Ok(());
         };
         let device =
@@ -710,7 +699,7 @@ impl ViewNode for FogNode {
             &mut pass,
             1,
             &air_scene,
-            &[light_offset.offset],
+            &[],
         );
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_draw(
             &mut pass,

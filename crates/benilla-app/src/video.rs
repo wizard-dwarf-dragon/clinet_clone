@@ -184,56 +184,6 @@ pub(crate) struct VideoConfig {
     pub(crate) lava_light_gain: f32,
     /// What the sun's and moon's shadows of the world may cost (`sunShadows`), 0 (least) to 2.
     pub(crate) sun_shadows: u32,
-    /// Whether FOLIAGE and models drawn one by one cast realtime shadows. Independent of [`Self::character_shadows`] — either drives
-    /// the shared shadow rig (`character_shadow` / `world_shadow`).
-    pub(crate) world_shadows: bool,
-    /// Whether CHARACTERS (players, NPCs, creatures, mounts) cast realtime silhouettes instead of
-    /// the legacy oval blob. Independent of [`Self::world_shadows`].
-    pub(crate) character_shadows: bool,
-    /// Realtime-shadow render distance in yards (the `shadowDistance` slider) — the shadow-map
-    /// cascade range + caster reach. Clamped to `shadow_core::SHADOW_DISTANCE_RANGE`.
-    pub(crate) shadow_distance: f32,
-    /// MONKEY (sun shadow perf): the directional shadow map's edge in texels (`shadowMapSize`;
-    /// 1024/2048/4096, default 1024). The rig shipped a 4096 literal, and at 1080p the two sun
-    /// lanes measured ~5 ms/frame together — a shadow map is quadratic in this number, so halving
-    /// the edge quarters the pass's fill AND the depth texture (4096² D32 = 64 MB, 2048² = 16 MB).
-    /// 2048 over one 80 yd cascade is ~26 texels/yd, still finer than the receivers' Gaussian
-    /// kernel resolves; the default is the step below it, 1024, which is what the owner runs under
-    /// a 200 yd cascade (`shadow_core::DEFAULT_SHADOW_MAP_SIZE`). Applied to Bevy's `DirectionalLightShadowMap` resource, which
-    /// `extract_lights` re-publishes on change and `prepare_lights` re-keys the texture cache with
-    /// — so the map is genuinely re-created, live, with no restart.
-    pub(crate) shadow_map_size: u32,
-    /// MONKEY (sun shadow perf): the receivers' PCF kernel (`shadowFilter`; 0 = Hardware2x2, one
-    /// hardware comparison sample, 1 = Gaussian, nine). Default **1** — the current look — because
-    /// this one is a taste call the user A/Bs, not a free win: `0` is 9× fewer shadow-map fetches
-    /// per lit fragment (the RECEIVER half of the cost, where `shadowMapSize` is the caster half)
-    /// at the price of visibly stair-stepped edges. Applied BOTH to the world camera's
-    /// `ShadowFilteringMethod` (which keys every Bevy-material receiver — terrain, `wow_model`)
-    /// AND to the retained `static_gx` pipeline's shader def, which is specialized by hand and
-    /// would otherwise keep whichever branch was compiled in.
-    pub(crate) shadow_filter: u32,
-    /// MONKEY (sun shadow perf): Hz cap on the CHARACTER lane's proxy re-skin
-    /// (`characterShadowRate`, 0..120, default 30; `0` = every frame, the pre-cvar behaviour). The
-    /// lane CPU-skins every admitted unit and mutates a `Mesh` asset, which costs a full
-    /// vertex+index re-upload — the character lane's ~3 ms. The shadow MAP is still rendered every
-    /// frame from the last proxy, so a capped rate does not flicker; it only lets a running NPC's
-    /// silhouette lag by up to 1/rate s.
-    pub(crate) character_shadow_rate: u32,
-    /// MONKEY (sun shadow perf): the same cap for the WORLD lane's per-frame ENTITY caster
-    /// (`worldShadowRate`, 0..120, default 30) — gameobjects, distance-faded doodads, WMO props.
-    /// A SEPARATE row from [`Self::character_shadow_rate`] on purpose: its population is nearly
-    /// static (a swinging lamp, a fading doodad) where the character lane's is animated every
-    /// frame, so it tolerates a much lower rate — and one dial named for characters silently
-    /// governing the world lane is the kind of thing nobody finds again. The world lane's STATIC
-    /// casters are untouched: they already rebuild only on 16 yd camera drift.
-    pub(crate) world_shadow_rate: u32,
-    /// MONKEY (sun shadow perf): multiplier on the CASTER-COLLECTION reach (`shadowCasterReach`,
-    /// 0.25..2, default 1 = unchanged). Collection reaches past the resolve range on purpose (a
-    /// tree standing outside the cascade still throws a shadow into it), which at `shadowDistance`
-    /// 80 admits 112 yd of entities and up to 204 yd of statics, with `NoFrustumCulling` on the
-    /// proxies. Trimming it is the direct dial on caster POPULATION — the input to both lanes'
-    /// per-rebuild cost — at the risk of a tall caster's shadow popping in as you approach.
-    pub(crate) shadow_caster_reach: f32,
     /// MONKEY (soft falloff): live scale on every interior fixture's AUTHORED attenuation window
     /// (`interiorAttenScale`, 0..8) — the fixture's EFFECTIVE RADIUS is `authored end × this`. A
     /// WMO MOLT record's `+0x2c` (an M2 source buckets by intensity, its authored pair being a
@@ -312,15 +262,6 @@ impl Default for VideoConfig {
         Self {
             vsync: !novsync_env(),
             sun_shadows: 1,
-            world_shadows: true,
-            character_shadows: true,
-            shadow_distance: crate::shadow_core::DEFAULT_SHADOW_DISTANCE,
-            // MONKEY (sun shadow perf): 1024 — see `shadow_core::DEFAULT_SHADOW_MAP_SIZE`.
-            shadow_map_size: crate::shadow_core::DEFAULT_SHADOW_MAP_SIZE,
-            shadow_filter: crate::shadow_core::DEFAULT_SHADOW_FILTER,
-            character_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
-            world_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
-            shadow_caster_reach: 1.0,
             // The cvar defaults are the source of truth at load; these only stand in until then.
             // MONKEY (soft falloff): 2.5, not 1 — see the field doc.
             interior_atten_scale: 1.6,
@@ -449,12 +390,12 @@ pub(crate) fn on_cvar(
         "gxvsync" => cfg.vsync = ev.flag(),
         // The reference's polarity: `1` is windowed (the row is "Windowed Mode").
         "gxwindow" => cfg.display = display_from_flag(v),
-        // ── MONKEY (lighting): the dynamic light + shadow system's 34 rows ────────────────────
+        // ── MONKEY (lighting): the dynamic light + shadow system's rows ────────────────────
         // MONKEY (lampfog): lampFog is one of these live VideoConfig rows too.
-        // They live in THIS observer, and not in one of their own beside `shadow_core` /
+        // They live in THIS observer, and not in one of their own beside
         // `dynamic_interior`, because of the law the arm above states: *each arm writes only its
         // own resource*. Every one of these knobs IS a field of [`VideoConfig`] — the lanes read
-        // that resource per frame (`shadow_core::update_shadows`, `dynamic_interior::bridge`,
+        // that resource per frame (`dynamic_interior::bridge`,
         // `torch_shadow`), none of them owns a resource of its own — so a second observer beside
         // them would be a second writer of this one resource for no gain, splitting one match
         // over two files while dirtying exactly the same thing.
@@ -511,38 +452,6 @@ pub(crate) fn on_cvar(
         "parallaxocclusion" => cfg.parallax_occlusion = v.clamp(0.0, 1.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "sunshadows" => cfg.sun_shadows = (v.max(0.0) as u32).min(2),
-        "worldshadows" => cfg.world_shadows = ev.flag(),
-        "charactershadows" => cfg.character_shadows = ev.flag(),
-        "shadowdistance" => {
-            cfg.shadow_distance = v.clamp(
-                *crate::shadow_core::SHADOW_DISTANCE_RANGE.start(),
-                *crate::shadow_core::SHADOW_DISTANCE_RANGE.end(),
-            )
-        }
-        // MONKEY (sun shadow perf): the five cost dials, clamped at the edge like every numeric row
-        // here. `shadowMapSize` SNAPS onto the power-of-two ladder rather than clamping into a
-        // range — an off-ladder value is not a weaker setting, it is one Bevy silently rounds UP
-        // into a bigger and slower map than the one that was typed.
-        "shadowmapsize" => {
-            cfg.shadow_map_size = crate::shadow_core::clamp_shadow_map_size(v.max(0.0) as u32)
-        }
-        "shadowfilter" => {
-            cfg.shadow_filter = (v.max(0.0) as u32).min(crate::shadow_core::MAX_SHADOW_FILTER)
-        }
-        // `0` is MEANINGFUL on both rate rows (the pre-cvar every-frame rebuild), so they floor at
-        // 0 rather than at 1 — the shadow off-switches are `characterShadows` / `worldShadows`.
-        "charactershadowrate" => {
-            cfg.character_shadow_rate = (v.max(0.0) as u32).min(crate::shadow_core::MAX_SHADOW_RATE)
-        }
-        "worldshadowrate" => {
-            cfg.world_shadow_rate = (v.max(0.0) as u32).min(crate::shadow_core::MAX_SHADOW_RATE)
-        }
-        "shadowcasterreach" => {
-            cfg.shadow_caster_reach = v.clamp(
-                *crate::shadow_core::CASTER_REACH_RANGE.start(),
-                *crate::shadow_core::CASTER_REACH_RANGE.end(),
-            )
-        }
         // MONKEY (interior attenuation): the authored-window scale. `0` is a MEANINGFUL value here
         // (the window off), so the range floors at 0 rather than at a small positive.
         "interiorattenscale" => cfg.interior_atten_scale = v.clamp(0.0, 8.0),
@@ -1036,9 +945,6 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(VideoConfig {
             vsync: true,
-            world_shadows: false,
-            character_shadows: false,
-            shadow_distance: 80.0,
             display: DisplayMode::Fullscreen,
             windowed: UVec2::new(1024, 768),
             // MONKEY (review fixes): this window test inherits unrelated lighting defaults.

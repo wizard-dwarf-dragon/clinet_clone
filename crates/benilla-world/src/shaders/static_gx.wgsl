@@ -421,15 +421,15 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         );
         uv_p = hit.uv;
         marched = true;
-        // The sun-facing march runs wherever the sun can land (indoors too, through an opening),
-        // and its shade leaves with the sun at night as the realtime shadow does.
+        // The sun-facing march runs wherever the sun can land (indoors too, through an opening);
+        // it joins the sun's own visibility.
         let shade = scene::settings().relief_b;
         if (shade.x > 0.0) {
             let ps = parallax_hook::parallax_self_shadow(
                 normal_array, samp_repeat, hit, n_layer, n_layer, vec2<f32>(1.0, 0.0),
                 vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray, shade.x,
             );
-            par_sun = mix(1.0, ps, scene::sun_shadow_weight());
+            par_sun = ps;
         }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth(

@@ -437,13 +437,7 @@ struct GxPipelines {
     /// specialised for one of those is not valid for another, and a set stays once served: a
     /// probe face renders only while a capture runs, and rebuilding its eight shaders every time
     /// it woke would stutter the frame that woke it.
-    ///
-    /// MONKEY (sun shadow perf): the live `shadowFilter` is a shader DEF, so it cannot join the
-    /// key without multiplying every view's set. It sits beside the map instead and a flip clears
-    /// the lot — the posture it already had: once per CHANGE, not per frame, and a cvar A/B costs
-    /// a shader build while a rendered frame costs nothing.
     sets: HashMap<GxPipeKey, GxPipelineSet>,
-    gaussian: Option<bool>,
 }
 
 fn init_pipelines(
@@ -500,7 +494,6 @@ fn init_pipelines(
         sampler: make(GX_SAMPLER_REPEAT, AddressMode::Repeat),
         sampler_clamp: make(GX_SAMPLER_CLAMP, AddressMode::ClampToEdge),
         sets: HashMap::default(),
-        gaussian: None,
     });
 }
 
@@ -634,10 +627,6 @@ fn prepare_static_gx(
     mesh_pipeline: Res<MeshPipeline>,
     mut images: ResMut<RenderAssets<GpuImage>>,
     views: Query<GxViewKey>,
-    // MONKEY (sun shadow perf): the live `shadowFilter`, extracted from the main world. `Option`
-    // because `ExtractResourcePlugin` only publishes it while the lighting plugin is in the app
-    // (a bare static_gx harness has no lighting) — absent reads as the shipped Gaussian.
-    shadow_filter: Option<Res<crate::lighting::ShadowFilterGaussian>>,
     // The texture-filter revision this system last saw; `Local` for the same reason
     // `specialized_for` is a field — once per CHANGE, not per frame.
     mut filter_seen: Local<Option<u32>>,
@@ -645,7 +634,6 @@ fn prepare_static_gx(
     mut frame: Local<u32>,
 ) {
     *frame = frame.wrapping_add(1);
-    let shadow_gaussian = shadow_filter.is_none_or(|f| f.0);
     let _t = super::gx_perf_guard(3);
     // Ahead of the no-view return: a policy change while nothing is drawn still has to land, or
     // it would be dropped and the next change would be the only one that counted.
@@ -657,11 +645,6 @@ fn prepare_static_gx(
             &pipeline_cache,
             &render_device,
         );
-    }
-    // A shader-def change invalidates every view's set at once; the def is not in the key.
-    if pipes.gaussian != Some(shadow_gaussian) {
-        pipes.sets.clear();
-        pipes.gaussian = Some(shadow_gaussian);
     }
     // Every view the pass draws into, not just the world camera's.
     let unserved: Vec<(GxPipeKey, Msaa)> = views
@@ -684,16 +667,6 @@ fn prepare_static_gx(
             for cutout in [false, true] {
                 for two_sided in [false, true] {
                     let mut defs = vec![];
-                    // The retained pipeline is custom, so it must opt into the same PCF branch the
-                    // world camera's `ShadowFilteringMethod` gives every Bevy-material receiver;
-                    // otherwise `shadows::fetch_directional_shadow` falls back to a constant 1.0.
-                    // MONKEY (sun shadow perf): that method is the live `shadowFilter` cvar, so the
-                    // def follows it — the ground and the buildings on it must filter alike.
-                    defs.push(<active_renderer::ActiveRenderer as ::renderer::Renderer>::shader_def_val_from_str(if shadow_gaussian {
-                        "SHADOW_FILTER_METHOD_GAUSSIAN"
-                    } else {
-                        "SHADOW_FILTER_METHOD_HARDWARE_2X2"
-                    }));
                     // The scene inputs are this pass's group 2.
                     defs.extend(benilla_assets::scene_inputs::sun_defs(2));
                     if cutout {

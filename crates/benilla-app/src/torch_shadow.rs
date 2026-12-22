@@ -1,5 +1,5 @@
-//! MONKEY (torch shadows, Phase 1) — the interior point-light shadow lane, a plug-in on
-//! [`super::shadow_core`].
+//! MONKEY (torch shadows, Phase 1) — the lights' own shadows, one cube of depth
+//! pictures a light.
 //!
 //! **Why this is not Bevy's point shadows.** benilla's world camera sets
 //! `bevy::light::cluster::ClusterConfig::None`, which disables Bevy's point/spot clustering AND
@@ -31,10 +31,9 @@
 //! each promoted light's slot is published by entity ([`TorchShadowViews::fixtures`]) and the
 //! packer links the light to it, so `point_visibility` finds a light's cube by index.
 //!
-//! Gated on `interiorShadows` ([`VideoConfig`]); declares demand so the shared rig
-//! stays up. Remove this module + its plugin + the `interiorShadows` cvar and the other lanes are
+//! Gated on `interiorShadows` ([`VideoConfig`]); remove this module + its plugin + the `interiorShadows` cvar and the other lanes are
 //! untouched. MONKEY (static torch cache): static_gx and wow_model share the 6416-byte table.
-//! Camera distance must be <= ShadowDistance, AND player distance <= 4R+3. Contribution ranking,
+//! Player distance must be <= 4R+3. Contribution ranking,
 //! 1.5x hysteresis and fades choose up to twelve of sixteen resident slots; this is still a finite
 //! budget, not a promise that a room with forty eligible candles can give all forty cube maps.
 //! Rigid furniture joins the cached static geometry. Only the nearest interiorShadowDynamic
@@ -54,9 +53,12 @@
 
 use std::hash::{Hash, Hasher};
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::Camera;
 use bevy::camera::Projection;
+use bevy::mesh::Indices;
 use bevy::mesh::Mesh;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 
@@ -70,8 +72,8 @@ use formats::ModelBlend;
 // the model-local bound the containment fallback is decided on.
 use benilla_world::interact::{PickMesh, WorldObject};
 use benilla_world::lighting::{
-    interior_reach, DynamicInteriors, FireLightGain, LavaLight, LightReach, ShadowDistance,
-    SpellFxLight, SyntheticFireLight, WorldPointLight,
+    interior_reach, DynamicInteriors, FireLightGain, LavaLight, LightReach, SpellFxLight,
+    SyntheticFireLight, WorldPointLight,
 };
 use bevy::camera::primitives::Aabb;
 // MONKEY (carried light stability): the settle verdict a carried light earns by standing still.
@@ -86,10 +88,6 @@ use benilla_world::view::WorldCamera;
 
 use crate::char_select::ClientState;
 use crate::net::SelfPlayer;
-use crate::shadow_core::{
-    empty_shadow_mesh, restore_mesh_buffers, take_mesh_buffers, ShadowDemand, ShadowFrame,
-    ShadowSet,
-};
 use crate::video::VideoConfig;
 
 /// How many lights can hold a shadow cube at once — the table's length (`MAX_TORCH_MAPS`).
@@ -114,9 +112,6 @@ pub(crate) const MAX_TORCH_DYNAMIC: usize = TorchShadowViews::MAX_TORCH_DYNAMIC;
 /// MONKEY (torch caster reach): promote out to FOUR times the fixture's effective reach. Its
 /// pool still needs shadows when viewed across the room, long before it lights the player's body.
 const TORCH_ELIGIBLE_REACH_MULT: f32 = 4.0;
-/// MONKEY (static torch cache): minimum coarse CAMERA search; the live search is
-/// max(TORCH_SEARCH_RADIUS, ShadowDistance), so it never truncates the shadow-distance setting.
-const TORCH_SEARCH_RADIUS: f32 = TORCH_ELIGIBLE_REACH_MULT * TORCH_RANGE + TORCH_ELIGIBLE_SLACK;
 /// MONKEY (torch caster reach): extra eligibility slack beyond the expanded 4R window (yd).
 const TORCH_ELIGIBLE_SLACK: f32 = 3.0;
 /// MONKEY (torch caster selection): a challenger must beat the weakest incumbent by this FACTOR
@@ -210,7 +205,7 @@ impl Plugin for TorchShadowPlugin {
             .init_resource::<TorchShadowViews>()
             // The render world reads the published fixtures/caster through this.
             .add_plugins(ExtractResourcePlugin::<TorchShadowViews>::default())
-            .add_systems(Last, update_torch_shadows.in_set(ShadowSet::Lanes))
+            .add_systems(Last, update_torch_shadows)
             .add_systems(
                 Last,
                 want_torch_depth.run_if(
@@ -398,13 +393,9 @@ fn light_score(lum: f32, d: f32, r: f32) -> f32 {
     lum.max(0.0) * POINT_GAIN * w * w / (d * d + POINT_CORE_YD * POINT_CORE_YD)
 }
 
-/// MONKEY (static torch cache): camera distance uses the world-shadow resource's Bevy-yard
-/// yardstick. The player-centred 4R+3 window still limits/ranks useful pools; BOTH tests apply.
-/// The coarse camera search grows with shadowDistance so it can never silently shorten that dial.
-fn fixture_eligible(player_d: f32, camera_d: f32, r: f32, distance: f32) -> bool {
-    camera_d <= TORCH_SEARCH_RADIUS.max(distance)
-        && camera_d <= distance
-        && player_d <= TORCH_ELIGIBLE_REACH_MULT * r + TORCH_ELIGIBLE_SLACK
+/// May a light `player_d` yd from the player, reaching `r` yd, hold a shadow cube?
+fn fixture_eligible(player_d: f32, r: f32) -> bool {
+    player_d <= TORCH_ELIGIBLE_REACH_MULT * r + TORCH_ELIGIBLE_SLACK
 }
 
 /// MONKEY (static torch cache): may a slot publish its cached map this frame? Yes while the
@@ -640,7 +631,6 @@ struct EntityCasters<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     rigs: Query<'w, 's, &'static RigSkin>,
     palettes: Res<'w, RigPalettes>,
-    distance: Res<'w, ShadowDistance>,
 }
 
 /// MONKEY (daylight: terrain torch casters): does an EXTERIOR slot's static map include the ground?
@@ -667,8 +657,6 @@ fn interior_shadows_on(video: &VideoConfig) -> bool {
 fn update_torch_shadows(
     video: Res<VideoConfig>,
     state: Res<State<ClientState>>,
-    mut demand: ResMut<ShadowDemand>,
-    frame: Res<ShadowFrame>,
     mut lane: ResMut<TorchLane>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut views: ResMut<TorchShadowViews>,
@@ -710,11 +698,8 @@ fn update_torch_shadows(
     time: Res<Time>,
     mut last_trace: Local<f64>,
 ) {
-    // Declare demand so the shared rig stays up while on.
     let on = interior_shadows_on(&video) && *state.get() == ClientState::InWorld;
-    demand.0 = demand.0 || on;
-
-    if !(frame.active && on) {
+    if !on {
         teardown(&mut lane, &mut meshes, &mut views);
         return;
     }
@@ -793,7 +778,7 @@ fn update_torch_shadows(
                 .map(|r| r.0)
                 .filter(|r| *r > 0.5)
                 .map_or(pl.range, |r| interior_reach(r, interiors.atten_scale));
-            if !fixture_eligible(d, p.distance(cam), r, ents.distance.0) {
+            if !fixture_eligible(d, r) {
                 return None;
             }
             // The packer's own recovery of authored colour x intensity (`spawn_point_light`
@@ -1401,7 +1386,7 @@ fn update_torch_shadows(
             // `still_since` / the owner tag); a room whose static shadows freeze is two slots
             // stuck on `live`.
             info!(
-                "  slot {i}: {e} at [{:.1},{:.1},{:.1}] d(player) {:.1} score {:.4e} w {:.2} owner {:?} moving {} own body {part_excl} parts (static: see torch-cache) (camera <= shadowDistance AND player <= 4R+3) static {} dynamic {} requested_live_rank {:?}",
+                "  slot {i}: {e} at [{:.1},{:.1},{:.1}] d(player) {:.1} score {:.4e} w {:.2} owner {:?} moving {} own body {part_excl} parts (static: see torch-cache) (player <= 4R+3) static {} dynamic {} requested_live_rank {:?}",
                 p.x,
                 p.y,
                 p.z,
@@ -1575,6 +1560,48 @@ fn teardown(lane: &mut TorchLane, meshes: &mut Assets<Mesh>, views: &mut TorchSh
 }
 
 // MONKEY (torch caster reach): regression boundaries and the unfloored distant ranking tail.
+/// Take a caster mesh's own buffers so a rebuild reuses their allocations. The mesh is left
+/// attribute-less until [`restore_mesh_buffers`] puts them back.
+fn take_mesh_buffers(mesh: &mut Mesh) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let mut positions = match renderer_feeder::RendererFeeder::mesh_remove_attribute(
+        &mut *mesh,
+        Mesh::ATTRIBUTE_POSITION,
+    ) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(values)) => values,
+        _ => Vec::new(),
+    };
+    let mut indices = match renderer_feeder::RendererFeeder::mesh_remove_indices(&mut *mesh) {
+        Some(Indices::U32(values)) => values,
+        _ => Vec::new(),
+    };
+    positions.clear();
+    indices.clear();
+    (positions, indices)
+}
+
+fn restore_mesh_buffers(mesh: &mut Mesh, positions: Vec<[f32; 3]>, indices: Vec<u32>) {
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut *mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        positions,
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut *mesh, Indices::U32(indices));
+}
+
+fn empty_shadow_mesh() -> Mesh {
+    let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_attribute(
+        &mut mesh,
+        Mesh::ATTRIBUTE_POSITION,
+        Vec::<[f32; 3]>::new(),
+    );
+    renderer_feeder::RendererFeeder::mesh_insert_indices(&mut mesh, Indices::U32(Vec::new()));
+    mesh
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1600,14 +1627,12 @@ mod tests {
     #[test]
     fn eligibility_covers_four_reaches_with_slack() {
         for r in [7.0, 15.0, 48.0] {
-            assert!(fixture_eligible(3.5 * r, 80.0, r, 80.0));
-            assert!(fixture_eligible(4.0 * r + 3.0, 80.0, r, 80.0));
-            assert!(!fixture_eligible(4.2 * r + 3.0, 80.0, r, 80.0));
+            assert!(fixture_eligible(3.5 * r, r));
+            assert!(fixture_eligible(4.0 * r + 3.0, r));
+            assert!(!fixture_eligible(4.2 * r + 3.0, r));
         }
-        assert!(!fixture_eligible(1.0, 80.01, 48.0, 80.0));
-        assert!(fixture_eligible(1.0, 250.0, 48.0, 300.0));
-        assert!(!fixture_eligible(32.0, 1.0, 7.0, 80.0));
-        assert!(!fixture_eligible(1.0, f32::NAN, 48.0, 80.0));
+        assert!(!fixture_eligible(32.0, 7.0));
+        assert!(!fixture_eligible(f32::NAN, 48.0));
     }
 
     // MONKEY (live bank rank): sparse slots, tie stability and both ends of the live budget.

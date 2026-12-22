@@ -506,10 +506,8 @@
         --
         -- The page that gives a PLAYER the dynamic light and shadow system. Until it existed the
         -- lanes were reachable only from `/console` and the native debug panel — and the panel
-        -- does not ship in a player build, so a player had no way in at all. Three rows move here
-        -- off the Graphics page (Real Character Shadows, World Shadows, Shadow Distance) with
-        -- their settings and their descriptions unchanged; the other twelve are new seats on
-        -- CVars this client has read for some time.
+        -- does not ship in a player build, so a player had no way in at all. Its rows are
+        -- seats on CVars this client has read for some time.
         --
         -- **Every string on it is authored in both languages** (the project's own standing rule),
         -- picked by `GetLocale()`, and there is no other localisation pattern in this window to
@@ -563,17 +561,7 @@
                 -- GFX (ssilvb): the Ambient Occlusion row's fourth tier. Named for what it adds
                 -- rather than "Ultra", because it is not more of the same thing.
                 aoIndirect = "Indirect Light",
-                characterShadows = "Real Character Shadows",
                 sunShadows = "Sun and Moon Shadows",
-                worldShadows = "Foliage Shadows",
-                shadowDistance = "Shadow Distance",
-                shadowResolution = "Shadow Resolution",
-                -- GFX (shadow rig): the four shadow rows a player could not reach, and the torch
-                -- darkness dial beside the softness one.
-                shadowFilter = "Soft Shadow Edges",
-                shadowCasterReach = "Shadow Caster Range",
-                characterShadowRate = "Character Shadow Updates",
-                worldShadowRate = "World Shadow Updates",
                 everyFrame = "Every frame",
                 hz = "%d per second",
                 -- GFX (auto-exposure): the metering tier and its blend.
@@ -634,13 +622,13 @@
                         .. "Terrain Blocks Torchlight, the daylight through city windows, Ambient Occlusion, Lamp Fog, "
                         .. "Zone Skyboxes and Volumetric Light.\n\n"
                         .. "Recommended is the preset this computer's graphics card is graded for. It alone "
-                        .. "also sets Multisampling, Shadow Distance and Foliage Distance to suit the card; "
+                        .. "also sets Multisampling and Foliage Distance to suit the card; "
                         .. "a new Multisampling level takes effect the next time you start the game.\n\n"
                         .. "Every preset draws the same look; a preset only sets how much it costs. Low keeps "
                         .. "the original 350 yd view distance and the cheapest qualities; Medium adds what costs "
                         .. "almost nothing; High is the full quality; Ultra adds the most expensive qualities "
                         .. "and raises the view distance to 1497 yd.\n\n"
-                        .. "Picking a preset by name leaves Multisampling, Shadow Distance, Foliage Distance "
+                        .. "Picking a preset by name leaves Multisampling, Foliage Distance "
                         .. "and Torch Shadow Softness as you set them. Changing any setting the preset sets "
                         .. "shows Custom.",
                     RENDER_DISTANCE =
@@ -649,14 +637,13 @@
                         .. "client's limit, the fog recedes with it, so the extra distance shows.\n\n"
                         .. "Farther costs more memory, loading and GPU time.",
                     LIGHTING_QUALITY =
-                        "Sets character, world, indoor torch and outdoor torch shadows; "
+                        "Sets sun and moon shadows and light shadows; "
                         .. "volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
-                        .. "and foliage wind. Low, Medium and High also set shadow "
-                        .. "resolution; Medium and High also set resident and moving torch shadow counts.\n\n"
+                        .. "and foliage wind. Medium and High also set resident and moving torch shadow counts.\n\n"
                         .. "All other settings, including "
-                        .. "Shadow Distance and Torch Shadow Softness, stay as you set them. "
+                        .. "Torch Shadow Softness, stay as you set them. "
                         .. "Low and Medium use Medium water; mirror reflections stay opt-in. "
-                        .. "Ultra also raises shadow resolution to 4096 and the torch shadow counts to 16 and 8, "
+                        .. "Ultra also raises the torch shadow counts to 16 and 8, "
                         .. "and uses High water and High volumetric fog. "
                         .. "Changing a preset member shows Custom when no preset matches.",
                     -- MONKEY (volumetric fog): explain cost and the shadow-map dependency.
@@ -710,26 +697,10 @@
                         .. "real frame time.",
                     LAVA_GLOW =
                         "How strongly lava lights its surroundings. 0 turns the glow off.",
-                    CHARACTER_SHADOWS =
-                        "Renders real dynamic silhouettes for players, NPCs, creatures, and mounts, replacing "
-                        .. "the legacy oval blob. Matches Wrath's character-only shadow tier. This uses "
-                        .. "additional GPU time and memory.",
                     SUN_SHADOWS =
                         "How finely the sun and the moon draw the shadows of ground, buildings and "
                         .. "scenery, out to the view distance. Higher is sharper and smoother and "
                         .. "uses more GPU time. These shadows are never off.",
-                    WORLD_SHADOWS =
-                        "Leaves and separately drawn objects cast real dynamic shadows that follow "
-                        .. "the sun and the moon, within the Shadow Distance. Independent of Real "
-                        .. "Character Shadows. This uses additional GPU time and memory.",
-                    SHADOW_DISTANCE =
-                        "How far realtime shadows are drawn, in yards. Higher covers more ground but spreads "
-                        .. "the shadow map thinner (softer edges) and costs more. Applies on Apply.",
-                    SHADOW_RESOLUTION =
-                        "The edge of the sun's shadow map, in texels. Larger is sharper "
-                        .. "everywhere the shadow distance reaches.\n\n"
-                        .. "The cost is quadratic: 4096 draws four times the shadow pass of 2048 "
-                        .. "and holds four times the depth texture.",
                     INTERIOR_SHADOWS =
                         "Lets lights cast real shadows, indoors and out, day and night: a candle "
                         .. "throws the table's shadow across the floor, and a wall stops a lamp "
@@ -741,30 +712,6 @@
                         .. "bank between a fire and the slope behind it blocks the fire's light.\n\n"
                         .. "Adds the nearby terrain to each outdoor fire's shadow map when it is "
                         .. "rebuilt; the per-frame cost is small. Needs Light Shadows.",
-                    SHADOW_FILTER =
-                        "Softens the edge of every sun and moon shadow by taking nine samples of "
-                        .. "the shadow map instead of the graphics card's own four.\n\n"
-                        .. "Off is cheaper and leaves a harder, more stair-stepped edge, which is "
-                        .. "most visible on a large shadow close to you.",
-                    SHADOW_CASTER_RANGE =
-                        "How far out objects are still collected to cast sun and moon shadows. "
-                        .. "100% is the normal range.\n\n"
-                        .. "Lower drops distant casters first, which costs frame time rather than "
-                        .. "picture over most of the screen; higher keeps shadows further away at "
-                        .. "the cost of collecting and drawing more of them every update.",
-                    CHARACTER_SHADOW_UPDATES =
-                        "How often a character's shadow is rebuilt from its current pose, in times "
-                        .. "per second.\n\n"
-                        .. "The shadow still moves with the character at any setting - this is how "
-                        .. "often its SHAPE catches up with the animation. Lower is cheaper and "
-                        .. "slightly behind in fast movement; Every frame is exact and costs the "
-                        .. "most.",
-                    WORLD_SHADOW_UPDATES =
-                        "How often the world's own shadow casters - trees, buildings, props - are "
-                        .. "re-collected, in times per second.\n\n"
-                        .. "The world does not move, so this mostly matters while you do: lower "
-                        .. "means newly visible scenery takes a moment to start casting. Every "
-                        .. "frame is exact and costs the most.",
                     INTERIOR_LIGHT_REACH =
                         "How far each indoor flame's light carries past the distance its artist "
                         .. "marked.\n\n"
@@ -934,8 +881,7 @@
                     VOLUMETRIC_LIGHT =
                         "Sunlight and moonlight shine through the air as visible shafts: rays through "
                         .. "tree canopies, between buildings and past your character, following the "
-                        .. "real shadows. Thicker at dawn, in fog and in rain. Needs World Shadows or "
-                        .. "Real Character Shadows; not drawn indoors.\n\n"
+                        .. "real shadows. Thicker at dawn, in fog and in rain. Not drawn indoors.\n\n"
                         .. "Medium uses fewer samples; High is smoother. Off is unchanged.",
                     VOLUMETRIC_LIGHT_STRENGTH =
                         "How bright the volumetric light shafts are. 100% is the default; 0 hides them.",
@@ -971,16 +917,7 @@
                 qMedium = "Среднее",
                 qHigh = "Высокое",
                 qCustom = "Своё",
-                characterShadows = "Настоящие тени персонажей",
                 sunShadows = "Тени солнца и луны",
-                worldShadows = "Тени растительности",
-                shadowDistance = "Дальность теней",
-                shadowResolution = "Разрешение теней",
-                -- GFX (shadow rig)
-                shadowFilter = "Мягкие края теней",
-                shadowCasterReach = "Дальность источников теней",
-                characterShadowRate = "Обновление теней персонажей",
-                worldShadowRate = "Обновление теней мира",
                 everyFrame = "Каждый кадр",
                 hz = "%d в секунду",
                 -- GFX (ssilvb)
@@ -1039,13 +976,13 @@
                         .. "поверхности в дождь, заслонение огней рельефом, дневной свет в окнах городов, "
                         .. "затенение окружения, свечение фонарей в тумане, небосводы зон и объёмный свет.\n\n"
                         .. "«Рекомендуемое» — набор, подобранный под видеокарту этого компьютера. Только он "
-                        .. "задаёт ещё и «Multisampling», дальность теней и дальность травы под эту карту; "
+                        .. "задаёт ещё и «Multisampling» и дальность травы под эту карту; "
                         .. "новый уровень «Multisampling» вступает в силу при следующем запуске игры.\n\n"
                         .. "Все наборы рисуют один и тот же вид; набор задаёт только его стоимость. «Низкое» "
                         .. "оставляет прежние 350 ярдов обзора и самые дешёвые варианты; «Среднее» добавляет "
                         .. "почти бесплатное; «Высокое» — полное качество; «Ультра» добавляет самые дорогие "
                         .. "варианты и поднимает дальность до 1497 ярдов.\n\n"
-                        .. "Выбор набора по имени не меняет «Multisampling», дальность теней, дальность "
+                        .. "Выбор набора по имени не меняет «Multisampling», дальность "
                         .. "травы и мягкость теней от огня. Изменение любой настройки набора показывает "
                         .. "«Своё».",
                     RENDER_DISTANCE =
@@ -1055,15 +992,14 @@
                         .. "расстояние видно.\n\n"
                         .. "Чем дальше, тем больше памяти, загрузки и работы видеокарты.",
                     LIGHTING_QUALITY =
-                        "Задаёт тени персонажей, мира и огней внутри и снаружи помещений; "
+                        "Задаёт тени солнца и луны и тени от источников света; "
                         .. "объёмный туман; качество воды; свечение лавы; яркость огня и заклинаний; "
-                        .. "мерцание огня. «Низкое», «Среднее» и «Высокое» "
-                        .. "также задают разрешение теней; «Среднее» и «Высокое» — число карт теней "
+                        .. "мерцание огня. «Среднее» и «Высокое» также задают число карт теней "
                         .. "от огней и число огней с тенями движущихся объектов.\n\n"
-                        .. "Все остальные настройки, включая дальность теней и мягкость теней от огня, "
+                        .. "Все остальные настройки, включая мягкость теней от огня, "
                         .. "сохраняют ваши значения. «Низкое» и «Среднее» используют среднее качество воды; "
-                        .. "зеркальные отражения включаются отдельно. «Ультра» также поднимает разрешение теней "
-                        .. "до 4096 и число теней от огней до 16 и 8, а вода и объёмный туман — «Высокое». "
+                        .. "зеркальные отражения включаются отдельно. «Ультра» также поднимает "
+                        .. "число теней от огней до 16 и 8, а вода и объёмный туман — «Высокое». "
                         .. "Изменение настройки набора показывает «Своё», "
                         .. "если ни один набор больше не совпадает.",
                     -- MONKEY (post): localised bloom effect and Off contract.
@@ -1115,30 +1051,10 @@
                         .. "деревья над вами — и это единственная ступень здесь, которая действительно стоит кадров.",
                     LAVA_GLOW =
                         "Насколько сильно лава освещает всё вокруг. При 0 свечение отключено.",
-                    CHARACTER_SHADOWS =
-                        "Рисует настоящие динамические силуэты игроков, НИП, существ и ездовых "
-                        .. "животных вместо старого овального пятна. Соответствует уровню теней "
-                        .. "персонажей из Wrath. Требует дополнительного времени и памяти "
-                        .. "видеокарты.",
                     SUN_SHADOWS =
                         "Насколько подробно солнце и луна рисуют тени земли, зданий и окружения до "
                         .. "предела видимости. Выше — чётче и плавнее, но требует больше времени "
                         .. "видеокарты. Эти тени не отключаются.",
-                    WORLD_SHADOWS =
-                        "Листва и отдельно рисуемые предметы отбрасывают настоящие динамические "
-                        .. "тени вслед за солнцем и луной в пределах дальности теней. Не зависит от "
-                        .. "настоящих теней персонажей. Требует дополнительного времени и памяти "
-                        .. "видеокарты.",
-                    SHADOW_DISTANCE =
-                        "Как далеко рисуются тени в реальном времени, в ярдах. Большее значение "
-                        .. "покрывает больше земли, но растягивает карту теней тоньше (края "
-                        .. "становятся мягче) и стоит дороже. Применяется по кнопке «Применить».",
-                    SHADOW_RESOLUTION =
-                        "Размер карты теней солнца в текселях. Чем больше, тем чётче тени на "
-                        .. "всей дальности их прорисовки.\n\n"
-                        .. "Стоимость растёт квадратично: 4096 — это вчетверо больше работы в "
-                        .. "проходе теней и вчетверо больше видеопамяти под карту глубины, чем "
-                        .. "2048.",
                     INTERIOR_SHADOWS =
                         "Источники света отбрасывают настоящие тени в помещениях и снаружи, днём "
                         .. "и ночью: свеча кладёт тень стола на пол, а стена заслоняет лампу в "
@@ -1151,29 +1067,6 @@
                         .. "Добавляет ближний рельеф в карту теней каждого уличного огня при её "
                         .. "перестройке; затраты на кадр невелики. Требует теней от источников "
                         .. "света.",
-                    SHADOW_FILTER =
-                        "Смягчает край каждой тени от солнца и луны: девять выборок карты теней "
-                        .. "вместо четырёх, которые делает сама видеокарта.\n\n"
-                        .. "«Выкл.» дешевле и оставляет более резкий, ступенчатый край — заметнее "
-                        .. "всего на большой тени вблизи.",
-                    SHADOW_CASTER_RANGE =
-                        "Насколько далеко ещё собираются объекты, отбрасывающие тени от солнца и "
-                        .. "луны. 100% — обычная дальность.\n\n"
-                        .. "Меньше — первыми отсекаются далёкие источники теней: это экономит "
-                        .. "время кадра, почти не меняя картинку. Больше — тени видны дальше, но "
-                        .. "каждое обновление собирает и рисует их больше.",
-                    CHARACTER_SHADOW_UPDATES =
-                        "Сколько раз в секунду тень персонажа перестраивается по его текущей позе."
-                        .. "\n\nПри любом значении тень движется вместе с персонажем — речь о "
-                        .. "том, как часто её ФОРМА догоняет анимацию. Реже — дешевле и немного "
-                        .. "отстаёт при быстром движении; «Каждый кадр» точнее всего и дороже "
-                        .. "всего.",
-                    WORLD_SHADOW_UPDATES =
-                        "Сколько раз в секунду заново собираются источники теней самого мира — "
-                        .. "деревья, здания, предметы.\n\n"
-                        .. "Мир неподвижен, поэтому это важно в основном при вашем движении: реже "
-                        .. "— и появившееся в поле зрения начинает отбрасывать тень не сразу. "
-                        .. "«Каждый кадр» точнее всего и дороже всего.",
                     INTERIOR_LIGHT_REACH =
                         "Насколько далеко свет каждого пламени в помещении уходит за отметку, "
                         .. "поставленную художником.\n\n"
@@ -1412,8 +1305,7 @@
                 "RowSkyQuality",
                 -- MONKEY (post): the world-only screen effects.
                 "RowBloom", "RowSunShafts", "RowColorGrading",
-                "RowCharacterShadows", "RowSunShadows", "RowWorldShadows", "RowShadowDistance",
-                "RowShadowResolution",
+                "RowSunShadows",
                 "RowInteriorShadows",
                 -- MONKEY (daylight: terrain torch casters)
                 "RowTorchTerrainShadows", "RowTorchSoft",
@@ -1436,14 +1328,7 @@
                 "RowZoneSkyboxes",
                 -- GFX (volumetric light): appended so the other rows keep their indices.
                 "RowVolumetricLight", "RowVolumetricLightStrength",
-                -- GFX (shadow rig): the five shadow rows a player could not reach — the sun/moon
-                -- filter, the caster reach, the two update-rate caps and the torch darkness.
-                -- Appended, as the two lanes above were, so the other rows keep their indices;
-                -- this list drives refresh, search and Restore Defaults, while the page's visible
-                -- order is the frames' own anchors, which seat each row beside what it belongs to.
-                "RowShadowFilter", "RowShadowCasterReach",
-                "RowCharacterShadowRate", "RowWorldShadowRate",
-                -- GFX (interior rig): the interior light reach and shadow rows, likewise appended.
+                -- GFX (interior rig): the interior light reach and shadow rows, appended so the other rows keep their indices.
                 "RowInteriorAttenScale",
                 "RowInteriorShadowCasters", "RowInteriorShadowDynamic",
                 "RowInteriorShadowEntityRate",
@@ -1808,17 +1693,14 @@
                 return string.format(BENILLA_ADVGFX.yards, math.floor(value * 15 + 0.5))
             end
             -- MONKEY (advanced graphics): a row whose stored value ALREADY IS a distance in yards
-            -- — the realtime-shadow range. Its own format, because the one above it is a
-            -- CONVERSION and not a unit: `shadowDistance` rode `"yards"` from the day it was
-            -- seated, so an 80-yard cascade printed "1200 yd" and nothing caught it (no test read
-            -- that readout, and 1200 is not an absurd-looking number for a view distance). The
-            -- two formats differ by exactly the factor's 15 yd base, which is why they cannot be
+            -- (the view distance, the grass). Its own format, because the one above it is a
+            -- CONVERSION and not a unit. The two formats differ by exactly the factor's 15 yd base, which is why they cannot be
             -- one.
             if row.fmt == "yd" then
                 return string.format(BENILLA_ADVGFX.yards, math.floor(value + 0.5))
             end
-            -- GFX (shadow rig): an update RATE, where 0 is not "none" but the opposite — no cap
-            -- at all, every frame (`shadow_core::MAX_SHADOW_RATE`'s doc). "0 per second" would
+            -- An update RATE, where 0 is not "none" but the opposite — no cap
+            -- at all, every frame "0 per second" would
             -- read as the shadows being switched off, which is what the two toggles above are for.
             if row.fmt == "hz" then
                 local n = math.floor(value + 0.5)
@@ -2091,27 +1973,11 @@
             if key == "AdvancedGraphics" then
                 -- MONKEY (advanced graphics): the page's own dependencies — the same shape the
                 -- reference's own rules have (a master's own switch greys what it gates), read
-                -- off the CVar docs rather than invented: the two shadow-rig rows size a cascade
-                -- that is not rendered
-                -- with both sun lanes off, and the torch softness is the PCF radius on maps
+                -- off the CVar docs rather than invented: the torch softness is the PCF radius on maps
                 -- neither torch lane is drawing. The CVars keep their values throughout — this
                 -- is a dependency, not a write, so turning a master back on finds its children
                 -- exactly where they were left.
                 local base = "BenillaOptionsFrameContainerBodyAdvancedGraphics"
-                local sun = GetCVar("characterShadows") ~= "0"
-                    or GetCVar("worldShadows") ~= "0"
-                OptionsRow_SetEnabled(getglobal(base .. "RowShadowDistance"), sun)
-                OptionsRow_SetEnabled(getglobal(base .. "RowShadowResolution"), sun)
-                -- GFX (shadow rig): the filter and the caster reach size and sample the same
-                -- cascade the two rows above do, so they ride the same master.
-                OptionsRow_SetEnabled(getglobal(base .. "RowShadowFilter"), sun)
-                OptionsRow_SetEnabled(getglobal(base .. "RowShadowCasterReach"), sun)
-                -- The two rate caps are per-LANE, not per-cascade: each is dead only while its
-                -- own lane is, which is a tighter rule than `sun` and the honest one.
-                OptionsRow_SetEnabled(getglobal(base .. "RowCharacterShadowRate"),
-                    GetCVar("characterShadows") ~= "0")
-                OptionsRow_SetEnabled(getglobal(base .. "RowWorldShadowRate"),
-                    GetCVar("worldShadows") ~= "0")
                 -- The three shadow budgets need the shadows themselves.
                 local indoorShadows = GetCVar("interiorShadows") ~= "0"
                 for _, rkey in ipairs({"RowInteriorShadowCasters", "RowInteriorShadowDynamic",
@@ -3255,8 +3121,7 @@
                                                 -- a power-of-two ladder because the value is a
                                                 -- MAXIMUM the driver is free to round down: an
                                                 -- off-ladder stop is a weaker setting, never a
-                                                -- wrong one, which is the test `RowShadowResolution`
-                                                -- fails and so takes a dropdown instead.
+                                                -- wrong one.
                                                 OptionsSliderRow_Setup(self, 1, 16, 1, "aniso")
                                                 -- DEFERRED to Apply, as Render Scale below it is,
                                                 -- and for the same kind of reason: the commit
@@ -3807,22 +3672,10 @@
                                                 OptionsSliderRow_Setup(self, 0, 1, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "characterShadows",
-                                                    BENILLA_ADVGFX.characterShadows,
-                                                    "BENILLA_TOOLTIP_CHARACTER_SHADOWS")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <Frame name="$parentRowSunShadows" inherits="OptionsDropdownRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowCharacterShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowCharacterShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "sunShadows",
@@ -3835,138 +3688,10 @@
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowWorldShadows" inherits="OptionsCheckboxRowTemplate">
+                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowSunShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "worldShadows",
-                                                    BENILLA_ADVGFX.worldShadows,
-                                                    "BENILLA_TOOLTIP_WORLD_SHADOWS")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowShadowDistance" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWorldShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- Realtime-shadow render distance (yd): the cascade
-                                                -- range + caster reach. 40-200, matching the CVar's
-                                                -- own clamp (SHADOW_DISTANCE_RANGE). DEFERRED to
-                                                -- Apply so a drag doesn't re-fit the cascade + recollect
-                                                -- casters on every tick (one rebuild on commit instead).
-                                                OptionsRow_OnLoad(self, "shadowDistance",
-                                                    BENILLA_ADVGFX.shadowDistance,
-                                                    "BENILLA_TOOLTIP_SHADOW_DISTANCE")
-                                                -- `"yd"`, not `"yards"`: the value is already a
-                                                -- distance in yards, where the format beside it
-                                                -- multiplies a FACTOR by the 15 yd camera base.
-                                                -- This row rode the wrong one from the day it was
-                                                -- seated and printed "1200 yd" for an 80 yd
-                                                -- cascade.
-                                                OptionsSliderRow_Setup(self, 40, 200, 10, "yd")
-                                                self.deferred = 1
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowShadowResolution" inherits="OptionsDropdownRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- The three stops the CVar's own snap accepts
-                                                -- (`shadow_core::SHADOW_MAP_SIZES`): a dropdown
-                                                -- rather than a slider because an off-ladder value
-                                                -- is not a weaker setting, it is one the renderer
-                                                -- rounds UP into a bigger and slower map than the
-                                                -- one that was asked for. The entry texts are the
-                                                -- numbers themselves — nothing to translate.
-                                                OptionsRow_OnLoad(self, "shadowMapSize",
-                                                    BENILLA_ADVGFX.shadowResolution,
-                                                    "BENILLA_TOOLTIP_SHADOW_RESOLUTION")
-                                                OptionsDropdownRow_Setup(self, {
-                                                    { text = "1024", value = "1024" },
-                                                    { text = "2048", value = "2048" },
-                                                    { text = "4096", value = "4096" },
-                                                })
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowShadowFilter" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowResolution" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowResolution" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- 0 is the card's own 2x2 comparison (one
-                                                -- sample), 1 the 9-tap gaussian — the whole
-                                                -- `shadowFilter` ladder (`MAX_SHADOW_FILTER` is 1),
-                                                -- which is why this is a checkbox and not the
-                                                -- dropdown Shadow Resolution gets. Bevy's third
-                                                -- mode, Temporal, is deliberately not offered: it
-                                                -- only resolves under TAA, which this camera does
-                                                -- not run, so it would read as noise.
-                                                OptionsRow_OnLoad(self, "shadowFilter",
-                                                    BENILLA_ADVGFX.shadowFilter,
-                                                    "BENILLA_TOOLTIP_SHADOW_FILTER")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowShadowCasterReach" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowFilter" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowFilter" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- `CASTER_REACH_RANGE`, 0.25..2. The floor is not
-                                                -- 0 on purpose: a 0 reach admits no caster at all
-                                                -- and would read as "shadows broke", which is what
-                                                -- the two toggles above are for. No `fmt`, so the
-                                                -- default percent formatting applies and the
-                                                -- untouched reach law reads as 100%.
-                                                OptionsRow_OnLoad(self, "shadowCasterReach",
-                                                    BENILLA_ADVGFX.shadowCasterReach,
-                                                    "BENILLA_TOOLTIP_SHADOW_CASTER_RANGE")
-                                                OptionsSliderRow_Setup(self, 0.25, 2.0, 0.05)
-                                                -- DEFERRED: a drag re-collects the whole caster
-                                                -- set on every step.
-                                                self.deferred = 1
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowCharacterShadowRate" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowCasterReach" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowCasterReach" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- `MAX_SHADOW_RATE`, 0..120, where 0 is "every
-                                                -- frame" and not "never" — see the `hz` format.
-                                                -- Step 10: the knob is a coarse budget dial, and
-                                                -- 121 stops of a 1 Hz grid is not a choice anyone
-                                                -- makes.
-                                                OptionsRow_OnLoad(self, "characterShadowRate",
-                                                    BENILLA_ADVGFX.characterShadowRate,
-                                                    "BENILLA_TOOLTIP_CHARACTER_SHADOW_UPDATES")
-                                                OptionsSliderRow_Setup(self, 0, 120, 10, "hz")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowWorldShadowRate" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowCharacterShadowRate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowCharacterShadowRate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- The world lane's twin of the row above.
-                                                OptionsRow_OnLoad(self, "worldShadowRate",
-                                                    BENILLA_ADVGFX.worldShadowRate,
-                                                    "BENILLA_TOOLTIP_WORLD_SHADOW_UPDATES")
-                                                OptionsSliderRow_Setup(self, 0, 120, 10, "hz")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- 0..8, the CVar's clamp. 0 is not "no
