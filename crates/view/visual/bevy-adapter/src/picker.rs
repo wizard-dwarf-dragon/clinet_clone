@@ -30,7 +30,7 @@ use render_records::{CameraView, FrameWeather, SkySource};
 use renderer::{BonesData, CallCounts, MeshData, Meter, TextureData};
 
 use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
-use crate::near_slices::{self, Body, Quality, Region, Slice, SliceKeeper, SLICES};
+use crate::near_slices::{self, Body, Extent, Quality, Region, Slice, SliceKeeper, SLICES};
 use crate::sky_visibility::{Eye, SkyVisibility, SkyVisibilityPass};
 use crate::world_table::{Changes, Held, InstanceRow, MaterialRow, CUTOUT};
 use crate::{Inbox, SceneLight};
@@ -194,6 +194,11 @@ struct Table {
     room: u32,
     /// The boxes of the objects added, moved or taken away since the slice keeper last asked.
     changed: Vec<Region>,
+    /// The box around all that stands in the world. What moves by itself is not counted: past the
+    /// box it still casts, as if it stood at its side.
+    extent: Extent,
+    /// Something came to the box's side or past it, or left from there, so it must be measured again.
+    outgrown: bool,
     /// The movers, by row, with when each last moved (seconds on the adapter's clock).
     movers: HashMap<u32, f64>,
     /// The objects whose material sways, by row. While the wind blows they are movers too.
@@ -224,6 +229,8 @@ impl Default for Table {
             stale: false,
             room: 0,
             changed: Vec::new(),
+            extent: Extent::NONE,
+            outgrown: false,
             movers: HashMap::new(),
             swaying: BTreeSet::new(),
             posed: BTreeSet::new(),
@@ -451,21 +458,26 @@ impl Table {
     /// Notes the box of an object that is drawn, as its row says. What sways or is
     /// posed is in no kept picture.
     fn note(&mut self, row: &InstanceRow) {
-        if self.sways(row) || row.bones > 0 {
+        if row.bones > 0 {
             return;
         }
         if let Some(region) = self.region(row) {
-            self.changed.push(region);
+            self.outgrown |= !self.extent.holds(&region);
+            if !self.sways(row) {
+                self.changed.push(region);
+            }
         }
     }
 
     /// Notes the box of every drawn object whose row `uses` names.
     fn note_users(&mut self, uses: impl Fn(&InstanceRow) -> bool) {
-        let found: Vec<Region> = (self.instances.rows.iter())
-            .filter(|row| uses(row) && row.bones == 0 && !self.sways(row))
-            .filter_map(|row| self.region(row))
+        let found: Vec<InstanceRow> = (self.instances.rows.iter())
+            .filter(|row| uses(row))
+            .copied()
             .collect();
-        self.changed.extend(found);
+        for row in &found {
+            self.note(row);
+        }
     }
 
     /// An object's box in the world, as `picker.wgsl` takes it; `None` when it is hidden or its shape
@@ -493,6 +505,19 @@ impl Table {
             sides: [half.x * column(0), half.y * column(1), half.z * column(2)],
             sway: if self.sways(row) { self.sway } else { 0.0 },
         })
+    }
+
+    /// The box around all that stands in the world, measured again only when it may have changed.
+    fn extent(&mut self) -> Extent {
+        if std::mem::take(&mut self.outgrown) {
+            let standing = self.instances.rows.iter();
+            self.extent = Extent::around(
+                standing
+                    .filter(|row| row.bones == 0 && row.mover == 0)
+                    .filter_map(|row| self.region(row)),
+            );
+        }
+        self.extent
     }
 
     /// The boxes noted since the last time.
@@ -1116,6 +1141,7 @@ fn pick(
     };
     let say = |shown: &Shown| queue.write_buffer(&map.slices, 0, bytemuck::bytes_of(shown));
     let changed = w.table.take_changed();
+    let world = w.table.extent();
     let (Some(near_map), Some(picture)) = (w.near_map.as_mut(), images.get(&map.depth)) else {
         w.keeper.forget();
         say(&nothing);
@@ -1136,6 +1162,7 @@ fn pick(
             &wanted.view,
             wanted.body,
             wanted.toward,
+            &world,
             quality.texels,
             &changed,
         );

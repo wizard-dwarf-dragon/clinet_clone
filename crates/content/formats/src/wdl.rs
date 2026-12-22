@@ -23,11 +23,19 @@ const CHUNK_SIZE: f32 = TILE_SIZE / 16.0;
 /// World coordinate of tile (0, 0)'s max-X, max-Y corner; the 64-tile map is centred on the origin.
 const MAP_OFFSET: f64 = 32.0 * (TILE_SIZE as f64);
 
-/// A map's parsed WDL: the present tiles' low-detail heightmaps, indexed by MAOF position.
+/// A map's parsed WDL (the default is a map without one): the present tiles' low-detail heightmaps, indexed by MAOF position.
 pub struct WdlFile {
     /// 64×64 in MAOF order, `[tile_y * 64 + tile_x]`, with `tile_x`/`tile_y` as in
     /// `Map_<tile_x>_<tile_y>.adt` and `wdt::world_to_tile`; `None` where the map has none.
     tiles: Vec<Option<MareTile>>,
+}
+
+impl Default for WdlFile {
+    fn default() -> Self {
+        Self {
+            tiles: (0..4096).map(|_| None).collect(),
+        }
+    }
 }
 
 /// One tile's absolute heights in yards: 17×17 corners, then 16×16 cell centres, row-major.
@@ -233,7 +241,7 @@ fn parse_wdl(bytes: &[u8]) -> Result<WdlFile> {
     };
 
     // Each non-zero MAOF entry points at that tile's MARE chunk header.
-    let mut tiles: Vec<Option<MareTile>> = (0..4096).map(|_| None).collect();
+    let mut wdl = WdlFile::default();
     for (i, &off) in offsets.iter().enumerate() {
         if off == 0 {
             continue;
@@ -257,10 +265,10 @@ fn parse_wdl(bytes: &[u8]) -> Result<WdlFile> {
         for (j, h) in inner.iter_mut().enumerate() {
             *h = i16::from_le_bytes([body[base + j * 2], body[base + j * 2 + 1]]);
         }
-        tiles[i] = Some(MareTile { outer, inner });
+        wdl.tiles[i] = Some(MareTile { outer, inner });
     }
 
-    Ok(WdlFile { tiles })
+    Ok(wdl)
 }
 
 #[cfg(test)]

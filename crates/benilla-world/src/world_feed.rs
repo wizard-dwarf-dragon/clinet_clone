@@ -7,13 +7,15 @@ use std::hash::{Hash, Hasher};
 use bevy::asset::AssetId;
 use bevy::camera::Projection;
 use bevy::mesh::Mesh;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use renderer_feeder::{Object, WorldFeeder};
 
 use crate::static_gx::TorchTerrainCell;
 use crate::terrain_stream::ViewFocus;
 use crate::view::{ViewDistance, WorldCamera};
+use crate::wdl::WdlTile;
+use benilla_assets::coords::bevy_to_wow;
 
 /// A piece of the world that loads and goes as one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -26,6 +28,8 @@ pub(crate) enum Region {
     Props(Entity),
     /// A cell of the ground.
     Ground(Entity),
+    /// A tile of the distant ground, coarse.
+    FarGround(Entity),
     /// A model part drawn on its own.
     Model(Entity),
 }
@@ -36,6 +40,8 @@ pub(crate) struct WorldFed {
     pub feeder: WorldFeeder<Region>,
     /// The state of each scenery cell's faded objects, as last told.
     pub fades: HashMap<(i32, i32), u32>,
+    /// The tile each cell of the ground lies in.
+    pub ground: HashMap<Entity, (u32, u32)>,
 }
 
 /// A mark that differs when a region's mesh does.
@@ -66,28 +72,63 @@ fn feed_ground(
     let renderer = &mut **rendering;
     for cell in removed.read() {
         fed.feeder.release(renderer, Region::Ground(cell));
+        fed.ground.remove(&cell);
     }
     for (entity, mesh, cell) in &changed {
-        let ground = Object {
-            mesh: renderer::MeshData {
-                shared: mesh.0.clone(),
-                indices: None,
-                bounds: render_records::Bounds {
-                    min: cell.min.to_array(),
-                    max: cell.max.to_array(),
-                },
-                bones: None,
-            },
-            material: render_records::MaterialData::default(),
-            cutout: None,
-            // Its mesh is in world coordinates.
-            placement: render_records::Placement::default(),
-            foot: [0.0; 3],
-            pose: Default::default(),
+        let bounds = render_records::Bounds {
+            min: cell.min.to_array(),
+            max: cell.max.to_array(),
         };
         let version = version_of(mesh.id());
+        let ground = ground_object(mesh, bounds);
         fed.feeder
             .feed(renderer, Region::Ground(entity), version, [ground]);
+        let middle = bevy_to_wow(0.5 * (cell.min + cell.max));
+        fed.ground
+            .insert(entity, formats::world_to_tile(middle[0], middle[1]));
+    }
+}
+
+/// A piece of ground, whose mesh is in world coordinates.
+fn ground_object(mesh: &Mesh3d, bounds: render_records::Bounds) -> Object {
+    Object {
+        mesh: renderer::MeshData {
+            shared: mesh.0.clone(),
+            indices: None,
+            bounds,
+            bones: None,
+        },
+        material: render_records::MaterialData::default(),
+        cutout: None,
+        placement: render_records::Placement::default(),
+        foot: [0.0; 3],
+        pose: Default::default(),
+    }
+}
+
+/// Registers the distant ground, a tile at a time, where no detailed ground is loaded: a hill in
+/// both would cast two shadows that do not match (docs/architecture/l3-sun-shadows.md, section 12).
+fn feed_far_ground(
+    tiles: Query<(Entity, &Mesh3d, &WdlTile)>,
+    mut removed: RemovedComponents<WdlTile>,
+    mut fed: ResMut<WorldFed>,
+    mut rendering: ResMut<crate::Rendering>,
+) {
+    let renderer = &mut **rendering;
+    let fed = &mut *fed;
+    for tile in removed.read() {
+        fed.feeder.release(renderer, Region::FarGround(tile));
+    }
+    let detailed: HashSet<(u32, u32)> = fed.ground.values().copied().collect();
+    for (entity, mesh, far) in &tiles {
+        let region = Region::FarGround(entity);
+        let version = version_of(mesh.id());
+        if detailed.contains(&far.tile) {
+            fed.feeder.release(renderer, region);
+        } else if !fed.feeder.has(region, version) {
+            fed.feeder
+                .feed(renderer, region, version, [ground_object(mesh, far.bounds)]);
+        }
     }
 }
 
@@ -171,6 +212,7 @@ impl Plugin for WorldFeedPlugin {
                     feed_ground
                         .in_set(FeedWorld::Ground)
                         .after(bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed),
+                    feed_far_ground.in_set(FeedWorld::Ground).after(feed_ground),
                     describe_weather
                         .in_set(FeedWorld::View)
                         .after(describe_view),

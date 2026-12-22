@@ -2,7 +2,7 @@
 
 Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2; section 10 (L3.3) is approved. L3 builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
-behind the rendering interface. The far map is L3b; rain and snow are L3c.
+behind the rendering interface. The distant mountains are L3b (section 12); rain and snow are L3c.
 
 ## In one paragraph
 
@@ -84,7 +84,7 @@ sequenceDiagram
 3. **Edges soften with distance** from the body's real size (half a degree), by one law the
    torches join in L4. No tuned softness constant.
 4. **The near map is split into slices,** sharpest near the camera. A slice is kept from frame to
-   frame and drawn again only when its picture is no longer true (section 9). Until L3b it reaches
+   frame and drawn again only when its picture is no longer true (section 9). It reaches
    the view distance, the far slices skipping objects too small to show.
 5. **Everything solid casts:** terrain, buildings, scenery, leafy cards cut to their leaf shape, and
    characters in the pose the picture shows. Objects behind the camera cast into view too.
@@ -296,8 +296,8 @@ flowchart LR
   `shadowDistance` until it goes.
 - **`sunShadows` arrives here** and scales the near map's cost; it has no off position.
   `worldShadows` and `characterShadows` steer only what is left in the old map, until L3.3.
-- **Reach.** Ground that is loaded casts. Mountains further away, drawn from the coarse distant
-  terrain, cast with the far map (L3b).
+- **Reach.** Ground that is loaded casts. Mountains further away, in the coarse distant
+  terrain, cast since L3b (section 12).
 
 ### Where each part lives
 
@@ -818,3 +818,91 @@ measure it against the build before, standing and running, in Stormwind and in a
 | Slice keeper, the close-up | `near_slices.rs` (`needs`, `SliceKeeper`) |
 | Picker, near map pass, near map | `picker.rs`, `near_map.rs` and their shaders, one slice more |
 | `sun_visibility`, close-up first | `scene.wgsl` (`near_visibility`, `near_lit`), `shadow_hook.wgsl` |
+
+## 12. L3b, distant mountains cast (approved 2026-12-22)
+
+**What is missing.** The near map shows shadows out to the view distance, cast by all the ground,
+buildings and scenery that is loaded. Past that there are mountains out to about 2,700 yards, loaded
+as coarse ground and drawn as a backdrop. They stop no light: with the sun low behind a range, the
+valley in front of it stays sunlit.
+
+**The change.** The coarse ground is described to the renderer like the rest of the world, and each
+shadow picture looks as far toward the body as the farthest thing that stands in the world.
+
+**What it replaces.** A far map of its own, built up over many frames from a rotating disc of rays
+(sun-and-visibility.md, decision 7 as it was). That was planned when a shadow picture had to be drawn
+again every frame. Since section 9 a picture is kept, so the mountains cost little in the pictures we
+have.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    SKY["Sky: sun and moon<br/>unchanged"]
+    NEARG["Ground near the player,<br/>in full detail<br/>unchanged"]
+    FARG["Distant mountains,<br/>coarse, to 2,700 yards<br/>already loaded, unchanged"]
+  end
+  subgraph Controller["Controller: delivers"]
+    FEED["Renderer feeder<br/>NEW: also describes the<br/>distant mountains, only where<br/>no detailed ground is loaded"]
+  end
+  subgraph Visual["View, Visual"]
+    IF["Rendering interface<br/>unchanged: the same<br/>create and release calls"]
+    subgraph AD["Bevy adapter"]
+      T["World table<br/>unchanged"]
+      K["Slice keeper<br/>NEW: each shadow picture looks<br/>as far toward the sun as the<br/>farthest mountain"]
+      P["Picker and near map pass<br/>unchanged"]
+      M["Near map<br/>same pictures, same size"]
+    end
+    LAW["sun_visibility: the one question<br/>unchanged"]
+  end
+  SKY --> FEED
+  NEARG --> FEED
+  FARG --> FEED
+  FEED --> IF
+  AD -- implements --> IF
+  T --> P
+  K --> P
+  P --> M
+  M --> LAW
+```
+
+### As it runs
+
+```mermaid
+sequenceDiagram
+  participant F as Renderer feeder
+  participant I as Rendering interface
+  participant A as Bevy adapter
+  participant S as Every surface
+  Note over F,A: only when ground loads or unloads
+  F->>I: create: a piece of distant mountain
+  F->>I: release it when the detailed ground arrives there
+  I->>A: the same calls
+  Note over A,S: every frame
+  A->>A: is each shadow picture still true?
+  A->>A: only if not: draw it again, mountains included
+  S->>A: how much of the sun reaches me?
+  A-->>S: 0 to 1, past every mountain in the way
+```
+
+### Rules
+
+1. **A hill casts once.** A tile of coarse ground is in the world only while none of its detailed
+   ground is.
+2. **A mountain's edge is as soft as any other** (section 9): from 1,000 yards away it is about 9
+   yards wide.
+3. **The renderer finds the reach itself,** from the box around all that stands in its world table.
+   Nobody tells it a number. The box is measured again only when something at its side comes or goes.
+4. **A map without distant ground has none.** Such a map used to keep the last map's.
+5. **They only cast.** The mountains are drawn as before, a flat backdrop, until step W.
+
+### Where each part lives
+
+| In the diagram | In the code |
+|---|---|
+| Distant mountains | `benilla-world/src/wdl.rs` (`WdlTile`) |
+| Renderer feeder, the distant mountains | `benilla-world/src/world_feed.rs` (`feed_far_ground`) |
+| World table | `world_table.rs`, and the box around it: `picker.rs` (`Table::extent`) |
+| Slice keeper, the reach | `near_slices.rs` (`Extent`, `needs`, `covers`) |
+| Picker, near map pass, near map, `sun_visibility` | unchanged |

@@ -187,7 +187,12 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
         subject: [9004.0, 9.0, 0.0],
         subject_reach: 6.0,
     };
-    let slices = near_slices::fit(&view, Vec3::new(0.4, 0.5, 0.3).normalize(), 2048.0);
+    let slices = near_slices::fit(
+        &view,
+        Vec3::new(0.4, 0.5, 0.3).normalize(),
+        &near_slices::Extent::about(&view),
+        2048.0,
+    );
 
     let mut table = Table::default();
     table.apply(world.take_changes(), 0.0);
@@ -347,7 +352,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
     // With its margin, a slice fills the 512 texels of the picture.
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
     let toward = Vec3::Y;
-    let slices = near_slices::fit(&view, toward, texels);
+    let slices = near_slices::fit(&view, toward, &near_slices::Extent::about(&view), texels);
     // One square, a yard to each side of its middle.
     let square: [[f32; 3]; 4] = [
         [-1.0, 0.0, -1.0],
@@ -809,7 +814,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
         subject_reach: 10.0,
     };
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
-    let slices = near_slices::fit(&view, Vec3::Y, texels);
+    let slices = near_slices::fit(&view, Vec3::Y, &near_slices::Extent::about(&view), texels);
     let card: [[f32; 5]; 4] = [
         [-1.0, 0.0, -1.0, 0.0, 0.0],
         [1.0, 0.0, -1.0, 1.0, 0.0],
@@ -1245,7 +1250,7 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
         subject_reach: 10.0,
     };
     let texels = 512.0 / (1.0 + near_slices::MARGIN);
-    let slices = near_slices::fit(&view, Vec3::Y, texels);
+    let slices = near_slices::fit(&view, Vec3::Y, &near_slices::Extent::about(&view), texels);
     let bytes = |b: &[u8], usage| hold(&device, &queue, b, usage);
     // A vertex: its place, its four bones and their weights. All of it goes with the second bone.
     #[repr(C)]

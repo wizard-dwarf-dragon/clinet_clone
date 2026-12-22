@@ -20,9 +20,8 @@ Past those edges everything counts as open: far valleys stay sunlit at sunset, a
 would get wet. We also have **three suns** that disagree with each other. This design makes
 **one sun** (and one moon) in the Model. The sun is a disc at infinity, about half a degree wide,
 moving east to west with the server's clock. **One visibility system** in the renderer answers
-V(P, d) for every source out to the view distance. Near the camera it calculates everything every
-frame. Further out it sends a **rotating disc** of sparse rays from the source: a different few
-each frame, refreshed over time, which spreads the cost. Shadow edges are as soft as the source's
+V(P, d) for every source out to the view distance, from pictures it keeps and draws again only when
+they are no longer true. Everything that is loaded casts, the distant mountains with it. Shadow edges are as soft as the source's
 real size makes them. The moon follows every one of these rules. Wherever this work is the same
 for other lights (the torches' shadow cubes already do much of it), one shared piece of code does
 it for all of them. Real ray tracing can later answer the same question without
@@ -74,7 +73,7 @@ and the volumetric fog's light shafts stop with them.
 
 1. **One sun and one moon, in the Model, under the same rules.** One `Sky` class owns them. The
    moon is a disc at infinity too (about half a degree wide), its direction is a function of the
-   server time, and it gets the same near map, far map and soft edges as the sun. Shading, shadows, the sky
+   server time, and it gets the same near map and soft edges as the sun. Shading, shadows, the sky
    disc, fog shafts, rain and later GI all read the same sun. The three suns above go.
 2. **The sun is a disc at infinity.** It has a direction, not a position: its rays arrive
    parallel, which is exact for a sun this far away. It is about 0.5° wide, and that width is what
@@ -107,34 +106,14 @@ and the volumetric fog's light shafts stop with them.
    every moving thing. Each frame's answers are worked out fresh from it; its pictures are kept
    while nothing in them changes and drawn again the moment anything does (l3-sun-shadows.md,
    section 9).
-7. **Further out: the rotating disc.** Sparse rays land in a ring around the camera out to the view
-   distance, denser where the camera looks and sparser further away. Each frame sends a different
-   subset of ray lanes, the disc turned by the golden angle (about 137.5°) so the pattern never
-   repeats, until every lane is fresh. This holds the static world only; far moving things cast
-   shadows too small to matter.
-   **The soft edge.** A shadow map stores distances (where each ray first hit something), and
-   distances sent from different points of the disc cannot be averaged into a soft edge. The
-   averaging has to happen on the answer (lit or not) for each pixel. Two ways:
-   (a) one map from the disc's centre, with the soft edge computed from the source's real size
-   and how far the shadow falls (the torches' contact-hardening filter, already in
-   `light_shadow.wgsl`, made physical: its tuned constants become the light's size);
-   (b) each lane sent from a different point of the disc and tagged with it, and each pixel's answer
-   averaged over frames on screen (as ray-traced soft shadows are), which needs the frames
-   re-projected onto each other (for the static world the previous camera is enough; the fog
-   volume already does this);
-   (c) the same averaging, but kept at fixed points of the world instead of on screen: a
-   visibility cache over the far ground (the terrain has a natural grid), each point averaging the
-   answers from many points of the disc over frames. The far world is static and the sun moves
-   slowly, so no re-projection is needed.
-   (b) and (c) are the exact physical result (sampling the disc); (a) is a fast estimate of it.
-   **Decided:** the rotating disc gives the soft edge by itself wherever its answers can wait
-   between frames, so the **far map uses (c)**: the far world is static, the answers are kept on
-   the ground, and the edge softens as the disc turns, with no extra work. **Near the player**
-   things move (characters, swaying trees, the camera), so answers kept from earlier frames would
-   go stale; the near map's answers are worked out every frame, from pictures drawn again whenever
-   what they hold changes (l3-sun-shadows.md, section 9), and use **(a)**, the same code as the
-   torches. If near edges ever look wrong, the near map upgrades to several disc points every
-   frame (exact, no history, a few near maps' cost); (b) waits for temporal anti-aliasing.
+7. **Further out: the same map** (changed 2026-12-22; l3-sun-shadows.md, section 12). The near
+   map's slices reach the view distance, and each looks as far toward the source as the farthest
+   mountain. We first planned a far map of its own, filled over many frames by a rotating disc of
+   sparse rays, because drawing the far world every frame was too dear. Slices are now kept from
+   frame to frame (l3-sun-shadows.md, section 9), which saves the same cost without a second map.
+   **The soft edge** is estimated: one picture from the disc's centre, and the edge computed from the
+   source's real size and how far the shadow falls. If edges ever look wrong, the map upgrades to
+   several points of the disc (exact, a few maps' cost).
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
    use 7.5–11.5 ms of the GPU's 16.7). The rays are sent by **drawing** the world from the source
    into a depth image, which every GPU does fast, and the drawing is **GPU-driven** from the
@@ -158,10 +137,8 @@ and the volumetric fog's light shafts stop with them.
    shadow's softness comes from that size and the distances, and no light keeps a tuned
    softness constant. The shaders ask one question for every light ("how much of this light,
    with its size, reaches P?"). **How** each kind of light gets its answer is the visibility
-   system's choice, by cost: the estimate (way (a) in decision 7) for the many torches, whose
-   small flames make it nearly exact and whose cached cube faces could not afford redrawing from
-   many points; for the sun and moon, the estimate near the player (where things move) and the
-   exact way (c) in the far map (where the rotating disc fills it by itself). With hardware ray tracing later, every light
+   system's choice, by cost: the estimate (decision 7) for the sun, the moon and the many
+   torches, whose small flames make it nearly exact. With hardware ray tracing later, every light
    uses the same exact method (a ray per pixel toward a random point of the light, built up over
    frames), as a change inside the visibility system only.
 
@@ -169,13 +146,10 @@ and the volumetric fog's light shafts stop with them.
 
 - **L3's shadow reach (decided 2026-12-10).** That decision said: sun shadows reach the view
   distance through 4 cascades of 2048² each, the far ones drawing only casters big enough to show.
-  This design keeps the reach and changes the far end: the near map may still be split into
-  cascades (tuned while building), but the outermost cascades become the **far map**, built up
-  over frames from the rotating disc, instead of redrawn every frame. Why: redrawing the far
-  world every frame costs draw commands on the CPU, our bottleneck. Building it up over frames
-  costs a fraction of that.
+  This design keeps the reach. The slices are kept from frame to frame instead of drawn every
+  frame, which is what made them dear.
 - **The "live terrain heightfield trace past the view distance"** (same decision, marked later)
-  is not needed: the far map already reads the coarse distant terrain as a caster.
+  is not needed: the coarse distant terrain casts into the near map.
 - **The top-down sky-visibility view after L3** (agreed 2026-12-10, to be folded into GI later)
   is this same system with the direction straight up.
 - Unchanged: M4 before L3; the moon shares the map with the sun; the fog volume and light shafts
@@ -203,8 +177,7 @@ flowchart LR
         RIF{{"«interface» Renderer<br/>records: FrameLight, FrameWeather"}}
         subgraph Adapter["the adapter (Bevy today, ours later)"]
             VIS[Visibility<br/>answers V for each source]
-            NEAR[Near map<br/>true every frame:<br/>drawn again on any change]
-            FAR[Far map<br/>rotating disc, built up]
+            NEAR[Near map<br/>true every frame:<br/>drawn again on any change,<br/>the distant mountains in it]
             SCENE[scene.wgsl<br/>visibility P, source]
             SHADERS[Every surface shader,<br/>fog shafts, rain]
         end
@@ -213,10 +186,8 @@ flowchart LR
     FEED -- FrameDescription --> RIF
     Adapter -- implements --> RIF
     VIS --> NEAR
-    VIS --> FAR
     SHADERS -- ask --> SCENE
     SCENE -- reads --> NEAR
-    SCENE -- reads --> FAR
 ```
 
 In plain words:
@@ -227,8 +198,8 @@ In plain words:
 - **The records carry sources, not shadows.** The frame description says "the sun is here, this
   big, this bright" and "rain comes from there, this spread out". Each is a **source**: a direction
   and an angular size.
-- **Visibility is an engine internal.** The adapter decides how to answer V: the near map, the far
-  map, how many rays and how often. A wgpu or C++ engine can answer it differently, including with
+- **Visibility is an engine internal.** The adapter decides how to answer V: which slices, how fine
+  and how often. A wgpu or C++ engine can answer it differently, including with
   ray tracing, and nothing outside the adapter changes.
 
 ## 4. The records
@@ -282,33 +253,11 @@ classDiagram
 - **FrameLight's other fields** (sky colours, fog, exposure) are M4's and later steps' business.
   This design only replaces `sun_direction`, `directional_shadow` and `shadow_distance`.
 
-## 5. How a far map is built over frames
+## 5. How the far world is kept true
 
-```mermaid
-flowchart TB
-    A[Frame starts] --> B[Turn the disc<br/>by the golden angle]
-    B --> C[Pick this frame's subset<br/>of ray lanes in the ring]
-    C --> D[Send them from this frame's point<br/>on the source's disc]
-    D --> E[Keep each ray's first hit]
-    E --> F[Write the first hits into<br/>the far map's lanes;<br/>the old map stays until<br/>its replacement is complete]
-    F --> F2[Each far ground point adds<br/>its lit-or-not answer<br/>from this disc point<br/>to its running average]
-    F2 --> G[Shaders read V: near map close by<br/>soft edge estimated from the size;<br/>beyond it the far ground's average,<br/>other far surfaces estimated<br/>from the far map]
-    H[Source moved, or<br/>geometry streamed in] -.-> F
-```
-
-- **Over a few frames every lane is refreshed.** The current map keeps serving until its
-  replacement is complete, then they cross-fade, the same rule the torch shadows follow (a light
-  never loses its shadow for a frame).
-- **The soft edge** comes from the disc itself (way (c) in decision 7): each lane is sent from a
-  different point of the disc, and each point of the far ground averages the lit-or-not answers
-  it receives, so where an object blocks only part of the disc the ground is partly lit, wider
-  the further the shadow falls. Far surfaces that are not ground (a wall, a room seen through a
-  door) have no point in that cache; they read the far map's latest first hits with the estimate
-  (a), the same code the near map uses.
-- **The sun's next direction is known** (it is a function of the time), so the map is always
-  built for where the sun is going. A source that changes suddenly (a weather change) fades in
-  over a few frames.
-- **Near and far use the same softening law,** so they meet at the seam without a line.
+A slice is drawn again only when the view leaves its box, something in it changes, or the source has
+moved on; that last one slice a frame. The diagrams are in l3-sun-shadows.md: section 9 for keeping,
+section 12 for the distant mountains.
 
 ## 6. One piece of code for every light
 
@@ -318,15 +267,14 @@ same, the sun, the moon, rain and the torches share one piece of code:
 | The work | Already done for torches | Shared with the sun, moon and rain |
 |---|---|---|
 | Draw the GPU's own copy of the world into a depth view, picking regions and items on the GPU, matrices in double precision (`static_gx/torch_casters.rs`) | yes, cube faces | the same drawing with a parallel projection (L3 already planned to generalise it) |
-| Keep the static world cached and redraw only what moved (`static_gx/torch_depth.rs`) | static faces cached, moving things overlaid on the nearest lights | the far map is the cached static part; the near map adds moving things |
-| Keep the old map until the new one is complete (the B1 flicker lesson) | yes | the far map's background rebuild and cross-fade |
+| Keep the static world cached and redraw only what moved (`static_gx/torch_depth.rs`) | static faces cached, moving things overlaid on the nearest lights | each slice keeps a picture of the still things, and the moving ones are drawn on a copy |
+| Keep the old map until the new one is complete (the B1 flicker lesson) | yes | a slice is drawn again within the frame that shows it |
 | One atlas, each map sized by how much of the screen it serves (`static_gx/torch_atlas.rs`) | cube faces 64–1024 | sun and moon maps become larger entries of the same allocator |
 | Soft edges that grow with distance from the blocker (`light_shadow.wgsl`) | yes, with tuned constants | one physical law for every light: softness from the source's real size (a torch's flame, the sun's disc); the torches lose their tuned constants |
-| Re-project the last frames onto this one (`froxel.rs`, the fog volume's history) | (the fog volume) | the pattern for way (b) |
+| Re-project the last frames onto this one (`froxel.rs`, the fog volume's history) | (the fog volume) | not needed: nothing is averaged over frames |
 | One question per light in `scene.wgsl` (`point_visibility`) | yes | becomes one visibility question for every source: torch, sun, moon, rain |
 
-New code is only what no light does yet: the parallel projection's ring of lanes and its refresh
-order. The step that adds the sun to a shared piece takes the torch-only version out in the same
+New code is only what no light does yet: the parallel projection's slices and their keeper. The step that adds the sun to a shared piece takes the torch-only version out in the same
 step, so no two copies exist.
 
 ## 7. What it replaces
@@ -335,8 +283,8 @@ step, so no two copies exist.
 |---|---|
 | Three sun directions | One `Sky` sun, plus the moon |
 | Torch shadows softened by tuned constants | Softness from each light's real size, one law for every light |
-| The shadow sun's 18°–65° clamp | Gone: a low sun casts long shadows, and the far map carries them |
-| Sun shadows end at `shadowDistance` | Near map, then far map out to the view distance |
+| The shadow sun's 18°–65° clamp | Gone: a low sun casts long shadows, cast from as far as the distant mountains |
+| Sun shadows end at `shadowDistance` | The near map, out to the view distance |
 | The CPU shelter grid (±48 yd, straight down) | The same visibility system, on the GPU, along the wind-slanted rain direction |
 | The drops leaning only with the player's speed | The world's rain direction, plus the viewer's motion |
 | Rain and sun answered by unrelated code | One V(P, d) for every source |
@@ -352,7 +300,7 @@ rain rule then rests on real visibility everywhere.
 ```mermaid
 flowchart LR
     M4[M4: one sun and moon<br/>in the Model, physical lights,<br/>rows 13 + 15] --> L3[L3: the GPU world table,<br/>GPU-driven drawing,<br/>our own near map from the one sun,<br/>row 6]
-    L3 --> L3b[L3b: the far map,<br/>the rotating disc,<br/>row 32 for the sun]
+    L3 --> L3b[L3b: distant mountains<br/>cast into the near map,<br/>row 32 for the sun]
     L3b --> L3c[L3c: rain and snow<br/>on the same system,<br/>wind-slanted; CPU shelter grid deleted]
     L3c --> M3b[M3b: rows 17 + 30,<br/>the indoor gates go]
     L3 --> L4[L4: torch cubes on<br/>L3's GPU-driven drawing;<br/>characters posed on the GPU,<br/>row 8]
@@ -368,7 +316,7 @@ M4 is the most visible: the shading sun starts to rise and set.
 2. ~~The moon's path and phase.~~ Decided: the same sine-curve path, half a turn behind the sun,
    always full for now; low in the sky it dims and reddens by the same air law as the sun
    (decision 3).
-3. ~~The soft edge.~~ Decided: (c) in the far map (the rotating disc), (a) near the player
+3. ~~The soft edge.~~ Decided: estimated from the source's size, near and far
    (decision 7).
 4. ~~Rays by drawing or by hardware ray tracing first?~~ Decided: drawing, GPU-driven from the
    start, on one GPU world table that ray tracing reuses later (decision 8).
@@ -386,8 +334,7 @@ M4 is the most visible: the shading sun starts to rise and set.
 
 ## 10. Tuned while building, not decided here
 
-The sun's and moon's peak heights (about 55° and 45° to start), the ray spacing near and far, the ring's size and the view wedge, how many lanes each frame
-sends, how fast old samples fade, the seam width, the self-shadow margin (it grows as the source
+The sun's and moon's peak heights (about 55° and 45° to start), the self-shadow margin (it grows as the source
 gets lower), the rain's spread, the default lamp size, and (in H) how far the eye adapts at
 night.
 

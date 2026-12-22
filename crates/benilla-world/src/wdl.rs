@@ -76,7 +76,12 @@ impl WdlStreamer {
 
 /// Marks a spawned WDL tile.
 #[derive(Component)]
-struct WdlTile;
+pub(crate) struct WdlTile {
+    /// Its place in the map's grid, as [`formats::world_to_tile`] counts.
+    pub tile: (u32, u32),
+    /// The box around it, in the world.
+    pub bounds: render_records::Bounds,
+}
 
 fn setup_wdl(
     mut commands: Commands,
@@ -146,22 +151,12 @@ fn stream_wdl(
     // Cross-map teleport: reload the new map's `.wdl` and drop the old ring.
     if map_id != streamer.map_id {
         if let Some(dir) = map_catalog.0.directory(map_id) {
-            match WdlFile::load(&mut assets.chain.lock_recover(), dir) {
-                Ok(wdl) => {
-                    for (_, e) in streamer.loaded.drain() {
-                        commands.entity(e).despawn();
-                    }
-                    streamer.wdl = wdl;
-                    streamer.map_id = map_id;
-                }
-                // No `.wdl` for this map (instances often lack one): clear the ring.
-                Err(_) => {
-                    for (_, e) in streamer.loaded.drain() {
-                        commands.entity(e).despawn();
-                    }
-                    streamer.map_id = map_id;
-                }
+            for (_, e) in streamer.loaded.drain() {
+                commands.entity(e).despawn();
             }
+            // Instances often lack a `.wdl`: such a map has no distant ground, not the last map's.
+            streamer.wdl = WdlFile::load(&mut assets.chain.lock_recover(), dir).unwrap_or_default();
+            streamer.map_id = map_id;
         }
     }
 
@@ -200,6 +195,11 @@ fn stream_wdl(
         // A constant normal and zero UV satisfy the `StandardMaterial` pipeline; the shader reads
         // neither.
         let n = positions.len();
+        let ends = positions.iter().map(|p| Vec3::from_array(*p));
+        let bounds = render_records::Bounds {
+            min: ends.clone().fold(Vec3::INFINITY, Vec3::min).to_array(),
+            max: ends.fold(Vec3::NEG_INFINITY, Vec3::max).to_array(),
+        };
         let mut mesh = renderer_feeder::RendererFeeder::mesh_new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -225,7 +225,10 @@ fn stream_wdl(
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(streamer.material.clone()),
                 Transform::IDENTITY,
-                WdlTile,
+                WdlTile {
+                    tile: coords,
+                    bounds,
+                },
                 // Exterior scene: the reference's far walk `0x683040` shares the per-window
                 // populate `0x682fa0`, so a sealed room hides the horizon (`crate::exterior_cull`).
                 // One ring tile is one object, the reference's far-tier granularity.

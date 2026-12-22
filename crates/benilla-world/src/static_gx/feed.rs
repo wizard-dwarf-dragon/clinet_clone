@@ -38,14 +38,14 @@ pub(super) fn feed_scenery(
     mut fed: ResMut<WorldFed>,
     mut rendering: ResMut<crate::Rendering>,
 ) {
-    let WorldFed { feeder, fades } = &mut *fed;
+    let WorldFed { feeder, fades, .. } = &mut *fed;
     let renderer = &mut **rendering;
     let world = &gx.world;
     feeder.retain(renderer, |region| match region {
         Region::Cell(k) => world.cells.contains_key(k),
         Region::Building(e) => world.wmos.contains_key(e),
         Region::Props(e) => world.props.contains_key(e),
-        Region::Ground(_) | Region::Model(_) => true,
+        Region::Ground(_) | Region::FarGround(_) | Region::Model(_) => true,
     });
     fades.retain(|k, _| world.cells.contains_key(k));
     let cells = world.cells.iter().map(|(k, d)| (Region::Cell(*k), d));

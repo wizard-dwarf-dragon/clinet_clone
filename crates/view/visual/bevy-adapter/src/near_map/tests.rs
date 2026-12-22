@@ -262,7 +262,12 @@ fn an_edge_is_as_soft_as_the_body_is_wide_at_its_distance() {
                     subject_reach,
                     ..view
                 };
-                let slices = near_slices::fit(&view, toward, quality.texels);
+                let slices = near_slices::fit(
+                    &view,
+                    toward,
+                    &near_slices::Extent::about(&view),
+                    quality.texels,
+                );
                 let shown = Shown::new(
                     slices,
                     view.position,

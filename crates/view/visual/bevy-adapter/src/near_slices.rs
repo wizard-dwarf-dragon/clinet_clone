@@ -19,8 +19,6 @@ pub(crate) const MARGIN: f32 = 0.125;
 pub(crate) const PICTURE_TEXELS: f32 = MOST_TEXELS * (1.0 + MARGIN);
 /// The picture's levels: itself, then its pyramid down to a single texel.
 pub(crate) const LEVELS: u32 = (PICTURE_TEXELS as u32).ilog2() + 1;
-/// Loaded ground and buildings lie within the view distance and this much more (yards).
-const LOADED_PAST_VIEW: f32 = 600.0;
 /// How far the body moves before the map is turned to it (radians): about a minute of its path.
 /// Turned every frame, the edges of still shadows would crawl.
 const TURN: f32 = 8.0e-4;
@@ -108,6 +106,58 @@ pub(crate) fn steady(held: Option<(Body, Vec3)>, now: (Body, Vec3)) -> (Body, Ve
     }
 }
 
+/// The box around everything that stands in the world, the distant mountains with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Extent {
+    low: Vec3,
+    high: Vec3,
+}
+
+impl Extent {
+    /// Around nothing.
+    pub const NONE: Self = Self {
+        low: Vec3::INFINITY,
+        high: Vec3::NEG_INFINITY,
+    };
+
+    /// A world four times as wide to each side of a camera as it sees, and as high.
+    #[cfg(test)]
+    pub fn about(view: &CameraView) -> Self {
+        let (middle, half) = (Vec3::from_array(view.position), 4.0 * view.view_distance);
+        Self {
+            low: middle - half,
+            high: middle + half,
+        }
+    }
+
+    /// The box around all of `things`.
+    pub fn around(things: impl Iterator<Item = Region>) -> Self {
+        things.fold(Self::NONE, |all, thing| {
+            let (low, high) = thing.ends();
+            Self {
+                low: all.low.min(low),
+                high: all.high.max(high),
+            }
+        })
+    }
+
+    /// Whether `thing` lies inside and touches no side, so that it can come and go without the box
+    /// changing.
+    pub fn holds(&self, thing: &Region) -> bool {
+        let (low, high) = thing.ends();
+        low.cmpgt(self.low).all() && high.cmplt(self.high).all()
+    }
+
+    /// How far `toward` a body the farthest of it may stand from `from` (yards).
+    fn reach(&self, from: Vec3, toward: Vec3) -> f32 {
+        if self.low.x > self.high.x {
+            return 0.0;
+        }
+        let farthest = Vec3::select(toward.cmpge(Vec3::ZERO), self.high, self.low);
+        toward.dot(farthest - from).max(0.0)
+    }
+}
+
 /// The piece of the world one slice must hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Need {
@@ -139,15 +189,21 @@ impl Need {
             ],
             radius: self.radius * (1.0 + MARGIN),
             smallest: 0.5 * self.texel,
-            reach: self.reach,
+            // Longer than it needs, so that the body's slow move does not outrun it.
+            reach: self.reach * (1.0 + MARGIN),
             texel: self.texel,
         }
     }
 }
 
-/// What each slice needs, for a camera, each of `texels` texels a side. `None`: the view has no
-/// subject, so no close-up.
-pub(crate) fn needs(view: &CameraView, texels: f32) -> [Option<Need>; SLICES] {
+/// What each slice needs, for a camera, each of `texels` texels a side, to catch all of `world` that
+/// stands `toward` the body. `None`: the view has no subject, so no close-up.
+pub(crate) fn needs(
+    view: &CameraView,
+    toward: Vec3,
+    world: &Extent,
+    texels: f32,
+) -> [Option<Need>; SLICES] {
     let position = Vec3::from_array(view.position);
     let forward = Vec3::from_array(view.forward);
     let (near, far) = (view.near.max(0.01), view.view_distance.max(1.0));
@@ -164,7 +220,7 @@ pub(crate) fn needs(view: &CameraView, texels: f32) -> [Option<Need>; SLICES] {
         middle,
         radius,
         texel: 2.0 * radius / texels,
-        reach: 2.0 * far + LOADED_PAST_VIEW,
+        reach: world.reach(middle, toward),
     };
     std::array::from_fn(|i| {
         let Some(i) = i.checked_sub(1) else {
@@ -186,8 +242,8 @@ pub(crate) fn needs(view: &CameraView, texels: f32) -> [Option<Need>; SLICES] {
 
 /// The slices for a camera and a body, each needing `texels` texels a side.
 #[cfg(test)]
-pub(crate) fn fit(view: &CameraView, toward: Vec3, texels: f32) -> [Slice; SLICES] {
-    needs(view, texels).map(|n| n.map_or(Slice::EMPTY, |n| n.slice(toward)))
+pub(crate) fn fit(view: &CameraView, toward: Vec3, world: &Extent, texels: f32) -> [Slice; SLICES] {
+    needs(view, toward, world, texels).map(|n| n.map_or(Slice::EMPTY, |n| n.slice(toward)))
 }
 
 /// A point's place in a slice: across, along and toward the body from its middle.
@@ -199,12 +255,12 @@ fn place(slice: &Slice, p: Vec3) -> Vec3 {
     )
 }
 
-/// Whether a kept slice still holds what the view needs of it: the same texel, and the needed ball
-/// inside its box.
+/// Whether a kept slice still holds what the view needs of it: the same texel, the needed ball
+/// inside its box, and the farthest thing toward the body within its reach.
 pub(crate) fn covers(slice: &Slice, need: &Need) -> bool {
     let (at, r) = (place(slice, need.middle), need.radius);
     (slice.texel - need.texel).abs() <= 1e-4 * need.texel
-        && slice.reach >= need.reach
+        && slice.reach >= at.z + need.reach
         && at.x.abs() + r <= slice.radius
         && at.y.abs() + r <= slice.radius
         && at.z - r >= -slice.radius
@@ -221,6 +277,12 @@ pub(crate) struct Region {
 }
 
 impl Region {
+    /// Its lowest and highest corner along the world's own axes.
+    fn ends(&self) -> (Vec3, Vec3) {
+        let half = self.sides.iter().map(|s| s.abs()).sum::<Vec3>() + self.sway;
+        (self.centre - half, self.centre + half)
+    }
+
     /// Whether what is in it shows in a slice's picture: beside the slice, or wholly past it as the
     /// light travels, it does not. Between the slice and the body it does, however far. A texel
     /// wider than `picker.wgsl`'s own test, so that rounding can only draw a slice again.
@@ -261,10 +323,11 @@ impl SliceKeeper {
         view: &CameraView,
         body: Body,
         toward: Vec3,
+        world: &Extent,
         texels: f32,
         changed: &[Region],
     ) -> ([Slice; SLICES], u32) {
-        let now = needs(view, texels);
+        let now = needs(view, toward, world, texels);
         let mut redraw = 0;
         let mut turned = false;
         for (i, kept) in self.kept.iter_mut().enumerate() {
@@ -345,7 +408,12 @@ mod tests {
     #[test]
     fn every_point_of_the_view_is_inside_a_slice() {
         let v = view();
-        let slices = fit(&v, Vec3::new(0.3, 0.8, 0.2).normalize(), 1024.0);
+        let slices = fit(
+            &v,
+            Vec3::new(0.3, 0.8, 0.2).normalize(),
+            &Extent::about(&v),
+            1024.0,
+        );
         let tall = (v.vertical_fov * 0.5).tan();
         for step in 1..=200 {
             let depth = v.view_distance * step as f32 / 200.0;
@@ -368,9 +436,9 @@ mod tests {
     fn a_slice_moves_by_whole_texels_and_turns_only_when_the_body_has_moved() {
         let toward = Vec3::new(0.3, 0.8, 0.2).normalize();
         let mut v = view();
-        let a = fit(&v, toward, 2048.0);
+        let a = fit(&v, toward, &Extent::about(&v), 2048.0);
         v.position[0] += 0.37;
-        let b = fit(&v, toward, 2048.0);
+        let b = fit(&v, toward, &Extent::about(&v), 2048.0);
         for (a, b) in a.iter().zip(&b) {
             for i in 0..2 {
                 let moved = (b.rows[i][3] - a.rows[i][3]) / a.texel;
@@ -391,15 +459,21 @@ mod tests {
     fn a_still_view_draws_each_slice_once() {
         let (v, toward) = (view(), Vec3::new(0.3, 0.8, 0.2).normalize());
         let mut keeper = SliceKeeper::default();
-        let (first, redraw) = keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+        let (first, redraw) = keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
         assert_eq!(redraw, ALL);
-        assert_eq!(first, fit(&v, toward, 1024.0));
+        assert_eq!(first, fit(&v, toward, &Extent::about(&v), 1024.0));
         for _ in 0..3 {
-            let (kept, redraw) = keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+            let (kept, redraw) =
+                keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
             assert_eq!((kept, redraw), (first, 0));
         }
         keeper.forget();
-        assert_eq!(keeper.keep(&v, Body::Sun, toward, 1024.0, &[]).1, ALL);
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[])
+                .1,
+            ALL
+        );
     }
 
     #[test]
@@ -407,18 +481,22 @@ mod tests {
         let toward = Vec3::new(0.3, 0.8, 0.2).normalize();
         let mut v = view();
         let mut keeper = SliceKeeper::default();
-        keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+        keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
         let mut drawn = [0; SLICES];
         // A walk of 30 yards, a tenth of a yard a frame.
         for _ in 0..300 {
             v.position[2] -= 0.1;
             v.subject[2] -= 0.1;
-            let (slices, redraw) = keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+            let (slices, redraw) =
+                keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
             for (i, n) in drawn.iter_mut().enumerate() {
                 *n += (redraw >> i) & 1;
             }
             // Whatever was kept still holds the view.
-            for (s, need) in slices.iter().zip(needs(&v, 1024.0)) {
+            for (s, need) in slices
+                .iter()
+                .zip(needs(&v, toward, &Extent::about(&v), 1024.0))
+            {
                 assert!(covers(s, &need.expect("a subject")));
             }
         }
@@ -438,7 +516,7 @@ mod tests {
         let toward = Vec3::new(0.3, 0.8, 0.2).normalize();
         let mut v = view();
         let subject = Vec3::from_array(v.subject);
-        let close = fit(&v, toward, 1536.0)[0];
+        let close = fit(&v, toward, &Extent::about(&v), 1536.0)[0];
         assert!(close.texel < 0.3 / 36.0, "{} yards a texel", close.texel);
         // The whole of the ball around the subject is in it, whichever way the camera looks.
         for off in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y] {
@@ -446,9 +524,9 @@ mod tests {
             assert!(at.abs().max_element() <= close.radius, "{at}");
         }
         let mut keeper = SliceKeeper::default();
-        keeper.keep(&v, Body::Sun, toward, 1536.0, &[]);
+        keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1536.0, &[]);
         v.subject_reach = 0.0;
-        let (slices, redraw) = keeper.keep(&v, Body::Sun, toward, 1536.0, &[]);
+        let (slices, redraw) = keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1536.0, &[]);
         assert_eq!((slices[0], redraw), (Slice::EMPTY, 0));
         let here = Region {
             centre: subject,
@@ -458,14 +536,19 @@ mod tests {
         assert!(!here.touches(&slices[0]));
         // With a subject again, only the close-up is drawn.
         v.subject_reach = 6.0;
-        assert_eq!(keeper.keep(&v, Body::Sun, toward, 1536.0, &[]).1, 1);
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Sun, toward, &Extent::about(&v), 1536.0, &[])
+                .1,
+            1
+        );
     }
 
     #[test]
     fn a_change_draws_again_only_the_slices_it_shows_in() {
         let (v, toward) = (view(), Vec3::Y);
         let mut keeper = SliceKeeper::default();
-        let (slices, _) = keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+        let (slices, _) = keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
         let shows = |r: &Region| -> u32 {
             (0..SLICES)
                 .filter(|&i| r.touches(&slices[i]))
@@ -478,7 +561,9 @@ mod tests {
             sides: [Vec3::X * 0.5, Vec3::Y * 0.5, Vec3::Z * 0.5],
             sway: 0.0,
         };
-        let redraw = keeper.keep(&v, Body::Sun, toward, 1024.0, &[near]).1;
+        let redraw = keeper
+            .keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[near])
+            .1;
         assert_eq!(redraw, shows(&near));
         assert_eq!(redraw & 3, 3, "{redraw:b}");
         // One 250 yards out: not in the nearest.
@@ -486,7 +571,9 @@ mod tests {
             centre: Vec3::new(100.0, 20.0, -300.0),
             ..near
         };
-        let redraw = keeper.keep(&v, Body::Sun, toward, 1024.0, &[far]).1;
+        let redraw = keeper
+            .keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[far])
+            .1;
         assert_eq!(redraw, shows(&far));
         assert!(redraw != 0 && redraw & 3 == 0, "{redraw:b}");
         // Far to the side of every slice: nothing.
@@ -494,7 +581,12 @@ mod tests {
             centre: Vec3::new(5000.0, 0.0, 0.0),
             ..near
         };
-        assert_eq!(keeper.keep(&v, Body::Sun, toward, 1024.0, &[away]).1, 0);
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[away])
+                .1,
+            0
+        );
     }
 
     #[test]
@@ -502,13 +594,71 @@ mod tests {
         let v = view();
         let toward = Vec3::new(0.3, 0.8, 0.2).normalize();
         let mut keeper = SliceKeeper::default();
-        keeper.keep(&v, Body::Sun, toward, 1024.0, &[]);
+        keeper.keep(&v, Body::Sun, toward, &Extent::about(&v), 1024.0, &[]);
         let moved = Vec3::new(0.31, 0.8, 0.2).normalize();
         for i in 0..SLICES {
-            assert_eq!(keeper.keep(&v, Body::Sun, moved, 1024.0, &[]).1, 1 << i);
+            assert_eq!(
+                keeper
+                    .keep(&v, Body::Sun, moved, &Extent::about(&v), 1024.0, &[])
+                    .1,
+                1 << i
+            );
         }
-        assert_eq!(keeper.keep(&v, Body::Sun, moved, 1024.0, &[]).1, 0);
-        assert_eq!(keeper.keep(&v, Body::Moon, moved, 1024.0, &[]).1, ALL);
-        assert_eq!(keeper.keep(&v, Body::Moon, moved, 1536.0, &[]).1, ALL);
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Sun, moved, &Extent::about(&v), 1024.0, &[])
+                .1,
+            0
+        );
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Moon, moved, &Extent::about(&v), 1024.0, &[])
+                .1,
+            ALL
+        );
+        assert_eq!(
+            keeper
+                .keep(&v, Body::Moon, moved, &Extent::about(&v), 1536.0, &[])
+                .1,
+            ALL
+        );
+    }
+
+    #[test]
+    fn a_slice_reaches_the_farthest_mountain_and_no_further() {
+        let v = view();
+        let mountain = Region {
+            centre: Vec3::new(2700.0, 300.0, -50.0),
+            sides: [Vec3::X * 260.0, Vec3::Y * 200.0, Vec3::Z * 260.0],
+            sway: 0.0,
+        };
+        let here = Region {
+            centre: Vec3::new(100.0, 0.0, -50.0),
+            sides: [Vec3::X * 600.0, Vec3::Y * 40.0, Vec3::Z * 600.0],
+            sway: 0.0,
+        };
+        let both = Extent::around([here, mountain].into_iter());
+        let low = Vec3::new(1.0, 0.15, 0.0).normalize();
+        let top = mountain.centre + Vec3::Y * 200.0;
+        for s in fit(&v, low, &both, 1024.0) {
+            assert!(
+                place(&s, top).z <= s.reach,
+                "the mountain is past {}",
+                s.reach
+            );
+        }
+        // Without it, or with the body overhead, a slice is shorter.
+        let alone = Extent::around(std::iter::once(here));
+        let reach = |world: &Extent, toward| fit(&v, toward, world, 1024.0)[1].reach;
+        assert!(reach(&alone, low) < 0.5 * reach(&both, low));
+        assert!(reach(&both, Vec3::Y) < 0.5 * reach(&both, low));
+        assert_eq!(reach(&Extent::NONE, low), 0.0);
+        // Only what touches a side can change the box.
+        assert!(!both.holds(&mountain));
+        assert!(both.holds(&Region {
+            centre: Vec3::new(200.0, 10.0, 0.0),
+            sides: [Vec3::X, Vec3::Y, Vec3::Z],
+            sway: 0.0,
+        }));
     }
 }
