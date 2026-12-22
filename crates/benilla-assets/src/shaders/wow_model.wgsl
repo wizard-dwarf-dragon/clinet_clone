@@ -444,11 +444,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // explicit gradients of the UNSHIFTED footprint inside it and keep Bevy's implicit sample
     // outside it: `parallax 0` and every unmarked batch draw exactly as before.
     let par_on = sb::has(m.surface.x, sb::RELIEF) && scene::settings().relief.z > 0.0;
-    // The UV the normal map reads; the sun share and the crevice term (1 = none).
+    // The UV the normal map reads; the crevice term (1 = none).
     var uv_n = vec2<f32>(0.0);
-    var par_sun = 1.0;
     var par_occ = 1.0;
 #ifdef VERTEX_UVS_A
+    // GFX (parallax self-shadow): what the march toward the sun starts from.
+    var ray: parallax_hook::ParallaxRay;
+    var hit: parallax_hook::ParallaxHit;
+    var relief_gx = vec2<f32>(0.0);
+    var relief_gy = vec2<f32>(0.0);
     uv_n = vo.uv;
     if (par_on) {
         let cam_off = nm_cam_offset(in.position);
@@ -470,11 +474,13 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 n_face = -n_face;
             }
         }
-        let ray = parallax_hook::parallax_ray(
+        relief_gx = gx;
+        relief_gy = gy;
+        ray = parallax_hook::parallax_ray(
             cam_off, dpx, dpy, duvx, duvy, n_face, scene::settings().relief,
             vec2<f32>(0.02, 0.05), 48.0, scene::to_sun(),
         );
-        let hit = parallax_hook::parallax_march_flat(
+        hit = parallax_hook::parallax_march_flat(
             normal_texture, pbr_bindings::base_color_sampler, vo.uv, gx, gy, ray,
         );
         uv_n = hit.uv;
@@ -492,15 +498,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         base_color = pbr_bindings::material.base_color * texel;
 #endif
         pbr_input.material.base_color = base_color;
-        // The sun march runs outdoors only; it joins the sun's own visibility.
         let shade = scene::settings().relief_b;
-        // TEMPORARY gate (LEFTOVERS row 30, M3b): INDOORS skips the march.
-        if (shade.x > 0.0 && !sb::has(m.surface.x, sb::INDOORS)) {
-            let ps = parallax_hook::parallax_self_shadow_flat(
-                normal_texture, pbr_bindings::base_color_sampler, hit, gx, gy, ray, shade.x,
-            );
-            par_sun = ps;
-        }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth_flat(
                 normal_texture, pbr_bindings::base_color_sampler, hit.uv,
@@ -695,9 +693,21 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // Each body's visibility: x the sun's, y the moon's.
     let vis_off = nm_cam_offset(in.position);
     let vis_n = scene::face_normal(dpdx(vis_off), dpdy(vis_off), wow_normalize(in.world_normal));
-    let vis = scene::sun_visibility(in.world_position.xyz, vis_n);
-    // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
-    let sun_vis = vis.x * par_sun;
+    // None where the shaded surface does not face the body.
+    var vis = vec2<f32>(0.0);
+    if (scene::faces_body(n_lit)) {
+        vis = scene::sun_visibility(in.world_position.xyz, vis_n);
+    }
+#ifdef VERTEX_UVS_A
+    // GFX (parallax self-shadow): the relief's own shade joins the sun's, outdoors only.
+    // TEMPORARY gate (LEFTOVERS row 30, M3b): INDOORS skips the march.
+    if (par_on && vis.x > 0.0 && !is_interior) {
+        vis.x *= parallax_hook::parallax_self_shadow_flat(
+            normal_texture, pbr_bindings::base_color_sampler, hit, relief_gx, relief_gy, ray,
+            scene::settings().relief_b.x,
+        );
+    }
+#endif
 
     // The colour tint plus its mat-anim delta is the animated M2Color tint.
     let anim_tint = m.color_tint.rgb + model_regions::mat_anim(m.anim_rows.y).xyz;
@@ -760,7 +770,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.v = normalize(view.world_position.xyz - in.world_position.xyz);
         e.alpha = rough_alpha;
         e.cavity = cavity;
-        e.sun_vis = sun_vis;
+        e.sun_vis = vis.x;
         e.moon_vis = vis.y;
         e.sky_vis = mix(1.0, light_hook::INDOOR_SKY_VIS, indoor_w)
             * scene::sky_visibility(in.world_position.xyz);
@@ -792,7 +802,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         let body = scene::shadow_body();
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
             body.to, light_hook::linear_to_srgb_ext(body.colour), scene::fog().color,
-            select(vis.y, sun_vis, scene::sun_up()));
+            select(vis.y, vis.x, scene::sun_up()));
     }
 
     // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch fog colour (`surface.y`,

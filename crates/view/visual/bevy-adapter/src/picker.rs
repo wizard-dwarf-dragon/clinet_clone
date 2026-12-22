@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use bevy::mesh::Mesh;
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::extract_resource;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
@@ -849,9 +850,9 @@ pub(crate) struct GpuWorld {
 }
 
 /// The frame's near map work, handed to the render graph by [`NearMapNode`] in front of the
-/// cameras, so the frame's GPU time includes it.
+/// cameras, so the frame's GPU time includes it. Each piece goes by the name it is timed under.
 #[derive(Resource, Default)]
-struct NearMapWork(std::sync::Mutex<Option<wgpu::CommandBuffer>>);
+struct NearMapWork(std::sync::Mutex<Vec<(&'static str, wgpu::CommandBuffer)>>);
 
 /// The render graph's node for the near map: it runs before the cameras draw.
 #[derive(Debug, Hash, PartialEq, Eq, Clone, bevy::render::render_graph::RenderLabel)]
@@ -870,10 +871,14 @@ impl bevy::render::render_graph::Node for NearMapNode {
             .resource::<NearMapWork>()
             .0
             .lock()
-            .ok()
-            .and_then(|mut w| w.take());
-        if let Some(work) = work {
-            context.add_command_buffer(work);
+            .map(|mut w| std::mem::take(&mut *w))
+            .unwrap_or_default();
+        // Records nothing unless the frame is being timed (`RenderDiagnosticsPlugin`).
+        let timer = context.diagnostic_recorder();
+        for (name, piece) in work {
+            let span = timer.time_span(context.command_encoder(), name);
+            context.add_command_buffer(piece);
+            span.end(context.command_encoder());
         }
         Ok(())
     }
@@ -1152,9 +1157,10 @@ fn pick(
         (default(), 0, 0, nothing, 0.0)
     };
     let picker = w.picker.get_or_insert_with(|| Picker::new(gpu));
-    let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("world_table_picker"),
-    });
+    let encoder_for =
+        |label| gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+    let mut done = Vec::with_capacity(3);
+    let mut encoder = encoder_for("world_table_picker");
     let fresh = near_map.follows_to_the_end();
     if !picker.encode(
         &mut w.table,
@@ -1171,6 +1177,11 @@ fn pick(
         say(&nothing);
         return;
     }
+    let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
+    let asked = ask
+        .then(|| copy_counts(picker, w.table.parts(), gpu, &mut encoder))
+        .flatten();
+    done.push(("world_table_picker", encoder.finish()));
     say(&shown.seen_by(looking.as_ref()));
     let (parts, all_found) = w.table.part_draws(|mesh| {
         Some((
@@ -1193,6 +1204,7 @@ fn pick(
         })
         .collect();
     if let Some(lists) = picker.lists(&w.table) {
+        let mut encoder = encoder_for("near_map");
         let group = near_map.encode(
             &lists,
             &parts,
@@ -1205,7 +1217,9 @@ fn pick(
             gpu,
             &mut encoder,
         );
+        done.push(("near_map", encoder.finish()));
         if let (Some(eye), Some(answer)) = (&looking, sky) {
+            let mut encoder = encoder_for("sky_visibility");
             let pass = w.sky.get_or_insert_with(|| SkyVisibilityPass::new(gpu));
             near_map.draw_eye(
                 &lists,
@@ -1216,14 +1230,11 @@ fn pick(
                 &mut encoder,
             );
             pass.encode(eye, &answer.texture_view, gpu, &queue, &mut encoder);
+            done.push(("sky_visibility", encoder.finish()));
         }
     }
-    let ask = w.readout && w.readback.is_none() && w.frame.is_multiple_of(READOUT_FRAMES);
-    let asked = ask
-        .then(|| copy_counts(picker, w.table.parts(), gpu, &mut encoder))
-        .flatten();
     if let Ok(mut work) = work.0.lock() {
-        *work = Some(encoder.finish());
+        *work = done;
     }
     if let Some(r) = asked {
         w.readback = Some(r);

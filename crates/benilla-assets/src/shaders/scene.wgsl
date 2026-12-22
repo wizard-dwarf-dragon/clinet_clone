@@ -124,6 +124,16 @@ fn sun_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     return near_visibility(p, n);
 }
 
+// Whether a surface shaded with the normal `n` can take direct light from the body in the map. Where
+// it cannot, the law gives none (`light_hook::direct_light`), so nobody needs to ask what is in the way.
+fn faces_body(n: vec3<f32>) -> bool {
+    // Without a map every light arrives, whichever way it comes from.
+    if (near_slices.body == 0u || blob.frame.world.x < 0.5) {
+        return true;
+    }
+    return dot(n, select(moon().to, to_sun(), near_slices.body == 1u)) > 0.0;
+}
+
 // The true normal of the triangle at a pixel, from how its position changes to the pixels beside it,
 // on the side of the model's smoothed normal `n`. A triangle without area keeps `n`.
 fn face_normal(dpx: vec3<f32>, dpy: vec3<f32>, n: vec3<f32>) -> vec3<f32> {

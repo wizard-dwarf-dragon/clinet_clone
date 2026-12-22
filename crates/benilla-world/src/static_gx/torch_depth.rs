@@ -1310,6 +1310,8 @@ impl ViewNode for TorchDepthNode {
         };
         let meshes = world.resource::<RenderAssets<RenderMesh>>();
         let allocator = world.resource::<MeshAllocator>();
+        // `render/torch_atlas/elapsed_gpu`: the perf journal's `gpu_shadow`.
+        let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(render_context);
         for (page, ops) in &draw.pages {
             let Some(view) = layers.pages.get(*page as usize) else {
                 continue;
@@ -1328,6 +1330,7 @@ impl ViewNode for TorchDepthNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_tracked_render_pass(&diagnostics, &mut pass, "torch_atlas");
             for op in ops {
                 let e = op.edge as f32;
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::tracked_render_pass_set_viewport(&mut pass, op.x as f32, op.y as f32, e, e, 0.0, 1.0);
@@ -1356,6 +1359,7 @@ impl ViewNode for TorchDepthNode {
                     }
                 }
             }
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::pass_span_guard_end_tracked_render_pass(span, &mut pass);
         }
         // The recorded passes certify their cubes; a replaced cube's squares go back.
         let mut st = world.resource::<TorchAtlasState>().0.lock().unwrap();

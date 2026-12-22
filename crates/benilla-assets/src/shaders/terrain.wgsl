@@ -107,9 +107,16 @@ fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
 // self-shadow; 1 = all) and the albedo's darkening (GFX depth occlusion; 1 = none).
 struct TerrainRelief {
     uv: vec2<f32>,
-    sun: f32,
     occ: f32,
+    // What the march toward the sun starts from (`terrain_self_shadow`).
+    ray: parallax_hook::ParallaxRay,
+    hit: parallax_hook::ParallaxHit,
+    layers: vec2<i32>,
+    weights: vec2<f32>,
 }
+
+// The relief reads the depth from the normal maps' blue.
+const RELIEF_MASK: vec4<f32> = vec4<f32>(0.0, 0.0, 1.0, 0.0);
 
 fn terrain_parallax(
     uv: vec2<f32>,
@@ -125,7 +132,6 @@ fn terrain_parallax(
 ) -> TerrainRelief {
     var out: TerrainRelief;
     out.uv = uv;
-    out.sun = 1.0;
     out.occ = 1.0;
     // The ground keeps its grazing fade (gone below a cosine of 0.08, whole above 0.25) and 24
     // steps at most.
@@ -133,6 +139,7 @@ fn terrain_parallax(
         cam_off, dpx, dpy, duvx, duvy, n, relief, vec2<f32>(0.08, 0.25), 24.0,
         scene::to_sun(),
     );
+    out.ray = ray;
     if (ray.steps <= 0.0) {
         return out;
     }
@@ -150,25 +157,31 @@ fn terrain_parallax(
         }
     }
     let lw = vec2<f32>(w[ia], w[ib]);
-    let mask = vec4<f32>(0.0, 0.0, 1.0, 0.0);
     let hit = parallax_hook::parallax_march(
-        normal_array, splat_samp, uv, li[ia], li[ib], lw, relief.xy, mask, duvx, duvy, ray,
+        normal_array, splat_samp, uv, li[ia], li[ib], lw, relief.xy, RELIEF_MASK, duvx, duvy,
+        ray,
     );
     out.uv = hit.uv;
+    out.hit = hit;
+    out.layers = vec2<i32>(li[ia], li[ib]);
+    out.weights = lw;
     let shade = scene::settings().relief_b;
-    if (shade.x > 0.0) {
-        out.sun = parallax_hook::parallax_self_shadow(
-            normal_array, splat_samp, hit, li[ia], li[ib], lw, relief.xy, mask, duvx, duvy, ray,
-            shade.x,
-        );
-    }
     if (shade.y > 0.0) {
         let local = parallax_hook::parallax_local_depth(
-            normal_array, splat_samp, hit.uv, li[ia], li[ib], lw, relief.xy, mask,
+            normal_array, splat_samp, hit.uv, li[ia], li[ib], lw, relief.xy, RELIEF_MASK,
         );
         out.occ = parallax_hook::parallax_occlusion(hit, ray, local, shade.y);
     }
     return out;
+}
+
+// GFX (parallax self-shadow): the share of the sun that the relief itself lets through to where the
+// view ray landed. Asked last, and only where the sun arrives.
+fn terrain_self_shadow(r: TerrainRelief, blend: vec2<f32>, duvx: vec2<f32>, duvy: vec2<f32>) -> f32 {
+    return parallax_hook::parallax_self_shadow(
+        normal_array, splat_samp, r.hit, r.layers.x, r.layers.y, r.weights, blend, RELIEF_MASK,
+        duvx, duvy, r.ray, scene::settings().relief_b.x,
+    );
 }
 
 @fragment
@@ -220,12 +233,11 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // render scale's mip bias folded in), so mip selection does not jump at the relief's edges.
     let par_on = relief.z > 0.0;
     var uv_l = tiled;
-    var par_sun = 1.0;
     var par_occ = 1.0;
+    var tr: TerrainRelief;
     if (par_on) {
-        let tr = terrain_parallax(tiled, cam_off, dp1, dp2, duv1, duv2, n_geo, hw, li, relief);
+        tr = terrain_parallax(tiled, cam_off, dp1, dp2, duv1, duv2, n_geo, hw, li, relief);
         uv_l = tr.uv;
-        par_sun = tr.sun;
         par_occ = tr.occ;
     }
     let gb = exp2(view.mip_bias);
@@ -308,10 +320,6 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // every light in the table with its own shadow. Nothing baked.
     let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
     let n_lit = normalize(in.world_normal);
-    // `.x` the sun's visibility, `.y` the moon's.
-    let vis = scene::sun_visibility(
-        in.world_position.xyz, scene::face_normal(dp1, dp2, n_lit));
-
     // GFX (normal maps): the shading normal and the GGX alpha. The ground's own `_s` sheen mask
     // marks its glossier layers: those start smoother; the normal maps widen the lobe. The four
     // layers' maps blend with the colour's own splat weights.
@@ -362,6 +370,17 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // `.x` the sun's visibility, `.y` the moon's: none where neither the shaded surface nor the wet
+    // sheen's faces the body.
+    var vis = vec2<f32>(0.0);
+    if (scene::faces_body(n_shade) || scene::faces_body(n_lit)) {
+        vis = scene::sun_visibility(
+            in.world_position.xyz, scene::face_normal(dp1, dp2, n_lit));
+    }
+    if (par_on && vis.x > 0.0) {
+        vis.x *= terrain_self_shadow(tr, relief.xy, duv1, duv2);
+    }
+
     // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
     let wet_open = scene::rain_open(in.world_position.xyz);
     // MONKEY (wet): rain-darkened ground + puddles (wet_hook.wgsl); a dry frame returns `color`.
@@ -376,7 +395,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     e.v = normalize(view.world_position.xyz - in.world_position.xyz);
     e.alpha = rough_alpha;
     e.cavity = par_occ;
-    e.sun_vis = vis.x * par_sun;
+    e.sun_vis = vis.x;
     e.moon_vis = vis.y;
     e.sky_vis = scene::sky_visibility(in.world_position.xyz);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);

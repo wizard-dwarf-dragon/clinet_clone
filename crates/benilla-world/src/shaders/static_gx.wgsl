@@ -388,13 +388,14 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let gx = duvx * gb;
     let gy = duvy * gb;
     var uv_p = in.uv;
-    // GFX (parallax self-shadow): the sun's share that reaches the hit (1 = all); GFX (depth
-    // occlusion): the albedo's darkening (1 = none). Exactly 1 unless parallax marched.
-    var par_sun = 1.0;
+    // GFX (depth occlusion): the albedo's darkening (1 = none). Exactly 1 unless parallax marched.
     var par_occ = 1.0;
     // MODERN (lighting): whether the march supplied the crevice term (`par_occ`).
     var marched = false;
 #ifndef GX_CUTOUT
+    // GFX (parallax self-shadow): what the march toward the sun starts from.
+    var ray: parallax_hook::ParallaxRay;
+    var hit: parallax_hook::ParallaxHit;
     let rec_x = recs[in.word & 0xffffu].x;
     let n_slot = rec_x >> RECORD_NORMAL_SHIFT;
     let marchable = n_slot != 0u && (in.word & sb::TEXTURED) != 0u
@@ -411,27 +412,18 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // few degrees before looking exactly along the face (cosine 0.05 to 0.02, where the
         // slide grows without bound) fade it. Up to 48 steps there: a ray along the surface
         // crosses the most texture.
-        let ray = parallax_hook::parallax_ray(
+        ray = parallax_hook::parallax_ray(
             cam_off, dpx, dpy, duvx, duvy, n_face, scene::settings().relief,
             vec2<f32>(0.02, 0.05), 48.0, scene::to_sun(),
         );
         let n_layer = i32(n_slot - 1u);
-        let hit = parallax_hook::parallax_march(
+        hit = parallax_hook::parallax_march(
             normal_array, samp_repeat, in.uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
             vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
         );
         uv_p = hit.uv;
         marched = true;
-        // The sun-facing march runs wherever the sun can land (indoors too, through an opening);
-        // it joins the sun's own visibility.
         let shade = scene::settings().relief_b;
-        if (shade.x > 0.0) {
-            let ps = parallax_hook::parallax_self_shadow(
-                normal_array, samp_repeat, hit, n_layer, n_layer, vec2<f32>(1.0, 0.0),
-                vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray, shade.x,
-            );
-            par_sun = ps;
-        }
         if (shade.y > 0.0) {
             let local = parallax_hook::parallax_local_depth(
                 normal_array, samp_repeat, hit.uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
@@ -498,10 +490,24 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
     var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
     if ((in.word & sb::UNLIT) == 0u) {
-        vis = scene::sun_visibility(
-            in.world_position.xyz, scene::face_normal(dpx, dpy, n_geo));
-        // GFX (parallax self-shadow): the relief's own shade joins the sun's (×1 when off).
-        vis.x = vis.x * par_sun;
+        // None where the shaded surface does not face the body.
+        vis = vec2<f32>(0.0);
+        if (scene::faces_body(n_lit)) {
+            vis = scene::sun_visibility(
+                in.world_position.xyz, scene::face_normal(dpx, dpy, n_geo));
+        }
+#ifndef GX_CUTOUT
+        // GFX (parallax self-shadow): the relief's own shade joins the sun's, wherever the sun lands
+        // (indoors too, through an opening).
+        if (marched && vis.x > 0.0) {
+            let n_layer = i32(n_slot - 1u);
+            vis.x *= parallax_hook::parallax_self_shadow(
+                normal_array, samp_repeat, hit, n_layer, n_layer, vec2<f32>(1.0, 0.0),
+                vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
+                scene::settings().relief_b.x,
+            );
+        }
+#endif
         var albedo = folded;
         var sidn_e = vec3<f32>(0.0);
         if ((in.word & sb::BAKED_LIGHT) != 0u) {
