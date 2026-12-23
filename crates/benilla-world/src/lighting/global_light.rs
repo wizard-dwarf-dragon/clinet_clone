@@ -405,6 +405,20 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
+/// A light's reach, where its window reaches 0: the authored MOLT attenuation end (scaled by
+/// `interiorAttenScale`) where there is one, else the source's own range (the spawners' 48 yd).
+/// Physically the light is inverse square everywhere; the reach only says where it is cut.
+pub(super) fn live_reach(
+    light: &WorldPointLight,
+    authored: Option<&LightReach>,
+    scale: f32,
+) -> f32 {
+    authored
+        .map(|r| r.0)
+        .filter(|r| *r > 0.5)
+        .map_or(light.range, |r| interior_reach(r, scale))
+}
+
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 struct WowLightData(LightStd430);
@@ -495,6 +509,7 @@ pub(super) fn register(app: &mut App) {
             PostUpdate,
             // MONKEY (p0 MonkeyFrame): the programme block is packed right after the table.
             (
+                super::eyes::update_eyes,
                 build_light_data,
                 pack_light_data,
                 super::normal_maps::update_normal_maps,
@@ -674,7 +689,8 @@ fn build_light_data(
     )>,
     // The Model's sky, which [`describe_sky`] described earlier this frame (only `update_sky`
     // writes it, before that).
-    sky: Res<Sky>,
+    // And the colour its eyes are used to, which [`super::eyes::update_eyes`] brought up to date.
+    (sky, used_to): (Res<Sky>, Res<super::Eyes>),
     // The rendering interface: the frame's light is submitted through it.
     mut rendering: ResMut<crate::Rendering>,
     // GFX (light fade): the per-light ramp, advanced and pruned once the admitted set is known.
@@ -723,6 +739,7 @@ fn build_light_data(
         sky_visibility: ambient_occlusion.0,
         exposure: look.exposure,
         tone_curve: look.tone_curve,
+        eyes_used_to: used_to.used_to,
     };
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
@@ -787,16 +804,7 @@ fn build_light_data(
                 });
                 let s = s * fm.intensity * eyes;
                 let rgb = commit_raw([c[0] * s, c[1] * s, c[2] * s * fm.blue]);
-                // The reach, where the light's window reaches 0: the authored MOLT attenuation end
-                // (scaled by `interiorAttenScale`) where there is one, else the source's own range
-                // (the spawners' 48 yd). Physically the light is inverse square everywhere; the
-                // reach only says where it is cut.
-                let reach = reach
-                    .map(|r| r.0)
-                    .filter(|r| *r > 0.5)
-                    .map_or(pl.range, |r| {
-                        interior_reach(r, dynamic_interiors.atten_scale)
-                    });
+                let reach = live_reach(pl, reach, dynamic_interiors.atten_scale);
                 (d2, p, reach, rgb, synthetic, entity, spell)
             })
         })
@@ -934,6 +942,7 @@ fn build_light_data(
                 // one number away, and the two causes look identical on screen.
                 spell_gain.0,
             );
+            eprintln!("  eyes used to {:.3?}", used_to.used_to);
             for (d2, p, reach, rgb, synthetic, ..) in pts.iter().take(8) {
                 eprintln!(
                     "  d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  reach {reach:5.2}{}",
@@ -1292,6 +1301,8 @@ mod tests {
             .init_resource::<crate::view::ViewDistance>()
             .init_resource::<WowLightData>()
             .init_resource::<Sky>()
+            .init_resource::<super::super::Eyes>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
             .init_resource::<Time>()
             .init_resource::<SunShadows>()

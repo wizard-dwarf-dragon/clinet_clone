@@ -9,6 +9,7 @@ use formats::{LightCatalog, LiquidKind};
 
 mod blob; // the off-world light-blob builder (booth studio, body pane, glue scene)
 mod daynight; // the 1.12 day/night curves + their interp (the visible-sun table is sunrise/sunset data)
+mod eyes; // the Model's eyes: the colour of light the viewer is used to
 mod flicker; // MONKEY (flame flicker): the per-light fire wobble folded in at pack time
 mod global_light; // the one shared global-light storage buffer (replaces the per-material push)
 mod monkey_frame; // MONKEY (p0 MonkeyFrame): the programme's per-frame block after the point table
@@ -30,6 +31,7 @@ mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO inte
 pub use blob::LightBlob;
 // The two sun directions, read by the water's body optics (`benilla_water`).
 mod sky; // the Model's one sun and one moon, real lights through the air (step M4)
+pub use eyes::Eyes;
 pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
@@ -293,6 +295,7 @@ impl Plugin for LightingPlugin {
         configure_lighting_sets(app);
         app.init_resource::<WowLighting>()
             .init_resource::<Sky>()
+            .init_resource::<Eyes>()
             .init_resource::<DrySky>()
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()

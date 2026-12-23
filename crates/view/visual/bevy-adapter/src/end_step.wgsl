@@ -1,5 +1,6 @@
 // The end step: the picture's light becomes screen brightness, here and nowhere else
-// (docs/architecture/picture-in-light.md). Exposure, tone curve, conversion.
+// (docs/architecture/picture-in-light.md). Exposure, the colour the eyes are used to
+// (docs/architecture/eyes-colour.md), tone curve, conversion.
 
 struct Look {
     // The exposure that leaves mid-grey where it is under each curve: x ACES, y AgX.
@@ -7,6 +8,8 @@ struct Look {
     // 0 ACES, 1 AgX.
     curve: u32,
     unused: u32,
+    // rgb: what eyes used to the colour of lamplight make of the light; 1 for a view that is not eyes.
+    eyes: vec4<f32>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -63,7 +66,7 @@ fn agx(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn end_step(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(picture, vec2<i32>(at.xy), 0);
-    let light = max(texel.rgb, vec3<f32>(0.0)) * metered.x;
+    let light = max(texel.rgb, vec3<f32>(0.0)) * metered.x * look.eyes.rgb;
     if (look.curve == 1u) {
         return vec4<f32>(light_to_screen(agx(light * look.mid_grey.y)), texel.a);
     }

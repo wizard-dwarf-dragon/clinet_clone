@@ -2,7 +2,8 @@
 //!
 //! Everything that draws the world stores light. For each camera that carries [`EndStep`], this turns
 //! the finished picture's light into screen brightness, once and nowhere else: exposure, tone curve,
-//! conversion (`end_step.wgsl`). In front of it, for a camera that also carries [`Metered`], the
+//! conversion (`end_step.wgsl`). For a [`Metered`] camera it also takes out part of the colour the
+//! viewer's eyes are used to (docs/architecture/eyes-colour.md). In front of it, for a camera that also carries [`Metered`], the
 //! exposure meter measures how bright the picture is (`exposure_meter.wgsl`).
 
 use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
@@ -28,8 +29,8 @@ use crate::SceneLight;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EndStep;
 
-/// A camera whose exposure follows how bright its picture is, by the record's [`Exposure`]. The
-/// others show their light as it is.
+/// A camera that sees as eyes do: its exposure follows how bright its picture is, by the record's
+/// [`Exposure`], and it is used to the record's `eyes_used_to`. The others show their light as it is.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Metered;
 
@@ -72,6 +73,7 @@ fn make_programs(mut commands: Commands, device: Res<RenderDevice>) {
 struct Wanted {
     exposure: Exposure,
     curve: ToneCurve,
+    eyes_used_to: [f32; 3],
 }
 
 /// A camera in the render world that ends in screen brightness.
@@ -92,6 +94,7 @@ fn take_wanted(
     *wanted = Wanted {
         exposure: scene.frame.exposure,
         curve: scene.frame.tone_curve,
+        eyes_used_to: scene.frame.eyes_used_to,
     };
     for (camera, metered) in &cameras {
         commands.entity(camera).insert(Ends { metered });
@@ -105,6 +108,24 @@ struct Look {
     mid_grey: [f32; 2],
     curve: u32,
     unused: u32,
+    eyes: [f32; 4],
+}
+
+/// How much of the colour the eyes are used to is taken out of the picture: 0 none, 1 all of it. Eyes
+/// never take out all of it, and a stronger one turns what no lamp lights blue; chosen by looking.
+const EYES_TAKE: f32 = 0.3;
+
+/// What the picture's light is multiplied by for eyes used to light of colour `used_to`. That light
+/// itself keeps its brightness.
+fn eyes_take(used_to: [f32; 3]) -> [f32; 3] {
+    let bright = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if bright(used_to) <= 0.0 {
+        return [1.0; 3];
+    }
+    let used_to = used_to.map(|c| c.max(1e-3));
+    let take = used_to.map(|c| c.powf(-EYES_TAKE));
+    let seen = std::array::from_fn(|c| used_to[c] * take[c]);
+    take.map(|c| c * bright(used_to) / bright(seen))
 }
 
 /// `exposure_meter.wgsl`'s `Ask`.
@@ -124,7 +145,9 @@ struct Programs {
     meter_layout: wgpu::BindGroupLayout,
     end_step: wgpu::RenderPipeline,
     mid_grey: [f32; 2],
-    look: wgpu::Buffer,
+    /// The look of a camera that sees as eyes do, and of one that does not.
+    eyes_look: wgpu::Buffer,
+    plain_look: wgpu::Buffer,
     /// The multiplier of a camera without a meter: 1.
     unmetered: wgpu::Buffer,
 }
@@ -185,6 +208,14 @@ impl Programs {
                 cache: None,
             })
         };
+        let look = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<Look>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         Self {
             count: step("count"),
             settle: step("settle"),
@@ -211,12 +242,8 @@ impl Programs {
                 cache: None,
             }),
             mid_grey: [ToneCurve::Aces, ToneCurve::Agx].map(mid_grey_exposure),
-            look: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("end_step_look"),
-                size: std::mem::size_of::<Look>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            eyes_look: look("end_step_eyes_look"),
+            plain_look: look("end_step_plain_look"),
             unmetered: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("end_step_unmetered"),
                 contents: bytemuck::cast_slice(&[1.0_f32, 0.0, 0.0, 0.0]),
@@ -267,15 +294,21 @@ fn prepare(
     wanted: Res<Wanted>,
     views: Query<(Entity, &Ends, Option<&ViewMeter>), With<ExtractedCamera>>,
 ) {
-    let look = Look {
+    let look = |[r, g, b]: [f32; 3]| Look {
         mid_grey: programs.mid_grey,
         curve: match wanted.curve {
             ToneCurve::Aces => 0,
             ToneCurve::Agx => 1,
         },
         unused: 0,
+        eyes: [r, g, b, 0.0],
     };
-    queue.write_buffer(&programs.look, 0, bytemuck::bytes_of(&look));
+    for (buffer, eyes) in [
+        (&programs.eyes_look, eyes_take(wanted.eyes_used_to)),
+        (&programs.plain_look, [1.0; 3]),
+    ] {
+        queue.write_buffer(buffer, 0, bytemuck::bytes_of(&look(eyes)));
+    }
     let brightens = wanted.exposure.most > 1.0 && wanted.exposure.strength > 0.0;
     for (view, ends, old) in &views {
         if !(ends.metered && brightens) {
@@ -314,7 +347,7 @@ impl ViewNode for EndStepNode {
         &self,
         _graph: &mut RenderGraphContext,
         context: &mut RenderContext<'w>,
-        (target, _, meter): QueryItem<'w, '_, Self::ViewQuery>,
+        (target, ends, meter): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let programs = world.resource::<Programs>();
@@ -351,13 +384,18 @@ impl ViewNode for EndStepNode {
             span.end(encoder);
         }
         let metered = meter.map_or(&programs.unmetered, |m| &m.metered);
+        let look = if ends.metered {
+            &programs.eyes_look
+        } else {
+            &programs.plain_look
+        };
         let flip = target.post_process_write();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("end_step"),
             layout: &programs.end_step.get_bind_group_layout(0),
             entries: &[
                 given(0, wgpu::BindingResource::TextureView(flip.source)),
-                given(1, programs.look.as_entire_binding()),
+                given(1, look.as_entire_binding()),
                 given(2, metered.as_entire_binding()),
             ],
         });
@@ -450,6 +488,27 @@ mod tests {
                 "{curve:?} is flat above white"
             );
         }
+    }
+
+    /// Eyes used to a lamp's orange see its light paler, the same way round and as bright; eyes used to
+    /// white, or a record that says nothing, change nothing.
+    #[test]
+    fn eyes_take_out_part_of_a_colour_and_none_of_white() {
+        for white in [[1.0; 3], [0.0; 3]] {
+            for c in eyes_take(white) {
+                assert!((c - 1.0).abs() < 1e-6);
+            }
+        }
+        let bright = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let candle = [2.7, 0.55, 0.06];
+        let take = eyes_take(candle);
+        let seen: [f32; 3] = std::array::from_fn(|c| candle[c] * take[c]);
+        assert!((bright(seen) - bright(candle)).abs() < 1e-4);
+        assert!(
+            seen[0] > seen[1] && seen[1] > seen[2],
+            "still warm: {seen:?}"
+        );
+        assert!(seen[0] / seen[1] < 0.8 * candle[0] / candle[1], "{seen:?}");
     }
 
     /// The one place light becomes screen brightness is the end step's exit.

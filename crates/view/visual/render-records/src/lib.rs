@@ -122,6 +122,9 @@ pub struct FrameLight {
     pub exposure: Exposure,
     /// How the scene's light is fitted into what the screen can show.
     pub tone_curve: ToneCurve,
+    /// The colour of light the viewer's eyes are used to, linear and as bright as white: all three the
+    /// same is white, no colour. The picture is shown with part of it taken out.
+    pub eyes_used_to: [f32; 3],
 }
 
 /// A point light's `shadow_slot` when it casts no shadow.

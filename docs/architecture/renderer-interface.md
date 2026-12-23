@@ -387,6 +387,7 @@ classDiagram
         sky : colour
         fog : light, distances
         exposure, tone curve
+        colour the eyes are used to
         emissive switch
     }
     class FrameWeather {
