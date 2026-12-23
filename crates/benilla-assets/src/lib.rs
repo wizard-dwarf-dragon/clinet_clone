@@ -50,9 +50,13 @@ mod water_hook;
 pub use water_hook::{classify_liquids, set_water_classifier, WaterClassifier};
 mod terrain;
 mod wdt;
-pub use adt::{chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading};
+pub use adt::{
+    chunk_to_mesh, chunks_to_mesh, unknown_ground_color, AdtLoader, AdtTile, ChunkShading,
+};
 pub use wdt::{WdtIndex, WdtIndexLoader};
+mod average_color;
 mod blp;
+pub use average_color::AverageColors;
 pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};
 /// Whether this GPU takes WoW's stored DXT blocks, and the chain form that follows.
 mod gpu_blp;
@@ -249,6 +253,7 @@ pub fn register_asset_loaders(app: &mut App) {
     app.init_asset::<WdtIndex>();
     // A plugin: whether the device takes DXT blocks is known only after `RenderPlugin::finish`.
     app.add_plugins(BlpGpuSupportPlugin);
+    app.add_plugins(average_color::AverageColorsPlugin);
     app.register_asset_loader(BlpImageLoader);
     let notes = WorldTextureNotes::default();
     app.register_asset_loader(M2ModelLoader {

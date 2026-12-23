@@ -573,8 +573,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #endif
 #endif
     // The MeshTag (mesh_tag.rs): bit 31 = highlight, bit 30 = interior fog; payload bits 0-5 = the
-    // fade alpha (a zero payload is untagged, opaque), 14 = indoors, 15-18 = its crossfade weight,
-    // 19-29 = the rig slot.
+    // fade alpha (a zero payload is untagged, opaque), 19-29 = the rig slot.
     let raw_tag = mesh_functions::get_tag(in.instance_index);
     let highlighted = (raw_tag & 0x80000000u) != 0u;
     let interior_fogged = (raw_tag & 0x40000000u) != 0u;
@@ -688,20 +687,24 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let n_lit = select(-n_m2, n_m2, is_front);
     // Baked-light vertex colours: a WMO surface (the only content that authors them).
     let is_wmo = sb::has(m.surface.x, sb::BAKED_LIGHT);
-    // TEMPORARY (LEFTOVERS rows 9, 17, 22): an authored indoor surface.
+    // An authored indoor surface: rain does not reach it.
     let is_interior = sb::has(m.surface.x, sb::INDOORS);
     // Each body's visibility: x the sun's, y the moon's.
     let vis_off = nm_cam_offset(in.position);
-    let vis_n = scene::face_normal(dpdx(vis_off), dpdy(vis_off), wow_normalize(in.world_normal));
+    var vis_n = scene::face_normal(dpdx(vis_off), dpdy(vis_off), wow_normalize(in.world_normal));
+    // Ground cover is lit as the ground it grows from, whose normal it has. Its own upright cards have no
+    // side toward that, and would change sides as they sway.
+    if (sb::has(m.surface.x, sb::GROUND_COVER)) {
+        vis_n = wow_normalize(in.world_normal);
+    }
     // None where the shaded surface does not face the body.
     var vis = vec2<f32>(0.0);
     if (scene::faces_body(n_lit)) {
         vis = scene::sun_visibility(in.world_position.xyz, vis_n);
     }
 #ifdef VERTEX_UVS_A
-    // GFX (parallax self-shadow): the relief's own shade joins the sun's, outdoors only.
-    // TEMPORARY gate (LEFTOVERS row 30, M3b): INDOORS skips the march.
-    if (par_on && vis.x > 0.0 && !is_interior) {
+    // GFX (parallax self-shadow): the relief's own shade joins the sun's, wherever the sun lands.
+    if (par_on && vis.x > 0.0) {
         vis.x *= parallax_hook::parallax_self_shadow_flat(
             normal_texture, pbr_bindings::base_color_sampler, hit, relief_gx, relief_gy, ray,
             scene::settings().relief_b.x,
@@ -762,14 +765,6 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             sidn_w = 0.0;
         }
         let sidn_e = m.emission.rgb * (scene::night() * sidn_w);
-        // How indoors this fragment is: 1 for an authored indoor surface (an interior WMO group,
-        // an interior MODD prop); for an entity the classifier's verdict, tag bit 14 with the
-        // crossfade weight it ramps over ~half a second as the anchor crosses a portal (bits
-        // 15..=18). Only the sky's share reads it (`INDOOR_SKY_VIS`, until GI, LEFTOVERS row 9).
-        var indoor_w = select(0.0, 1.0, is_interior);
-        if (!is_interior && (fade_tag & 0x4000u) != 0u) {
-            indoor_w = f32((fade_tag >> 15u) & 0xfu) / 15.0;
-        }
         // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
         let wet_open = scene::rain_open(in.world_position.xyz);
         wet = wet_hook::wet_surface(albedo_g, n_lit, in.world_position.xyz,
@@ -783,8 +778,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.cavity = cavity;
         e.sun_vis = vis.x;
         e.moon_vis = vis.y;
-        e.sky_vis = mix(1.0, light_hook::INDOOR_SKY_VIS, indoor_w)
-            * scene::sky_visibility(in.world_position.xyz);
+        e.bounced = scene::bounced(in.world_position.xyz, vis_n);
         e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
         // The SIDN night glow and the highlight are emitted light, the glow path's own.
         let glow = light_hook::emitted(albedo_g * sidn_e)
@@ -794,9 +788,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the
     // animated M2Color nor the body tint reaches it. Its alpha still does, through the lerp below.
+    // A building's layer is a filter too, without the baked light in its vertex colours.
     // It is a filter as painted (`light_hook::filter_light` at the exit), not light.
-    if ((is_mod || is_mod2x) && !is_wmo) {
+    if (is_mod || is_mod2x) {
         rgb = base.rgb;
+#ifdef VERTEX_COLORS
+        if (is_wmo) {
+            rgb = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0));
+        }
+#endif
     }
 
     if (wet.boost > 0.0) {

@@ -133,7 +133,6 @@ const FAR: f32 = 150.0;
 /// How dark fully shadowed air leaves the haze colour. Fully LIT air is left at **exactly 1.0**,
 /// which is the whole safety argument: at a floor of 1.0 this lane renders an Elwynn overlook
 /// BYTE-IDENTICAL to the tier below it, so everything it changes is traceable to this one number.
-/// Same shape of fit as the indirect-light lane's bounce being scaled by its own occlusion.
 ///
 /// Measured on that overlook at noon against High: 0.72 moves 64.7% of the frame by up to 31/255,
 /// 0.85 moves 57.5% by up to 17. Physics argues for far lower — sky-only illuminance is a quarter

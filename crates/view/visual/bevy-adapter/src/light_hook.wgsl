@@ -2,8 +2,8 @@
 
 // MODERN (lighting, docs/MODERNIZE_PROPOSAL.md Phase 1): the one light recipe terrain, static_gx
 // and wow_model share, so the three cannot drift apart. Physically based: linear light, Lambert
-// diffuse plus GGX specular for the sun, a sky/ground hemisphere for the sky, both on the BUMPED
-// normal, with the depth maps' crevice term on the indirect light and the normal maps' own
+// diffuse plus GGX specular for the sun, the moon and the lamps, and all other light as it was found with
+// rays (docs/architecture/bounced-light.md), all on the BUMPED normal, with the depth maps' crevice term on the indirect light and the normal maps' own
 // variation widening the highlight.
 //
 // Units: a light's colour C is the radiance a white, sun-facing Lambert surface sends back, so
@@ -11,6 +11,9 @@
 // linear; the receivers decode the colours painted for the screen with `srgb_to_linear`, and the
 // picture stores their light as it is. The adapter's end step turns it into screen brightness
 // (docs/architecture/picture-in-light.md).
+//
+// The game's shaders import it; the adapter's own ray passes (`bounced_light.rs`) have it put in front of
+// their text, so nothing here may be imported.
 
 const PI: f32 = 3.14159265;
 // Reflectance at normal incidence of a non-metal (stone, wood, cloth, skin): 4 %. Metals wait for
@@ -23,13 +26,10 @@ const ROUGHNESS_BASE: f32 = 0.6;
 // GGX alpha² grows by this times (1 − cos θ), θ the angle between the two (Toksvig's widening,
 // measured from the mip pair because the loader renormalises every mip).
 const ROUGHNESS_FROM_MAP: f32 = 4.0;
-// The sky's top-to-bottom gradient around the sky light: a face turned sideways gets the sky light
-// exactly, an upward one (1 + this) of it, a downward one (1 − this) of it plus the lit ground's
-// bounce. 0.3 measured too weak a shaded side in game with a plain sky/ground split (Ashenvale,
+// The sky's top-to-bottom gradient around the sky light: under an open sky a face turned sideways gets
+// the sky light exactly, an upward one (1 + this) of it, a downward one (1 − this) of it. 0.3 measured too weak a shaded side in game with a plain sky/ground split (Ashenvale,
 // 2026-12-10): the sun did all the shaping.
 const SKY_GRADIENT: f32 = 0.5;
-// The ground's albedo for the bounce: what a downward face sees of a ground the sun or moon lights.
-const GROUND_BOUNCE: f32 = 0.2;
 
 // A colour painted for the screen as light: the sRGB transfer, extended past 1.0 on its power
 // segment. Nothing here goes the other way.
@@ -116,23 +116,10 @@ fn direct_light(s: Surface, l: vec3<f32>, c: vec3<f32>, shadow: f32) -> vec3<f32
     return c * (n_l * shadow) * (s.albedo * (1.0 - f) + vec3<f32>(spec));
 }
 
-// The light from above (`up`) and from below (`down`) for a sky light `sky` (linear) over a ground
-// that the sky's bodies light with `ground` (the light a flat, open ground receives from them).
-struct SkyPair {
-    up: vec3<f32>,
-    down: vec3<f32>,
-}
-
-fn sky_pair(sky: vec3<f32>, ground: vec3<f32>) -> SkyPair {
-    var p: SkyPair;
-    p.up = sky * (1.0 + SKY_GRADIENT);
-    p.down = sky * (1.0 - SKY_GRADIENT) + ground * GROUND_BOUNCE;
-    return p;
-}
-
-// The light a body sends onto a flat, open ground: its light times its height's sine.
-fn on_ground(b: Directional) -> vec3<f32> {
-    return b.colour * max(b.to.y, 0.0);
+// The sky's light from direction `d`, for a sky light `sky` (linear): more of it from the upper half. A
+// face with nothing in its way then gets `sky · (1 + SKY_GRADIENT · n.y)`.
+fn sky_from(d: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
+    return sky * select(1.0 - SKY_GRADIENT, 1.0 + SKY_GRADIENT, d.y > 0.0);
 }
 
 // Karis's analytic fit of the split-sum environment BRDF (scale, bias on F0).
@@ -146,25 +133,35 @@ fn env_brdf(f0: f32, n_v: f32, alpha: f32) -> f32 {
     return f0 * ab.x + ab.y;
 }
 
-// Light from two opposite sides of a direction: `toward` from where `axis` (unit) points, `away`
-// from the opposite side, picked by the bumped normal for the diffuse and by the reflected ray
-// for the specular. The crevice term shades both: a groove sees less of it, and reflects less.
-fn hemi_light(s: Surface, axis: vec3<f32>, toward: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
+// All the light at a point that does not come straight from the sun, the moon or a lamp: the sky's, and
+// light that has bounced (`scene::bounced`).
+struct Bounced {
+    // A white face turned to d sends back color · (1 + lean · d). The light knows its own directions: it
+    // is the same whichever way the triangle that asks is turned.
+    color: vec3<f32>,
+    lean: vec3<f32>,
+}
+
+fn bounced_toward(b: Bounced, d: vec3<f32>) -> vec3<f32> {
+    return b.color * max(1.0 + dot(b.lean, d), 0.0);
+}
+
+// The same under an open sky with nothing around: what a portrait stands in.
+fn open_sky(sky: vec3<f32>) -> Bounced {
+    return Bounced(sky, vec3<f32>(0.0, SKY_GRADIENT, 0.0));
+}
+
+// Bounced light on a surface: by the bumped normal for the diffuse, by the reflected ray for the specular.
+// The crevice term shades both: a groove sees less of it, and reflects less.
+fn bounced_light(s: Surface, b: Bounced) -> vec3<f32> {
     let n_v = max(dot(s.n, s.v), 1e-4);
-    let diffuse = mix(away, toward, 0.5 + 0.5 * dot(s.n, axis));
-    let r = reflect(-s.v, s.n);
-    let env = mix(away, toward, smoothstep(-0.2, 0.2, dot(r, axis)));
+    let diffuse = bounced_toward(b, s.n);
+    let env = bounced_toward(b, reflect(-s.v, s.n));
     let spec = env_brdf(DIELECTRIC_F0, n_v, s.alpha);
     // Specular occlusion follows the crevice term more steeply than the diffuse (Lagarde's
     // approximation, rough surfaces close to the diffuse term).
     let spec_occ = clamp(pow(n_v + s.cavity, exp2(-16.0 * s.alpha - 1.0)) - 1.0 + s.cavity, 0.0, 1.0);
     return s.cavity * s.albedo * (1.0 - spec) * diffuse + spec_occ * spec * env;
-}
-
-// The sky as a hemisphere: `sky` from above, `ground` from below (Phase 3 replaces this with the
-// real surroundings).
-fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
-    return hemi_light(s, vec3<f32>(0.0, 1.0, 0.0), sky, ground);
 }
 
 // ---- Local lights (torches, fires, lamps, room fixtures) ----
@@ -233,12 +230,6 @@ fn point_light(s: Surface, to_light: vec3<f32>, c: vec3<f32>, range: f32, shadow
     return direct_light(s, to_light * inverseSqrt(max(d2, 1e-8)), c * atten, shadow);
 }
 
-// The share of the sky an indoor surface sees until real sky occlusion exists (GI, step C): a
-// room is lit by the sun where its shadow map lets it in, by every light in reach, and by this
-// small constant fill standing in for the light that comes through its openings. One law
-// indoors and out; this constant is the only thing "indoor" changes, and GI replaces it.
-const INDOOR_SKY_VIS: f32 = 0.15;
-
 // One surface as a receiver hands it over: its sRGB-encoded inputs (the zone lights are
 // authored that way) and its own terms.
 struct Exterior {
@@ -255,12 +246,10 @@ struct Exterior {
     // map's answer for the body it holds, times the relief's own self-shadow where it is marched).
     sun_vis: f32,
     moon_vis: f32,
-    // How much of the sky the point sees (1 = open sky). The GI seam: until the indirect pass
-    // (step C) measures it whole, an authored indoor surface takes `INDOOR_SKY_VIS`, everything else 1,
-    // times what stands near the point leaves of it (`scene::sky_visibility`).
-    sky_vis: f32,
+    // All other light that arrives here (`scene::bounced`).
+    bounced: Bounced,
     // The local lights' radiance, LINEAR (the receiver sums `point_light` over its fixtures on
-    // `exterior_surface(e)`); filtered like the sun and sky.
+    // `exterior_surface(e)`); filtered like the rest.
     points_l: vec3<f32>,
 }
 
@@ -276,24 +265,17 @@ fn exterior_surface(e: Exterior) -> Surface {
 }
 
 // The light a surface sends to the eye, LINEAR, indoors and out: THE one law. The sun and the
-// moon are the same kind of light (`direct_light`, each with its own visibility), the sky is a
-// hemisphere around the sky light with the ground's bounce of both bodies below it, and the local
-// lights arrive already summed in `e.points_l`. Every input is linear. `gains` is the MonkeyFrame
-// `modern` row: `x` scales both bodies, `y` the sky; `w` is the local lights', applied by
-// `scene::points`. Receivers reach this through `scene::light_surface`.
+// moon are the same kind of light (`direct_light`, each with its own visibility), the local lights
+// arrive already summed in `e.points_l`, and everything else in `e.bounced`. Every input is linear.
+// Receivers reach this through `scene::light_surface`.
 fn exterior_light(
     e: Exterior,
     sun: Directional,
     moon: Directional,
-    sky: vec3<f32>,
-    gains: vec4<f32>,
 ) -> vec3<f32> {
     let s = exterior_surface(e);
-    let sun_l = sun.colour * gains.x;
-    let moon_l = moon.colour * gains.x;
-    let pair = sky_pair(sky * gains.y, (on_ground(sun) + on_ground(moon)) * gains.x);
-    let lin = direct_light(s, sun.to, sun_l, e.sun_vis)
-        + direct_light(s, moon.to, moon_l, e.moon_vis)
-        + sky_light(s, pair.up, pair.down) * e.sky_vis;
+    let lin = direct_light(s, sun.to, sun.colour, e.sun_vis)
+        + direct_light(s, moon.to, moon.colour, e.moon_vis)
+        + bounced_light(s, e.bounced);
     return srgb_to_linear(e.filter_g) * (lin + e.points_l);
 }

@@ -1,15 +1,13 @@
 // The end step: the picture's light becomes screen brightness, here and nowhere else
-// (docs/architecture/picture-in-light.md). Exposure, the colour the eyes are used to
-// (docs/architecture/eyes-colour.md), tone curve, conversion.
+// (docs/architecture/picture-in-light.md). Exposure, tone curve, conversion.
 
 struct Look {
     // The exposure that leaves mid-grey where it is under each curve: x ACES, y AgX.
     mid_grey: vec2<f32>,
     // 0 ACES, 1 AgX.
     curve: u32,
-    unused: u32,
-    // rgb: what eyes used to the colour of lamplight make of the light; 1 for a view that is not eyes.
-    eyes: vec4<f32>,
+    // 1: something else is drawn behind this picture, by its alpha (a character pane).
+    see_through: u32,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -63,12 +61,29 @@ fn agx(c: vec3<f32>) -> vec3<f32> {
     return pow(max(v, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// Exposure, the tone curve and the conversion, for the light of one whole surface.
+fn to_screen(light: vec3<f32>) -> vec3<f32> {
+    let seen = light * metered.x;
+    if (look.curve == 1u) {
+        return light_to_screen(agx(seen * look.mid_grey.y));
+    }
+    return light_to_screen(aces(seen * look.mid_grey.x));
+}
+
 @fragment
 fn end_step(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(picture, vec2<i32>(at.xy), 0);
-    let light = max(texel.rgb, vec3<f32>(0.0)) * metered.x * look.eyes.rgb;
-    if (look.curve == 1u) {
-        return vec4<f32>(light_to_screen(agx(light * look.mid_grey.y)), texel.a);
+    let light = max(texel.rgb, vec3<f32>(0.0));
+    if (look.see_through == 0u || texel.a >= 1.0) {
+        return vec4<f32>(to_screen(light), texel.a);
     }
-    return vec4<f32>(light_to_screen(aces(light * look.mid_grey.x)), texel.a);
+    // Where a pixel is covered only in part, `a` of it, it holds the surface's light times `a`, plus
+    // any glow, which covers nothing. The curve is for the light itself, so it comes before the `a`.
+    // The two are not kept apart: up to white is taken as the surface, what is brighter as the glow.
+    let a = max(texel.a, 0.0);
+    let brightest = max(light.r, max(light.g, light.b));
+    let surface = light * min(1.0, a / max(brightest, 1e-6));
+    let glow = light - surface;
+    let covered = to_screen(surface / max(a, 1e-6) + glow);
+    return vec4<f32>(mix(to_screen(glow), covered, a), texel.a);
 }

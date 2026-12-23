@@ -14,7 +14,6 @@
 #import bevy_render::view::View
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
-// MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
 // M2: the scene's shared inputs (sun, sky, fog, the farclip wall); the light blob is bound in this
 // pass's group 1 (`SCENE_GROUP`, particles/render.rs), beside the effect's own bindings.
 #import benilla::scene

@@ -127,6 +127,9 @@ pub struct InstanceData {
     pub foot: [f32; 3],
     /// How its shape is bent: `world = placement · bones · point`.
     pub pose: Pose,
+    /// The thing it is a part of: a number that all parts of one thing share, 0 for none. A lamp
+    /// with the same number is part of that thing too, and it does not block that lamp's light.
+    pub belongs_to: u32,
 }
 
 /// What changed about an instance. Only the fields named in `changed` are read.
@@ -194,7 +197,7 @@ mod tests {
         assert_eq!(size_of::<Bounds>(), 24);
         assert_eq!(size_of::<Placement>(), 48);
         assert_eq!(size_of::<Pose>(), 12);
-        assert_eq!(size_of::<InstanceData>(), 88);
+        assert_eq!(size_of::<InstanceData>(), 92);
         assert_eq!(size_of::<InstanceChange>(), 80);
         assert_eq!(size_of::<CameraView>(), 76);
     }

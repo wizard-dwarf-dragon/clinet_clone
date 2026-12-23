@@ -28,12 +28,12 @@ struct NearSlices {
     body: u32,   // 0 none is up, 1 the sun, 2 the moon
     used: f32,   // the share of each picture's side in use
     movers: u32, // bit i: slice i has movers drawn on top, in layer NEAR_SLICES + i
-    sky_used: vec2<f32>, // texels of the sky visibility's picture in use
+    seen_used: vec2<f32>, // texels of the bounced light's pictures in use
     wind: wind_hook::Wind, // the frame's wind (`scene::wind()`)
-    // How much of the sky is seen (`scene::sky_visibility`): from a place measured from the eye to the
-    // camera's picture, and 0 when nobody asked.
+    // The bounced light (`scene::bounced`): from a place measured from the eye to the camera's picture,
+    // and 0 when it was not found.
     eye_clip: mat4x4<f32>,
-    sky_asked: u32,
+    bounced: u32,
 }
 
 // The last part of a slice, over which it hands over to the next.

@@ -37,17 +37,18 @@ use render_records::{
 };
 use renderer::{MeshData, Meter, Renderer, TextureData};
 
+mod bounced_light;
 mod end_step;
+mod eye;
 mod near_map;
 mod near_slices;
 mod picker;
-mod sky_visibility;
 mod world_table;
 
+pub use bounced_light::BouncedLightSeen;
 pub use end_step::{EndStep, EndStepLabel, Metered};
 pub use near_map::NearMap;
 pub use picker::NearMapLabel;
-pub use sky_visibility::SkyVisibility;
 
 /// The frame's light as the adapter delivered it: what Bevy's rendering code reads (the light
 /// packer, the fog effects, the sky, the clouds, the water).
@@ -183,7 +184,7 @@ impl Plugin for BevyAdapterPlugin {
             .init_resource::<SceneLight>()
             // No light of Bevy's own casts (the near map answers): its shadow picture stays one texel.
             .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1 })
-            .add_systems(PreStartup, (near_map::make, sky_visibility::make))
+            .add_systems(PreStartup, (near_map::make, bounced_light::make))
             .add_systems(self.sky.schedule, deliver_sky.in_set(self.sky.set))
             .add_systems(self.light.schedule, deliver_light.in_set(self.light.set));
     }
@@ -191,9 +192,12 @@ impl Plugin for BevyAdapterPlugin {
     /// Bevy's render world exists only once its render plugin is built, and a program may add that
     /// one after ours; by `finish` every plugin is built.
     fn finish(&self, app: &mut App) {
-        // A program without shaders draws nothing that sways.
+        // A program without shaders draws nothing that sways, and lights nothing.
         if app.world().contains_resource::<Assets<Shader>>() {
             bevy::shader::load_shader_library!(app, "wind_hook.wgsl");
+            bevy::shader::load_shader_library!(app, "light_hook.wgsl");
+            bevy::shader::load_shader_library!(app, "bounced_light/light_grid_rows.wgsl");
+            bevy::shader::load_shader_library!(app, "bounced_light/light_grid.wgsl");
         }
         picker::build(app, self.inbox.clone(), self.meter.clone());
         end_step::build(app);
@@ -2642,6 +2646,7 @@ mod tests {
             placement: Default::default(),
             foot: [0.0; 3],
             pose: Default::default(),
+            belongs_to: 0,
         };
         let first = r.create_instance(instance).unwrap();
         r.create_instance(instance).unwrap();

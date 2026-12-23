@@ -2,11 +2,9 @@
 //!
 //! One verdict per light node at its anchor: the attach ray finds the nearest WMO face under it,
 //! and indoors is that face's lighting class (`[node+0xc]`: outdoor iff `MOGI & 0x48`), not the
-//! zone-text bit, which calls `0x40`-only streets indoors. The verdict lands in each part's
-//! `MeshTag` ([`crate::mesh_tag::with_indoor`]): the indoor bit and a half-second crossfade weight,
-//! which only the sky's share reads (`INDOOR_SKY_VIS`, until GI), and the room's fog bit. Light
-//! itself is the same law indoors and out: the sun through its shadow map and every light in the
-//! table, each with its own shadow.
+//! zone-text bit, which calls `0x40`-only streets indoors. The verdict decides the room's fog bit in each
+//! part's `MeshTag` ([`crate::mesh_tag::with_verdict`]) and nothing of its light: that is one law indoors
+//! and out.
 
 use std::collections::HashSet;
 
@@ -24,11 +22,6 @@ use crate::wmo_portal::{indoor_verdict_at, IndoorVerdict, WmoPortalInstance};
 /// Squared distance (yd²) before a re-test: an epsilon, since the reference re-runs a unit's
 /// classify every tick (`0x69e280`).
 const RESAMPLE_DIST_SQ: f32 = 1e-4;
-
-/// MONKEY (portal lane fade): how fast an anchor's crossfade weight travels between outdoors
-/// (`0`) and indoors (`1`), in weight-units/s: a half-second full travel, so an NPC stepping
-/// through a doorway does not swap its sky share in one frame.
-const LANE_RAMP_PER_SEC: f32 = 2.0;
 
 /// Which WMO placements are resident — a generation counter the classifier re-evaluates entities on
 /// (a building streaming in under a standing NPC must re-classify it even though it didn't move).
@@ -112,72 +105,21 @@ pub struct InteriorAnchor {
     /// The position and residency generation at the last ray: the re-test gate.
     last_pos: Vec3,
     generation: u32,
-    /// MONKEY (portal lane fade): the crossfade weight this anchor's parts currently render at —
-    /// `0` outdoors, `1` indoors, chasing the verdict at [`LANE_RAMP_PER_SEC`]. On the ANCHOR, not
-    /// per part, so a body never splits across the blend.
-    ///
-    /// The FIRST resolve snaps it to the target instead of ramping (see the insert site): an
-    /// entity that streams in already standing indoors has no "outside" to come from.
-    lane: f32,
 }
 
 impl InteriorAnchor {
-    /// Where the lane weight is heading.
-    fn lane_target(law: AppliedLaw) -> f32 {
-        match law {
-            AppliedLaw::Exterior => 0.0,
-            AppliedLaw::Indoor => 1.0,
-        }
-    }
-
-    /// Step the crossfade toward the standing verdict's target, answering whether it moved —
-    /// which puts the anchor's parts back in the write path for a frame. Exact at both ends: the
-    /// clamp lands the weight ON the target, so a finished blend reports `false`.
-    fn step_lane(&mut self, dt: f32) -> bool {
-        let target = Self::lane_target(self.law);
-        if self.lane == target {
-            return false;
-        }
-        let step = dt * LANE_RAMP_PER_SEC;
-        self.lane = match self.lane < target {
-            true => (self.lane + step).min(target),
-            false => (self.lane - step).max(target),
-        };
-        true
-    }
-
-    /// The weight as the tag's 4-bit field ([`crate::mesh_tag::LANE_MAX`] steps).
-    fn lane_bits(&self) -> u8 {
-        lane_bits(self.lane)
-    }
-
     /// MONKEY (fire GO lights): the room this anchor's own attach ray claimed — `None` outdoors.
     pub fn room(&self) -> Option<crate::wmo_portal::WmoRoom> {
         self.room
     }
 
-    /// MONKEY (carried light stability): the anchor's own crossfade weight — `0` outdoors, `1` in
-    /// [`Self::room`]: the one already-smoothed indoor signal a bearer carries. One frame of a
-    /// wrong verdict moves it by `dt * LANE_RAMP_PER_SEC`, so a blip never crosses `0.5`.
-    pub fn lane(&self) -> f32 {
-        self.lane
-    }
-
     /// One line naming the verdict, for the inspect card's light readout (`crate::interact`).
-    pub fn law_label(&self) -> String {
+    pub fn law_label(&self) -> &'static str {
         match self.law {
-            AppliedLaw::Exterior => "outdoors".into(),
-            AppliedLaw::Indoor => format!("indoors ({:.0}%)", self.lane * 100.0),
+            AppliedLaw::Exterior => "outdoors",
+            AppliedLaw::Indoor => "indoors",
         }
     }
-}
-
-/// MONKEY (portal lane fade): quantize a `0..=1` crossfade weight onto the tag's 4-bit lane field.
-/// Rounds rather than truncates, so a settled weight of exactly `1.0` reaches the saturated
-/// [`crate::mesh_tag::LANE_MAX`].
-fn lane_bits(lane: f32) -> u8 {
-    let max = f32::from(crate::mesh_tag::LANE_MAX);
-    (lane * max).round().clamp(0.0, max) as u8
 }
 
 /// Parts that joined an anchor since the last classifier run: the [`InteriorLit`] `on_add` hook
@@ -195,10 +137,6 @@ pub struct InteriorLit {
     applied: Option<AppliedLaw>,
     /// The [`crate::mesh_tag::INTERIOR_FOG_BIT`] last written; it follows the camera, not the law.
     fogged: bool,
-    /// MONKEY (portal lane fade): the tag's lane field as last written, the third component of the
-    /// write gate: every frame of a portal crossing names the same verdict and differs only in the
-    /// weight.
-    lane: u8,
 }
 
 /// Queues a new part: one joining a settled anchor would get no verdict-change write otherwise.
@@ -227,8 +165,8 @@ impl Plugin for InteriorPlugin {
 }
 
 /// Classifies each entity anchor indoors or out by where it stands. An anchor rays again only
-/// when it moves or a building streams; its parts are written only when its verdict, room fog or
-/// crossfade weight changes, or through [`InteriorReauthor`].
+/// when it moves or a building streams; its parts are written only when its verdict or room fog
+/// changes, or through [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]
 pub fn classify_entity_interior(
     mut commands: Commands,
@@ -248,7 +186,7 @@ pub fn classify_entity_interior(
     )>,
     mut queue: ResMut<InteriorReauthor>,
     part_anchors: Query<&ClassifiedBy>,
-    // Fading parts included, or an entity streaming in indoors fades in on the outdoor sky share.
+    // Fading parts included, or an entity streaming in indoors fades in under the outdoor fog.
     // The writes keep the tag's alpha, so the fade and the classifier never fight.
     mut parts: Query<(&mut InteriorLit, &mut MeshTag)>,
 ) {
@@ -265,19 +203,11 @@ pub fn classify_entity_interior(
                 && pos.distance_squared(state.last_pos) < RESAMPLE_DIST_SQ;
             if settled {
                 // The fog is not settled: its gate is the camera's chain, so a still unit leaves
-                // and rejoins its building's MFOG as the camera walks between rooms. The lane steps
-                // here too: a unit that stops dead in a doorway still owes the rest of its blend.
+                // and rejoins its building's MFOG as the camera walks between rooms.
                 let fog = anchor_room_fogged(state.room, &instances);
-                let lane_moved = state.step_lane(time.delta_secs());
-                if state.fog != fog || lane_moved {
+                if state.fog != fog {
                     state.fog = fog;
-                    n_written += write_anchor_parts(
-                        state.law,
-                        fog,
-                        state.lane_bits(),
-                        lit_parts,
-                        &mut parts,
-                    );
+                    n_written += write_anchor_parts(state.law, fog, lit_parts, &mut parts);
                 }
                 continue;
             }
@@ -289,43 +219,35 @@ pub fn classify_entity_interior(
             resolve_anchor_law(&wmos, &instances, &streamer, &adt_tiles, attach, attach_at);
         resolve_us += _r.elapsed().as_secs_f32() * 1e6;
         let fog = anchor_room_fogged(room, &instances);
-        // The verdict flip and the blend step are two different reasons to rewrite the parts; only
-        // the first is an event worth logging.
-        let (law_changed, lane_moved, lane) = match state.as_deref_mut() {
+        let changed = match state.as_deref_mut() {
             Some(state) => {
-                let law_changed = state.law != law || state.fog != fog;
+                let changed = state.law != law || state.fog != fog;
                 state.law = law;
                 state.room = room;
                 state.fog = fog;
                 state.last_pos = pos;
                 state.generation = residency.generation;
-                // Stepped AFTER the verdict lands, so the blend chases this frame's verdict.
-                let lane_moved = state.step_lane(time.delta_secs());
-                (law_changed, lane_moved, state.lane_bits())
+                changed
             }
             None => {
-                // `try_insert`: the anchor may carry a same-frame despawn already queued. The
-                // first resolve SNAPS the blend to its target (see [`InteriorAnchor::lane`]).
-                let lane = InteriorAnchor::lane_target(law);
+                // `try_insert`: the anchor may carry a same-frame despawn already queued.
                 commands.entity(anchor).try_insert(InteriorAnchor {
                     law,
                     room,
                     fog,
                     last_pos: pos,
                     generation: residency.generation,
-                    lane,
                 });
-                (true, false, lane_bits(lane))
+                true
             }
         };
-        if !law_changed && !lane_moved {
+        if !changed {
             continue;
         }
         // `WOW_INTERIOR_LOG=1` prints indoor verdicts and flips out of them, with the attach and
         // the point it probed; `=all` adds the first-resolve exteriors.
         let log = std::env::var("WOW_INTERIOR_LOG").ok();
         if log.is_some()
-            && law_changed
             && (law != AppliedLaw::Exterior || had_state || log.as_deref() == Some("all"))
         {
             let room = match room {
@@ -354,7 +276,7 @@ pub fn classify_entity_interior(
                 attach_at.z,
             );
         }
-        n_written += write_anchor_parts(law, fog, lane, lit_parts, &mut parts);
+        n_written += write_anchor_parts(law, fog, lit_parts, &mut parts);
     }
     // Drain the queue past each part's change gate: a fresh part has no record of the standing
     // verdict, which its anchor will not rewrite unprompted.
@@ -368,15 +290,8 @@ pub fn classify_entity_interior(
         let Ok((mut lit, mut tag)) = parts.get_mut(part) else {
             continue;
         };
-        // The anchor's CURRENT blend weight, so a part converging mid-crossing lands on exactly
-        // what its siblings were written this frame.
         n_written += usize::from(write_part_law(
-            state.law,
-            state.fog,
-            state.lane_bits(),
-            &mut lit,
-            &mut tag,
-            true,
+            state.law, state.fog, &mut lit, &mut tag, true,
         ));
     }
     // `WOW_INTERIOR_COST=1`: anchors visited and resolved, parts written, and the cost per frame.
@@ -411,14 +326,13 @@ pub fn classify_entity_interior(
 fn write_anchor_parts(
     law: AppliedLaw,
     fog: bool,
-    lane: u8,
     lit_parts: &LitParts,
     parts: &mut Query<(&mut InteriorLit, &mut MeshTag)>,
 ) -> usize {
     let mut written = 0;
     for part in lit_parts.iter() {
         if let Ok((mut lit, mut tag)) = parts.get_mut(part) {
-            written += usize::from(write_part_law(law, fog, lane, &mut lit, &mut tag, false));
+            written += usize::from(write_part_law(law, fog, &mut lit, &mut tag, false));
         }
     }
     written
@@ -427,32 +341,22 @@ fn write_anchor_parts(
 /// Write one part's tag — the single place a part's verdict is authored. Change-gated on the
 /// part's last-written record unless `force`. Returns whether it wrote.
 ///
-/// The indoor bit stays on while the weight is above zero in either direction, so the shader has
-/// a blend to fade out of after the verdict turns outdoors; at zero the outdoor rewrite clears the
-/// bit and the field together. Both writes carry the tag's rig and alpha fields.
-///
 /// `fog` is the INTERIOR_FOG_BIT, decided by the caller and orthogonal to the verdict: the
 /// reference fogs a unit by its own interior classification **and** by whether the room it
 /// attached to is on the camera's `[0xca7f00]` chain this frame (decision 1792 §4).
 fn write_part_law(
     law: AppliedLaw,
     fog: bool,
-    lane: u8,
     lit: &mut InteriorLit,
     tag: &mut MeshTag,
     force: bool,
 ) -> bool {
-    if lit.applied == Some(law) && lit.fogged == fog && lit.lane == lane && !force {
+    if lit.applied == Some(law) && lit.fogged == fog && !force {
         return false;
     }
     lit.applied = Some(law);
     lit.fogged = fog;
-    lit.lane = lane;
-    let payload = match law == AppliedLaw::Indoor || lane > 0 {
-        true => crate::mesh_tag::with_indoor(tag.0, lane),
-        false => crate::mesh_tag::with_outdoor(tag.0),
-    };
-    tag.0 = crate::mesh_tag::with_interior_fog(payload, fog);
+    tag.0 = crate::mesh_tag::with_verdict(tag.0, fog);
     true
 }
 
@@ -564,7 +468,6 @@ mod tests {
                     fog: gate,
                     last_pos: Vec3::ZERO, // matches the transform: settled, no movement
                     generation,
-                    lane: 1.0,
                 },
             ))
             .id()
@@ -575,7 +478,7 @@ mod tests {
         world.spawn((lit, edge, MeshTag(tag))).id()
     }
 
-    /// A gear swap indoors: no verdict change and no movement, yet the new part is tagged indoors.
+    /// A gear swap indoors: no verdict change and no movement, yet the new part gets the room's fog.
     #[test]
     fn a_fresh_part_on_a_settled_anchor_takes_the_standing_verdict() {
         let mut world = classifier_world();
@@ -587,8 +490,8 @@ mod tests {
         let tag = world.get::<MeshTag>(part).unwrap().0;
         assert_eq!(
             tag & !crate::mesh_tag::INTERIOR_FOG_BIT,
-            crate::mesh_tag::with_indoor(crate::mesh_tag::rig_bits(4) | 63, 15),
-            "indoors at full weight, rig and alpha kept"
+            crate::mesh_tag::rig_bits(4) | 63,
+            "rig and alpha kept"
         );
         assert_ne!(
             tag & crate::mesh_tag::INTERIOR_FOG_BIT,
@@ -680,43 +583,12 @@ mod tests {
         world.run_system_once(classify_entity_interior).unwrap();
 
         assert_eq!(
-            world.get::<MeshTag>(part).unwrap().0,
-            crate::mesh_tag::with_indoor(mid_ramp, crate::mesh_tag::LANE_MAX),
+            world.get::<InteriorLit>(part).unwrap().applied,
+            Some(AppliedLaw::Indoor)
         );
-    }
-
-    /// Leaving a room unwinds the weight with the indoor bit held, and only at zero clears it.
-    #[test]
-    fn leaving_a_room_fades_the_weight_out_before_clearing_the_bit() {
-        let mut world = classifier_world();
-        let anchor = settled_indoor_anchor(&mut world, false);
-        let part = spawn_part(&mut world, anchor, 0);
-        world.run_system_once(classify_entity_interior).unwrap();
-        {
-            let mut a = world.get_mut::<InteriorAnchor>(anchor).unwrap();
-            a.law = AppliedLaw::Exterior;
-            a.room = None;
-        }
-        world
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(100));
-        world.run_system_once(classify_entity_interior).unwrap();
-        let tag = world.get::<MeshTag>(part).unwrap().0;
-        assert_ne!(tag & crate::mesh_tag::INDOOR_BIT, 0, "still blending out");
-        let lane = crate::mesh_tag::lane_of(tag);
-        assert!(
-            lane > 0 && lane < crate::mesh_tag::LANE_MAX,
-            "mid-ramp: {lane}"
-        );
-        world
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs(1));
-        world.run_system_once(classify_entity_interior).unwrap();
-        let tag = world.get::<MeshTag>(part).unwrap().0;
         assert_eq!(
-            tag & crate::mesh_tag::INDOOR_BIT,
-            0,
-            "outdoors once the weight is 0"
+            world.get::<MeshTag>(part).unwrap().0,
+            crate::mesh_tag::with_verdict(mid_ramp, false),
         );
     }
 

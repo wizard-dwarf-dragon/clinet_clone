@@ -136,6 +136,8 @@ pub(crate) struct GxCasterItem {
     pub cutout: bool,
     /// The texture a cutout is cut to; `None` for a solid batch.
     pub leaf: Option<Handle<Image>>,
+    /// The batch's texture, whose average colour is the surface's.
+    pub texture: Option<AssetId<Image>>,
     /// The batch's surface, in general terms.
     pub material: render_records::MaterialData,
     /// The item's own vertices' bound in the region's mesh, `(min, max)`.
@@ -201,6 +203,14 @@ pub(crate) struct GxWorld {
     pub props: HashMap<Entity, std::sync::Arc<GxCellDraw>>,
     /// This frame's per-group admission per WMO region; the node draws only admitted runs.
     pub visible_wmos: Vec<(Entity, GxSel)>,
+}
+
+impl GxWorld {
+    /// Every baked region.
+    pub(super) fn regions(&self) -> impl Iterator<Item = &std::sync::Arc<GxCellDraw>> {
+        let scenery = self.cells.values().chain(self.wmos.values());
+        scenery.chain(self.props.values())
+    }
 }
 
 use super::pool::GxTexturePool;
@@ -1149,7 +1159,8 @@ struct GxSceneBind {
         TextureId,
         BufferId,
         TextureId,
-        TextureId,
+        [TextureId; 2],
+        BufferId,
     ),
 }
 
@@ -1163,12 +1174,12 @@ fn prepare_scene_bind(
     targets: Option<Res<super::torch_depth::TorchDepthTargets>>,
     image: Option<Res<super::torch_depth::TorchDepthImage>>,
     near: Option<Res<bevy_adapter::NearMap>>,
-    sky: Option<Res<bevy_adapter::SkyVisibility>>,
+    bounced: Option<Res<bevy_adapter::BouncedLightSeen>>,
     images: Res<RenderAssets<GpuImage>>,
     cached: Option<Res<GxSceneBind>>,
 ) {
-    let (Some(light), Some(table), Some(targets), Some(near), Some(sky)) =
-        (light, table, targets, near, sky)
+    let (Some(light), Some(table), Some(targets), Some(near), Some(bounced)) =
+        (light, table, targets, near, bounced)
     else {
         return;
     };
@@ -1180,11 +1191,11 @@ fn prepare_scene_bind(
     else {
         return;
     };
-    let Some(sky_seen) =
+    let [Some(seen), Some(lean)] = [&bounced.light, &bounced.lean].map(|picture| {
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_assets_get(
-            &images, &sky.0,
+            &images, picture,
         )
-    else {
+    }) else {
         return;
     };
     let Some(gpu_image) = image.as_ref().and_then(|h| {
@@ -1198,7 +1209,10 @@ fn prepare_scene_bind(
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&gpu_image.texture),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&near.slices),
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&near_map.texture),
-        <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&sky_seen.texture),
+        [seen, lean].map(|p| {
+            <active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_id(&p.texture)
+        }),
+        <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_id(&bounced.grid),
     );
     if cached.is_some_and(|c| c.key == key) {
         return;
@@ -1225,8 +1239,16 @@ fn prepare_scene_bind(
                 <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&table.0),
             ),
             (
-                benilla_assets::scene_inputs::SCENE_SKY_SEEN_BINDING,
-                &sky_seen.texture_view,
+                benilla_assets::scene_inputs::SCENE_BOUNCED_SEEN_BINDING,
+                &seen.texture_view,
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_BOUNCED_LEAN_BINDING,
+                &lean.texture_view,
+            ),
+            (
+                benilla_assets::scene_inputs::SCENE_BOUNCED_GRID_BINDING,
+                <active_renderer::ActiveRenderer as ::renderer::Renderer>::buffer_as_entire_binding(&bounced.grid),
             ),
             (
                 benilla_assets::scene_inputs::SCENE_NEAR_MAP_BINDING,

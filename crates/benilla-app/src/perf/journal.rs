@@ -10,7 +10,7 @@
 //! `gpu_other`. `gpu_water` is the Improved Water spans (`water_*`): the depth pyramid's seed and
 //! reduce, the colour snapshot and the water's compute pass (the sky cube and the floor
 //! occlusion). `gpu_shadow` is the shadow pictures of the sun, the moon and the local lights,
-//! `gpu_sky` the ambient occlusion. The probe cubes' face blits and filter passes carry no span and land in no column,
+//! `gpu_bounced` the bounced light. The probe cubes' face blits and filter passes carry no span and land in no column,
 //! `gpu_ms` included; the water's own shading is in `gpu_transp`.
 //!
 //! After the GPU cells come the frame's own split ([`super::journal_split`]): wall ms per main
@@ -44,7 +44,7 @@ pub(crate) struct FpsJournalSetting(pub(crate) bool);
 const JOURNAL_HEADER: &str = "t,x,y,z,mean_ms,p95_ms,streamed,entities,cpu_ms,mats,meshes,images,\
                               m2,uv,tint,pmat,emat,skin,cmat,tex,cgeo,evicted,fx,fy,fz,main_ms,\
                               gpu_ms,gpu_opaque,gpu_static,gpu_transp,gpu_glow,gpu_post,gpu_ui,\
-                              gpu_other,gpu_water,gpu_shadow,gpu_sky";
+                              gpu_other,gpu_water,gpu_shadow,gpu_bounced";
 
 /// The whole header line: [`JOURNAL_HEADER`], the frame split's cells, then the rig counts.
 fn header_line() -> String {
@@ -165,10 +165,10 @@ enum GpuBucket {
     /// snapshot, the water's compute pass.
     Water,
     /// The shadow pictures of the sun, the moon and the local lights, and the picker before them
-    /// (which also picks what the camera sees for [`Self::Sky`]).
+    /// (which also picks what the camera sees for [`Self::Bounced`]).
     Shadow,
-    /// The depth from the eye and how much of the sky each point sees (AO).
-    Sky,
+    /// The depth from the eye, the ray world and the bounced light.
+    Bounced,
 }
 
 const GPU_BUCKETS: usize = 10;
@@ -187,7 +187,7 @@ fn gpu_bucket(path: &str) -> Option<GpuBucket> {
         p if p.starts_with("ffx_glow") => GpuBucket::Glow,
         p if p.starts_with("water_") => GpuBucket::Water,
         "world_table_picker" | "near_map" | "torch_atlas" => GpuBucket::Shadow,
-        "sky_visibility" => GpuBucket::Sky,
+        "eye_depth" | "ray_world" | "bounced_light" => GpuBucket::Bounced,
         "exposure_meter" | "end_step" | "tonemapping" | "upscaling" | "msaa_writeback"
         | "postprocessing" => GpuBucket::Post,
         "main_opaque_pass_2d" | "main_transparent_pass_2d" | "ui" | "ui_gamma_decode" => {
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(b("render/water_snapshot/elapsed_gpu"), Some(Water));
         assert_eq!(b("render/near_map/elapsed_gpu"), Some(Shadow));
         assert_eq!(b("render/torch_atlas/elapsed_gpu"), Some(Shadow));
-        assert_eq!(b("render/sky_visibility/elapsed_gpu"), Some(Sky));
+        assert_eq!(b("render/bounced_light/elapsed_gpu"), Some(Bounced));
         assert_eq!(
             b("render/early_mesh_preprocessing/elapsed_gpu"),
             Some(Other)
@@ -630,7 +630,7 @@ mod tests {
                 "gpu_other",
                 "gpu_water",
                 "gpu_shadow",
-                "gpu_sky"
+                "gpu_bounced"
             ]
         );
         // An empty second writes exactly one cell per GPU column.

@@ -1,6 +1,6 @@
 #define_import_path benilla::monkey_frame
 
-// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 19 rows (304 B) appended to
+// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 18 rows (288 B) appended to
 // the shared light buffer right after the point-light table (`lighting::global_light`, packed from
 // the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). `scene_layout.wgsl` declares it once,
 // as `settings` after the point table, so the offsets of everything before it never move; shaders
@@ -12,8 +12,8 @@
 // namer would rewrite, so the rows are `fog_a..fog_d`, `wet_a`.
 struct MonkeyFrame {
     fog_a: vec4<f32>,  // height_fog_density, height_fog_height (world Y, yd), height_fog_falloff, curve_blend
-    fog_b: vec4<f32>,  // sun_fog_rgb (gamma 0..1), sun_fog_strength
-    fog_c: vec4<f32>,  // end_fog_rgb (gamma 0..1), end_fog_distance (yd)
+    fog_b: vec4<f32>,  // sun_fog_rgb (linear), sun_fog_strength
+    fog_c: vec4<f32>,  // end_fog_rgb (linear), end_fog_distance (yd)
     fog_d: vec4<f32>,  // 0 classic or scene fog end for Modern, sun_fog_angle, sun direction octahedral xy
     wet_a: vec4<f32>,  // rain_rate 0..1, wetness 0..1, ripple_time_s, snow 0..1
     misc: vec4<f32>,  // bender_count, time_of_day 0..1 (packer), night 0..1 (packer), reserved
@@ -30,7 +30,4 @@ struct MonkeyFrame {
     // strength (0 = off). GFX (parallax): z = the ground's (terrain's) depth, yd (0 = off). GFX (interior relief):
     // w = how far the normal maps tilt a room's fill light, 0..2 (0 = off).
     relief_b: vec4<f32>,
-    // MODERN (lighting): x = the linear recipe's sun gain, y = its sky gain (1 = as tuned);
-    // z reserved; w = the local lights' gain (torches, fires, room fixtures; 1 = as tuned).
-    modern: vec4<f32>,
 }

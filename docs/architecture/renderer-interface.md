@@ -373,6 +373,7 @@ classDiagram
         camera : position, direction, lens
         subject : what the camera is about, and how far around it
         target : the screen, or a render-target TextureHandle
+        picture : its width and height in pixels
         light : FrameLight of its own, or the world's
         takes : which shared data it uses
     }
@@ -387,7 +388,7 @@ classDiagram
         sky : colour
         fog : light, distances
         exposure, tone curve
-        colour the eyes are used to
+        bounced light : what finding it may cost
         emissive switch
     }
     class FrameWeather {

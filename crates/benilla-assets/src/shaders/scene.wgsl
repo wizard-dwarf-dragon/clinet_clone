@@ -6,8 +6,8 @@
 // a renderer changes how an input is answered (sun cascades in L3, ray-traced visibility later),
 // only this file changes. Design and diagrams: `crates/view/visual/render-records/DESIGN.md`.
 //
-// Units: the sky, the sun and the moon are linear light (step M4b: the Model's `Sky`); the fog,
-// the water swatches and the point table are still Light.dbc's gamma values until their own steps.
+// Units: the sky, the sun, the moon and the fog are linear light;
+// the water swatches and the point table are still painted (gamma) values until their own steps.
 // Positions and reaches are Bevy world space, yards.
 
 #import benilla::scene_layout::{blob, shadow_atlas, shadow_sampler, shadow_table}
@@ -17,7 +17,8 @@
 #import benilla::wet_hook
 #import benilla::wind_hook
 #ifdef SUN_VISIBILITY
-#import benilla::scene_layout::{near_map, near_slices, sky_seen}
+#import benilla::scene_layout::{near_map, near_slices, bounced_seen, bounced_lean}
+#import benilla::light_grid
 #import benilla::shadow_hook
 #endif
 
@@ -109,7 +110,7 @@ fn glow_tier() -> f32 {
 // The light a surface sends to the eye (linear): the receiver's surface, its visibilities and its
 // local lights, handed with the scene's sun, moon and sky to the one law (`light_hook`).
 fn light_surface(e: light_hook::Exterior) -> vec3<f32> {
-    return light_hook::exterior_light(e, sun(), moon(), sky(), blob.frame.settings.modern);
+    return light_hook::exterior_light(e, sun(), moon());
 }
 
 // ---- The sun shadow -------------------------------------------------------------------------
@@ -199,37 +200,44 @@ fn near_visibility(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
 
 #ifdef SUN_VISIBILITY
 
-// How much of the sky `p` sees past what stands near it: 1 all of it, 0 none
-// (docs/architecture/sky-occlusion.md). The adapter worked it out from the world's depth before
-// anything was lit, at half the picture's size; of the four texels around the point, those at its own
-// distance answer. Only the sky's light takes it: every other light has its own shadow.
-fn sky_visibility(p: vec3<f32>) -> f32 {
-    if (near_slices.sky_asked == 0u || blob.frame.world.x < 0.5) {
-        return 1.0;
+// All the light that arrives at `p`, on a triangle facing `face`, but not straight from the sun, the moon
+// or a lamp (docs/architecture/bounced-light.md). The adapter found it with rays before anything was lit,
+// for what the camera sees, at half the picture's size; of the four texels around the point, those at its
+// own distance answer. A point the camera's depth does not hold (glass, a thing fading in) asks the light
+// grid instead.
+fn bounced(p: vec3<f32>, face: vec3<f32>) -> light_hook::Bounced {
+    if (near_slices.bounced == 0u || blob.frame.world.x < 0.5) {
+        return light_hook::open_sky(sky());
     }
     let at = near_slices.eye_clip * vec4<f32>(p - near_slices.eye, 1.0);
-    if (at.w <= 0.0 || max(abs(at.x), abs(at.y)) > at.w) {
-        return 1.0;
-    }
-    let place = (at.xy / at.w * vec2<f32>(0.5, -0.5) + 0.5) * near_slices.sky_used - 0.5;
-    let first = floor(place);
-    let part = place - first;
-    var sum = 0.0;
+    let away = distance(p, near_slices.eye);
+    var color = vec3<f32>(0.0);
+    var lean = vec3<f32>(0.0);
     var weight = 0.0;
-    var nearest = 1.0;
-    for (var i = 0; i < 4; i += 1) {
-        let o = vec2<f32>(f32(i & 1), f32(i >> 1u));
-        let texel = clamp(first + o, vec2<f32>(0.0), near_slices.sky_used - 1.0);
-        let seen = textureLoad(sky_seen, vec2<i32>(texel), 0).rg;
-        let off = abs(seen.g - at.w) / at.w;
-        nearest = min(nearest, off);
-        let share = mix(1.0 - part, part, o);
-        let w = share.x * share.y / (0.02 + off) + 1e-5;
-        sum += w * seen.r;
-        weight += w;
+    if (at.w > 0.0 && max(abs(at.x), abs(at.y)) <= at.w) {
+        let place = (at.xy / at.w * vec2<f32>(0.5, -0.5) + 0.5) * near_slices.seen_used - 0.5;
+        let first = floor(place);
+        let part = place - first;
+        for (var i = 0; i < 4; i += 1) {
+            let o = vec2<f32>(f32(i & 1), f32(i >> 1u));
+            let texel = vec2<i32>(clamp(first + o, vec2<f32>(0.0), near_slices.seen_used - 1.0));
+            let seen = textureLoad(bounced_seen, texel, 0);
+            let off = abs(seen.a - away) / away;
+            if (off > 0.1) {
+                continue;
+            }
+            let share = mix(1.0 - part, part, o);
+            let w = share.x * share.y / (0.02 + off) + 1e-5;
+            color += w * seen.rgb;
+            // Stored as a share of the most it can be, 8/3.
+            lean += w * textureLoad(bounced_lean, texel, 0).rgb * (8.0 / 3.0);
+            weight += w;
+        }
     }
-    // Nothing the camera saw is where this point is: it was not asked about.
-    return select(sum / weight, 1.0, nearest > 0.1);
+    if (weight == 0.0) {
+        return light_hook::Bounced(light_grid::from_grid(p, face, near_slices.eye), vec3<f32>(0.0));
+    }
+    return light_hook::Bounced(color / weight, lean / weight);
 }
 
 #endif
@@ -245,7 +253,7 @@ fn far_clip() -> f32 {
 // ---- Fog ------------------------------------------------------------------------------------
 
 struct Fog {
-    color: vec3<f32>, // gamma
+    color: vec3<f32>, // linear light
     span: vec2<f32>,  // start, end (yd)
     on: bool,
 }
@@ -314,13 +322,9 @@ fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
 
 // Every point light on one surface, per fragment (one light list, nothing picked): each a real
 // light (`light_hook::point_light`: inverse square, Lambert + GGX, cut smoothly at its reach), times
-// the `modernPoint` gain and its visibility. Linear radiance.
+// its visibility. Linear radiance.
 fn points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    let gain = blob.frame.settings.modern.w;
-    if (gain <= 0.0) {
-        return sum;
-    }
     let count = u32(blob.frame.point_count.x);
     for (var i = 0u; i < count; i = i + 1u) {
         let pos_range = blob.frame.points[2u * i];
@@ -329,7 +333,7 @@ fn points(s: light_hook::Surface, P: vec3<f32>) -> vec3<f32> {
         if (d2 >= pos_range.w * pos_range.w) {
             continue;
         }
-        let c = light_hook::point_color_linear(blob.frame.points[2u * i + 1u].rgb) * gain;
+        let c = light_hook::point_color_linear(blob.frame.points[2u * i + 1u].rgb);
         var vis = 1.0;
         if (light_hook::point_lands(s.n, to_light, d2, pos_range.w, c) > light_hook::POINT_SKIP_EPS) {
             vis = point_visibility(i, P, s.n);

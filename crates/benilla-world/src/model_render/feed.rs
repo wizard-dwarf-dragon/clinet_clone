@@ -19,10 +19,10 @@ use benilla_assets::materials::WowModelMaterial;
 use super::{ModelPart, ShadowOccluder};
 use crate::billboard::BillboardCard;
 use crate::doodad_anim::SkinnedTwin;
-use crate::interact::PickMesh;
+use crate::interact::{PickMesh, WorldObject};
 use crate::lighting::SharedLightBuffer;
 use crate::rig_palette::{RigPalettes, RigPart, RigSkin};
-use crate::world_feed::{at as stands_at, Region, WorldFed};
+use crate::world_feed::{at as stands_at, Region, SurfaceColors, WorldFed};
 
 /// The parts registered: in the world, with a place, and not a card.
 type Parts<'w, 's> = Query<
@@ -38,6 +38,7 @@ type Parts<'w, 's> = Query<
         Option<&'static RigPart>,
         Option<&'static SkinnedTwin>,
         Option<&'static PickMesh>,
+        Option<&'static WorldObject>,
     ),
     Without<BillboardCard>,
 >;
@@ -129,6 +130,7 @@ fn feed_models(
     moved: Query<Entity, (Changed<GlobalTransform>, With<ModelPart>)>,
     shown: Query<Entity, (Changed<ShadowOccluder>, With<ModelPart>)>,
     materials: Res<Assets<WowModelMaterial>>,
+    (colors, parents): (SurfaceColors, Query<&ChildOf>),
     rigs: Query<&RigSkin>,
     palettes: Res<RigPalettes>,
     memory: Option<Res<SharedLightBuffer>>,
@@ -155,7 +157,8 @@ fn feed_models(
     waiting.retain(|&e| parts.contains(e));
     waiting.extend(changed.iter().filter(|&e| parts.contains(e)));
     waiting.retain(|&e| {
-        let Ok((_, mesh, material, at, occluder, bounds, part, twin, shape)) = parts.get(e) else {
+        let Ok((_, mesh, material, at, occluder, bounds, part, twin, shape, object)) = parts.get(e)
+        else {
             return false;
         };
         let Some(record) = materials.get(&material.0) else {
@@ -189,7 +192,15 @@ fn feed_models(
         }
         let cutout = (record.base.base_color_texture.as_ref())
             .filter(|_| record.extension.record.blend == render_records::Blend::Cutout);
+        let texture = record.base.base_color_texture.as_ref().map(Handle::id);
         let record = &record.extension.record;
+        let Some(average_color) = colors.of(record, texture) else {
+            return true;
+        };
+        let record = &render_records::MaterialData {
+            average_color,
+            ..*record
+        };
         let version = version_of(mesh, record, cutout);
         if !feeder.has(Region::Model(e), version) {
             let object = Object {
@@ -206,6 +217,7 @@ fn feed_models(
                 placement,
                 foot: foot.to_array(),
                 pose,
+                belongs_to: crate::things::of_model(e, object, &parents),
             };
             feeder.feed(renderer, Region::Model(e), version, [object]);
             feeder.show(renderer, Region::Model(e), |_| occluder.0);

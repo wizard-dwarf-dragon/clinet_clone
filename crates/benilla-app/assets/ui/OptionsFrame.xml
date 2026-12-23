@@ -842,7 +842,6 @@
                         "How far grass and foliage swing in the wind. 100% is the standard sway; lower "
                         .. "is calmer, higher is a blustery day. Storms swing everything harder on top. "
                         .. "Grass still parts around characters the same way. Needs Foliage Wind on.",
-                    -- MONKEY (ao): what the contact shadows touch and what they spare.
                     -- GFX (foliage distance): the ground-clutter horizon.
                     FOLIAGE_DISTANCE =
                         "How far grass, reeds and small bushes are drawn. 70 yd is the original "
@@ -910,7 +909,6 @@
                 sunShadows = "Тени солнца и луны",
                 everyFrame = "Каждый кадр",
                 hz = "%d в секунду",
-                -- GFX (ssilvb)
                 -- GFX (auto-exposure)
                 autoExposure = "Автоэкспозиция",
                 autoExposureStrength = "Сила автоэкспозиции",

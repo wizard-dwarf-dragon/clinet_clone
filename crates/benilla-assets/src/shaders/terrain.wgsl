@@ -370,12 +370,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         }
     }
 
+    let face = scene::face_normal(dp1, dp2, n_lit);
     // `.x` the sun's visibility, `.y` the moon's: none where neither the shaded surface nor the wet
     // sheen's faces the body.
     var vis = vec2<f32>(0.0);
     if (scene::faces_body(n_shade) || scene::faces_body(n_lit)) {
-        vis = scene::sun_visibility(
-            in.world_position.xyz, scene::face_normal(dp1, dp2, n_lit));
+        vis = scene::sun_visibility(in.world_position.xyz, face);
     }
     if (par_on && vis.x > 0.0) {
         vis.x *= terrain_self_shadow(tr, relief.xy, duv1, duv2);
@@ -397,7 +397,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     e.cavity = par_occ;
     e.sun_vis = vis.x;
     e.moon_vis = vis.y;
-    e.sky_vis = scene::sky_visibility(in.world_position.xyz);
+    e.bounced = scene::bounced(in.world_position.xyz, face);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
     var tuned = scene::light_surface(e);
     // MONKEY (wet): the wet sheen, where the body in the sky reaches.

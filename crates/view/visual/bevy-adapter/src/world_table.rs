@@ -31,10 +31,12 @@ pub(crate) struct InstanceRow {
     pub bones: u32,
     /// How far a posed shape reaches from the object's place (yards).
     pub reach: f32,
-    pub unused: [u32; 2],
+    /// The thing it is a part of; 0 for none.
+    pub belongs_to: u32,
+    pub unused: u32,
 }
 
-/// A material's row: all the near map needs of it. All zero casts nothing.
+/// A material's row: all the near map and the rays need of it. All zero casts nothing.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MaterialRow {
@@ -44,6 +46,10 @@ pub(crate) struct MaterialRow {
     pub texture: u32,
     /// 1 where it sways in the wind, as leaves do.
     pub sways: u32,
+    /// 1 where its back is drawn as its front is.
+    pub two_sided: u32,
+    /// The share of red, green and blue light it sends back.
+    pub color: [f32; 3],
     pub unused: u32,
 }
 
@@ -184,6 +190,8 @@ fn row(m: &MaterialData) -> MaterialRow {
         },
         // Only leaves sway in their shadows: they are cutouts, all of them.
         sways: u32::from(casts == CUTOUT && m.wind == Wind::Tree),
+        two_sided: u32::from(m.two_sided),
+        color: m.average_color,
         unused: 0,
     }
 }
@@ -319,7 +327,8 @@ impl WorldTable {
                     first_row: d.pose.first_row,
                     bones: d.pose.bones,
                     reach: d.pose.reach,
-                    unused: [0; 2],
+                    belongs_to: d.belongs_to,
+                    unused: 0,
                 })
             }),
         }
@@ -350,6 +359,7 @@ mod tests {
                 placement: Placement::default(),
                 foot: [0.0; 3],
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .unwrap();
         (mesh, material, instance)
@@ -410,6 +420,7 @@ mod tests {
             placement: Placement::default(),
             foot: [0.0; 3],
             pose: Default::default(),
+            belongs_to: 0,
         };
         assert_eq!(t.create_instance(data), Err(CreateError::StaleMesh));
         assert_eq!(
@@ -459,9 +470,9 @@ mod tests {
         assert_eq!(of(Blend::Opaque, none).casts, SOLID);
         let card = of(Blend::Cutout, texture);
         assert_eq!((card.casts, card.texture, card.sways), (CUTOUT, 0, 1));
-        assert_eq!(of(Blend::Cutout, none), MaterialRow::default());
-        assert_eq!(of(Blend::Additive, texture), MaterialRow::default());
-        assert_eq!(of(Blend::Blended, texture), MaterialRow::default());
+        assert_eq!(of(Blend::Cutout, none).casts, 0);
+        assert_eq!(of(Blend::Additive, texture).casts, 0);
+        assert_eq!(of(Blend::Blended, texture).casts, 0);
     }
 
     #[test]
@@ -486,6 +497,7 @@ mod tests {
                 placement: Placement::default(),
                 foot: [0.0; 3],
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .unwrap();
         t.take_changes();

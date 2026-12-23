@@ -9,7 +9,6 @@ use formats::{LightCatalog, LiquidKind};
 
 mod blob; // the off-world light-blob builder (booth studio, body pane, glue scene)
 mod daynight; // the 1.12 day/night curves + their interp (the visible-sun table is sunrise/sunset data)
-mod eyes; // the Model's eyes: the colour of light the viewer is used to
 mod flicker; // MONKEY (flame flicker): the per-light fire wobble folded in at pack time
 mod global_light; // the one shared global-light storage buffer (replaces the per-material push)
 mod monkey_frame; // MONKEY (p0 MonkeyFrame): the programme's per-frame block after the point table
@@ -31,7 +30,6 @@ mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO inte
 pub use blob::LightBlob;
 // The two sun directions, read by the water's body optics (`benilla_water`).
 mod sky; // the Model's one sun and one moon, real lights through the air (step M4)
-pub use eyes::Eyes;
 pub use sky::{added_light, srgb_to_linear, Sky, SkyBody, SkyPath, ZoneSky};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
@@ -86,7 +84,8 @@ pub struct WowLighting {
     /// storm: the near veil in rain.
     pub(crate) fog_start: f32,
     pub(crate) fog_end: f32,
-    /// The interior fog triple (`DNState+0x80/84/88`): the scene fog lerped toward the claimed
+    /// The interior fog triple (`DNState+0x80/84/88`): the scene fog, in a room without
+    /// its storm and by the share of the sky's light a room gets, lerped toward the claimed
     /// WMO's MFOG by the 4 s [`WmoCrossfade`]. Only content tagged as in a room on the camera's
     /// portal chain reads it: the group's surfaces (`0x6b5190`) and liquid (`0x6b62e0`) and the M2s
     /// in it (`0x71c110`); terrain, ADT liquid, the sky and exterior groups keep the scene fog.
@@ -295,7 +294,6 @@ impl Plugin for LightingPlugin {
         configure_lighting_sets(app);
         app.init_resource::<WowLighting>()
             .init_resource::<Sky>()
-            .init_resource::<Eyes>()
             .init_resource::<DrySky>()
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()

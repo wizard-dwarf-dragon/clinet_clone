@@ -88,10 +88,21 @@ pub fn cube_view_projs(eye: Vec3) -> [Mat4; CUBE_FACES] {
 
 /// MODERN (lighting, step B2): marks a terrain cell entity as a shadow caster for light cubes,
 /// with its world bound (cells are meshed in absolute world space under an identity transform).
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone)]
 pub struct TorchTerrainCell {
     pub min: Vec3,
     pub max: Vec3,
+    pub chunks: Vec<GroundChunk>,
+}
+
+/// One chunk of a terrain cell: its part of the cell's mesh, and what the renderer is told of it.
+#[derive(Clone, Debug)]
+pub struct GroundChunk {
+    pub indices: Range<u32>,
+    pub min: Vec3,
+    pub max: Vec3,
+    /// The share of light it sends back.
+    pub average_color: [f32; 3],
 }
 
 /// The resident terrain cells as `(mesh, world min, world max)`, rebuilt in the main world only
@@ -166,12 +177,7 @@ fn region_box(draw: &GxCellDraw) -> (Vec3, Vec3) {
 
 impl CasterScene<'_> {
     fn regions(&self) -> impl Iterator<Item = &Arc<GxCellDraw>> {
-        self.gx.into_iter().flat_map(|gx| {
-            gx.cells
-                .values()
-                .chain(gx.wmos.values())
-                .chain(gx.props.values())
-        })
+        self.gx.into_iter().flat_map(GxWorld::regions)
     }
 
     /// Every mesh within `range` of `eye` a cube would draw: retained regions, then terrain cells.
@@ -326,6 +332,23 @@ fn caster_in_range(caster: &GxCasterItem, eye: Vec3, range: f32) -> bool {
                 range,
             )
         })
+}
+
+/// The piece of `draw` a lamp at `flame` stands in, by its place in it: the smallest whose own shape
+/// holds the flame, if one does.
+pub(super) fn piece_around(draw: &GxCellDraw, flame: Vec3) -> Option<usize> {
+    let (low, high) = region_box(draw);
+    if box_d2(low, high, flame) > 1.0 {
+        return None;
+    }
+    let size = |c: &GxCasterItem| caster_sphere(c).map_or(f32::INFINITY, |(_, radius)| radius);
+    (draw.casters.iter().enumerate())
+        .filter(|(_, c)| {
+            let (object, bound) = (&c.object, c.local_aabb.as_ref());
+            torch_object_is_emitter(object, &c.transform, bound, flame, None)
+        })
+        .min_by(|(_, a), (_, b)| size(a).total_cmp(&size(b)))
+        .map(|(i, _)| i)
 }
 
 /// An item's transformed bounding sphere `(world centre, radius)`, `None` when it has no bound.

@@ -326,12 +326,14 @@ fn gx_surface(albedo_g: vec3<f32>, in: GxVsOut, n: vec3<f32>, alpha: f32, cavity
     return s;
 }
 
-// MODERN (lighting): the light of a lit item, through the one law (`scene::light_surface`). `glow` is
+// MODERN (lighting): the light of a lit item, through the one law (`scene::light_surface`): `n` is
+// the bumped normal, `face` the triangle's own. `glow` is
 // light it sends itself (the SIDN glow).
 fn gx_lit(
     albedo_g: vec3<f32>,
     in: GxVsOut,
     n: vec3<f32>,
+    face: vec3<f32>,
     alpha: f32,
     cavity: f32,
     sun_vis: f32,
@@ -347,8 +349,7 @@ fn gx_lit(
     e.cavity = cavity;
     e.sun_vis = sun_vis;
     e.moon_vis = moon_vis;
-    e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u)
-        * scene::sky_visibility(in.world_position.xyz);
+    e.bounced = scene::bounced(in.world_position.xyz, face);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
     return scene::light_surface(e) + glow;
 }
@@ -491,9 +492,9 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     if ((in.word & sb::UNLIT) == 0u) {
         // None where the shaded surface does not face the body.
         vis = vec2<f32>(0.0);
+        let face = scene::face_normal(dpx, dpy, n_geo);
         if (scene::faces_body(n_lit)) {
-            vis = scene::sun_visibility(
-                in.world_position.xyz, scene::face_normal(dpx, dpy, n_geo));
+            vis = scene::sun_visibility(in.world_position.xyz, face);
         }
 #ifndef GX_CUTOUT
         // GFX (parallax self-shadow): the relief's own shade joins the sun's, wherever the sun lands
@@ -540,7 +541,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             // MONKEY (fix-wet): lit windows (BLOOM_WINDOW) are not darkened by rain either (row 17, M3b).
             select(1.0, 0.0, (in.word & (sb::INDOORS | sb::BLOOM_WINDOW)) != 0u) * wet_open,
             scene::settings());
-        rgb = gx_lit(wet.albedo, in, n_lit, gn.alpha, cavity, vis.x, vis.y,
+        rgb = gx_lit(wet.albedo, in, n_lit, face, gn.alpha, cavity, vis.x, vis.y,
             light_hook::emitted(albedo * sidn_e));
     }
     if (wet.boost > 0.0) {

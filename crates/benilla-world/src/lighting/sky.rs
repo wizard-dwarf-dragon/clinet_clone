@@ -111,7 +111,7 @@ pub struct SkyBody {
 pub struct Sky {
     pub sun: SkyBody,
     pub moon: SkyBody,
-    /// The sky's own light, linear (the zone's ambient of this moment, until W1).
+    /// The sky's own light, linear: [`SKY_SHARE`] of the zone's ambient of this moment, until W1.
     pub sky_light: [f32; 3],
     /// How far the eyes are used to the dark: 0 in full sunlight, 1 once the sun is down, by the
     /// share of its light that is gone (docs/architecture/fire-light.md).
@@ -148,6 +148,12 @@ impl ZoneSky {
 /// Hansen and Travis 1974, `0.008569 λ⁻⁴ (1 + 0.0113 λ⁻² + 0.00013 λ⁻⁴)`, λ in µm).
 pub const RAYLEIGH_DEPTH: [f32; 3] = [0.0411, 0.0973, 0.2427];
 
+/// The share of a zone's ambient light that is the sky's own. The game's one ambient colour stood for all
+/// light that does not come straight from a lamp or the sun, so for bounced light too, which rays now
+/// find (docs/architecture/bounced-light.md). How much of it was the sky is written nowhere, and what
+/// clean air scatters gives another share in every zone: this one was chosen by eye in the game.
+pub const SKY_SHARE: f32 = 0.25;
+
 /// The game minutes the sun's and the moon's strength are read at: noon and midnight.
 const NOON: f32 = 720.0;
 const MIDNIGHT: f32 = 0.0;
@@ -165,6 +171,18 @@ pub fn srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
             x / 12.92
         } else {
             ((x + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// [`srgb_to_linear`] the other way.
+pub(super) fn linear_to_srgb(c: [f32; 3]) -> [f32; 3] {
+    c.map(|x| {
+        let x = x.max(0.0);
+        if x <= 0.003_130_8 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
         }
     })
 }
@@ -252,7 +270,7 @@ impl Sky {
                 MOON_ANGULAR_SIZE_DEG,
                 above_the_air(zone.midnight, moon_at(MIDNIGHT)),
             ),
-            sky_light: srgb_to_linear(zone.ambient_now),
+            sky_light: srgb_to_linear(zone.ambient_now).map(|c| c * SKY_SHARE),
             dark_adapted: 1.0 - sunlight_left(sun_at(minute), sun_at(NOON)),
         }
     }
@@ -369,10 +387,10 @@ mod tests {
             "{:?}",
             at(MIDNIGHT).moon
         );
-        // And the sky's own light is the zone's ambient, made linear.
+        // And the sky's own light is its share of the zone's ambient, made linear.
         assert!(close(
             at(NOON).sky_light,
-            srgb_to_linear(z.ambient_now),
+            srgb_to_linear(z.ambient_now).map(|c| c * SKY_SHARE),
             1e-6
         ));
     }

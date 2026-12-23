@@ -23,7 +23,7 @@ pub enum OffWorldRegion {
     InstanceTint,
     /// The texture-animation delta rows (`mat_anim_table`); a zeroed region is the seed pose.
     MatAnim,
-    /// The world's MonkeyFrame rows 15..=18: normal maps, relief and the law's gains.
+    /// The world's MonkeyFrame rows 15..=17: normal maps and relief.
     SceneLaw,
 }
 

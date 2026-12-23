@@ -183,7 +183,7 @@ pub(crate) const TORCH_TABLE_BYTES: u64 = 16 + 48 * MAX_TORCH_MAPS as u64;
 /// Deliberately NOT written onto a WMO's authored MOLT fixtures. A MOLT light has no model of its
 /// own, and its placement identity is the BUILDING's — tagging it would exclude every wall, floor
 /// and pillar of the building from its own torch's map, i.e. delete the interior shadow lane.
-#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LightOwner {
     Placement {
         kind: ModelKind,
@@ -370,7 +370,7 @@ pub struct TorchShared<'w> {
     image: Option<Res<'w, TorchDepthImage>>,
     table: Option<Res<'w, SharedTorchBuffer>>,
     near: Option<Res<'w, bevy_adapter::NearMap>>,
-    sky: Option<Res<'w, bevy_adapter::SkyVisibility>>,
+    bounced: Option<Res<'w, bevy_adapter::BouncedLightSeen>>,
 }
 
 impl TorchShared<'_> {
@@ -381,7 +381,9 @@ impl TorchShared<'_> {
             table: self.table.as_ref()?.0.clone(),
             near_map: self.near.as_ref()?.depth.clone(),
             near_slices: self.near.as_ref()?.slices.clone(),
-            sky_seen: self.sky.as_ref()?.0.clone(),
+            bounced_seen: self.bounced.as_ref()?.light.clone(),
+            bounced_lean: self.bounced.as_ref()?.lean.clone(),
+            bounced_grid: self.bounced.as_ref()?.grid.clone(),
         })
     }
 }

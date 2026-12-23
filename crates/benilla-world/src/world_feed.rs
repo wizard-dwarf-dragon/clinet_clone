@@ -16,6 +16,7 @@ use crate::terrain_stream::ViewFocus;
 use crate::view::{ViewDistance, WorldCamera};
 use crate::wdl::WdlTile;
 use benilla_assets::coords::bevy_to_wow;
+use benilla_assets::AverageColors;
 
 /// A piece of the world that loads and goes as one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -51,6 +52,35 @@ pub(crate) fn version_of(mesh: AssetId<Mesh>) -> u64 {
     h.finish()
 }
 
+/// What the surfaces of the world send back of the light that falls on them.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SurfaceColors<'w> {
+    colors: Option<Res<'w, AverageColors>>,
+    server: Option<Res<'w, AssetServer>>,
+}
+
+impl SurfaceColors<'_> {
+    /// The share of light a surface with this record and texture sends back; `None` while its
+    /// texture has not loaded (nothing is drawn of it until then).
+    pub fn of(
+        &self,
+        record: &render_records::MaterialData,
+        texture: Option<AssetId<Image>>,
+    ) -> Option<[f32; 3]> {
+        const WHITE: [f32; 3] = [1.0; 3];
+        let cutout = record.blend == render_records::Blend::Cutout;
+        let known = |t| self.colors.as_ref()?.of(t, cutout);
+        let failed = |t| (self.server.as_ref()).is_some_and(|s| s.load_state(t).is_failed());
+        let average = match texture {
+            None => WHITE,
+            Some(t) => known(t).or_else(|| failed(t).then_some(WHITE))?,
+        };
+        // The tint multiplies the painted colour, so its light is multiplied by the tint's.
+        let tint = crate::lighting::srgb_to_linear(record.color_tint);
+        Some([0, 1, 2].map(|i| (average[i] * tint[i]).min(1.0)))
+    }
+}
+
 /// Unturned and unscaled, at `origin`.
 pub(crate) fn at(origin: Vec3) -> render_records::Placement {
     let mut place = render_records::Placement::default();
@@ -75,34 +105,50 @@ fn feed_ground(
         fed.ground.remove(&cell);
     }
     for (entity, mesh, cell) in &changed {
-        let bounds = render_records::Bounds {
-            min: cell.min.to_array(),
-            max: cell.max.to_array(),
-        };
         let version = version_of(mesh.id());
-        let ground = ground_object(mesh, bounds);
+        let chunks = cell.chunks.iter().map(|chunk| {
+            let bounds = render_records::Bounds {
+                min: chunk.min.to_array(),
+                max: chunk.max.to_array(),
+            };
+            ground_object(
+                mesh,
+                Some(chunk.indices.clone()),
+                bounds,
+                chunk.average_color,
+            )
+        });
         fed.feeder
-            .feed(renderer, Region::Ground(entity), version, [ground]);
+            .feed(renderer, Region::Ground(entity), version, chunks);
         let middle = bevy_to_wow(0.5 * (cell.min + cell.max));
         fed.ground
             .insert(entity, formats::world_to_tile(middle[0], middle[1]));
     }
 }
 
-/// A piece of ground, whose mesh is in world coordinates.
-fn ground_object(mesh: &Mesh3d, bounds: render_records::Bounds) -> Object {
+/// A piece of ground, all or a part of a mesh in world coordinates.
+fn ground_object(
+    mesh: &Mesh3d,
+    indices: Option<std::ops::Range<u32>>,
+    bounds: render_records::Bounds,
+    average_color: [f32; 3],
+) -> Object {
     Object {
         mesh: renderer::MeshData {
             shared: mesh.0.clone(),
-            indices: None,
+            indices,
             bounds,
             bones: None,
         },
-        material: render_records::MaterialData::default(),
+        material: render_records::MaterialData {
+            average_color,
+            ..Default::default()
+        },
         cutout: None,
         placement: render_records::Placement::default(),
         foot: [0.0; 3],
         pose: Default::default(),
+        belongs_to: 0,
     }
 }
 
@@ -126,8 +172,9 @@ fn feed_far_ground(
         if detailed.contains(&far.tile) {
             fed.feeder.release(renderer, region);
         } else if !fed.feeder.has(region, version) {
-            fed.feeder
-                .feed(renderer, region, version, [ground_object(mesh, far.bounds)]);
+            let color = benilla_assets::unknown_ground_color();
+            let ground = ground_object(mesh, None, far.bounds, color);
+            fed.feeder.feed(renderer, region, version, [ground]);
         }
     }
 }
@@ -194,6 +241,7 @@ impl Plugin for WorldFeedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::model_render::feed::ModelFeedPlugin)
             .init_resource::<WorldFed>()
+            .init_resource::<crate::things::LampThings>()
             .configure_sets(
                 PostUpdate,
                 (

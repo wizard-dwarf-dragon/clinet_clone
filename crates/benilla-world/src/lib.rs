@@ -213,6 +213,7 @@ pub mod surface;
 pub mod sys_timing;
 pub mod terrain_stream;
 pub mod tex_filter_live;
+mod things;
 pub mod thread_qos;
 pub mod view;
 pub mod vis_chain;

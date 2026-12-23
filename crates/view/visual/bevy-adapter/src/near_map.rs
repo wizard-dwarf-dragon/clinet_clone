@@ -15,9 +15,9 @@ use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::RenderDevice;
 use render_records::WindState;
 
+use crate::eye::{Eye, EyePictures, FACING};
 use crate::near_slices::{Body, Quality, Slice, MARGIN, PICTURE_TEXELS, SLICES};
 use crate::picker::EYE_LIST;
-use crate::sky_visibility::Eye;
 
 pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -46,15 +46,15 @@ pub(crate) struct Shown {
     pub used: f32,
     /// Bit `i`: slice `i` has movers drawn on top, in layer `SLICES + i`.
     pub movers: u32,
-    /// The part of the sky visibility's picture in use, in texels.
-    pub sky_used: [f32; 2],
+    /// The part of the bounced light's pictures in use, in texels.
+    pub seen_used: [f32; 2],
     /// The frame's wind: the one copy on the graphics card, for the leaves and grass in the picture
     /// and for the leaves' shadows.
     pub wind: Wind,
-    /// From a place measured from the eye to the camera's picture (`sky_visibility.rs`).
+    /// From a place measured from the eye to the camera's picture (`eye.rs`).
     pub eye_clip: [[f32; 4]; 4],
-    /// 0: nobody asked how much of the sky is seen, and every point sees all of it.
-    pub sky_asked: u32,
+    /// 0: the bounced light was not found, and every point gets the open sky's.
+    pub bounced: u32,
     pub unused: [u32; 3],
 }
 
@@ -116,13 +116,13 @@ impl Shown {
         }
     }
 
-    /// The same, with where the camera's own picture is asked for it.
-    pub fn seen_by(self, eye: Option<&Eye>) -> Self {
+    /// The same, with the camera's own picture, and whether the bounced light on it was found.
+    pub fn seen_by(self, eye: Option<&Eye>, bounced: bool) -> Self {
         let Some(eye) = eye else { return self };
         Self {
             eye_clip: eye.clip().to_cols_array_2d(),
-            sky_used: eye.used(),
-            sky_asked: 1,
+            seen_used: eye.used().map(|n| n as f32),
+            bounced: bounced.into(),
             ..self
         }
     }
@@ -221,6 +221,8 @@ pub(crate) struct Lists<'a> {
 /// Where a list is drawn: a picture, the texels of it in use, and whether it is wiped first.
 struct Target<'a> {
     view: &'a wgpu::TextureView,
+    /// Which way each surface looks, in the camera's pictures alone.
+    facing: Option<&'a wgpu::TextureView>,
     used: [f32; 2],
     clear: bool,
 }
@@ -230,7 +232,8 @@ pub(crate) struct NearMapPass {
     shader: wgpu::ShaderModule,
     slice_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
-    pipelines: HashMap<Lie, wgpu::RenderPipeline>,
+    /// By how the vertices lie, and whether it is for the camera's pictures.
+    pipelines: HashMap<(Lie, bool), wgpu::RenderPipeline>,
     /// `None` where the card cannot choose among many textures while it follows a list.
     cutouts: Option<Cutouts>,
     /// Each slice's own number, as its draws read it.
@@ -347,6 +350,19 @@ impl NearMapPass {
         self.counted = false;
     }
 
+    /// Puts the world table's textures, by row, in the one list cutouts are cut to.
+    pub fn bind_textures(&mut self, textures: Vec<Option<Sampled>>, device: &wgpu::Device) {
+        if let Some(cutouts) = &mut self.cutouts {
+            cutouts.bind(textures, &self.slice_layout, device);
+        }
+    }
+
+    /// That list, for the rays, which cut leaves to the same shapes.
+    pub fn textures(&self) -> Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)> {
+        let cutouts = self.cutouts.as_ref()?;
+        Some((&cutouts.textures_layout, cutouts.group.as_ref()?))
+    }
+
     /// Draws the still things of each slice of `picture` in `redraw` (bit `i` for slice `i`) into
     /// its kept picture; then, for each slice in `movers`, copies the kept picture to the shown one and
     /// draws the movers on top. `textures` are the world
@@ -366,24 +382,16 @@ impl NearMapPass {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) -> wgpu::BindGroup {
-        if let Some(cutouts) = &mut self.cutouts {
-            cutouts.bind(textures, &self.slice_layout, device);
-        }
+        self.bind_textures(textures, device);
         for part in parts.iter().filter(|p| p.room > 0) {
-            match &mut self.cutouts {
-                Some(c) if part.cutouts => {
-                    if !c.pipelines.contains_key(&part.lie) {
-                        let made = pipeline(&self.shader, &c.layout, part.lie, true, device);
-                        c.pipelines.insert(part.lie, made);
-                    }
-                }
-                _ if part.cutouts => {}
-                _ => {
-                    if !self.pipelines.contains_key(&part.lie) {
-                        let made = pipeline(&self.shader, &self.layout, part.lie, false, device);
-                        self.pipelines.insert(part.lie, made);
-                    }
-                }
+            for kind in [(part.lie, false), (part.lie, true)] {
+                let (held, layout) = match &mut self.cutouts {
+                    Some(c) if part.cutouts => (&mut c.pipelines, &c.layout),
+                    _ if part.cutouts => continue,
+                    _ => (&mut self.pipelines, &self.layout),
+                };
+                held.entry(kind)
+                    .or_insert_with(|| pipeline(&self.shader, layout, kind, part.cutouts, device));
             }
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -421,6 +429,7 @@ impl NearMapPass {
         for slice in (0..SLICES as u32).filter(|i| redraw & (1 << i) != 0) {
             let to = Target {
                 view: &layer_view(picture, slice),
+                facing: None,
                 used: [used, used],
                 clear: true,
             };
@@ -443,6 +452,7 @@ impl NearMapPass {
             encoder.copy_texture_to_texture(layer(slice), layer(shown), size);
             let to = Target {
                 view: &layer_view(picture, shown),
+                facing: None,
                 used: [used, used],
                 clear: false,
             };
@@ -451,19 +461,20 @@ impl NearMapPass {
         group
     }
 
-    /// Draws the depth of what the camera sees into the first `used` texels of `view`; `group` is
+    /// Draws what the camera sees into the first `used` texels of `eye`; `group` is
     /// what [`Self::encode`] returned this frame.
     pub fn draw_eye(
         &self,
         lists: &Lists,
         parts: &[PartDraws],
         group: &wgpu::BindGroup,
-        view: &wgpu::TextureView,
+        eye: &EyePictures,
         used: [f32; 2],
         encoder: &mut wgpu::CommandEncoder,
     ) {
         let to = Target {
-            view,
+            view: &eye.depth_view,
+            facing: Some(&eye.facing_view),
             used,
             clear: true,
         };
@@ -488,8 +499,22 @@ impl NearMapPass {
         } else {
             wgpu::LoadOp::Load
         };
+        let facing: Vec<_> = (to.facing.iter())
+            .map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            })
+            .collect();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("near_map"),
+            color_attachments: &facing,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: to.view,
                 depth_ops: Some(wgpu::Operations {
@@ -514,10 +539,10 @@ impl NearMapPass {
                 else {
                     continue;
                 };
-                pass.set_pipeline(&cutouts.pipelines[&block.lie]);
+                pass.set_pipeline(&cutouts.pipelines[&(block.lie, to.facing.is_some())]);
                 pass.set_bind_group(1, textures, &[]);
             } else {
-                pass.set_pipeline(&self.pipelines[&block.lie]);
+                pass.set_pipeline(&self.pipelines[&(block.lie, to.facing.is_some())]);
             }
             pass.set_vertex_buffer(0, block.vertices.slice(..));
             pass.set_index_buffer(block.indices.slice(..), block.lie.indices);
@@ -555,11 +580,11 @@ fn without_cutouts(text: &str) -> String {
 }
 
 /// The program that draws shapes lying in memory as `lie`: solid ones by their depth alone, cutouts
-/// through their texture.
+/// through their texture. For the camera (`eye`) it also writes which way they look.
 fn pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    lie: Lie,
+    (lie, eye): (Lie, bool),
     cutouts: bool,
     device: &wgpu::Device,
 ) -> wgpu::RenderPipeline {
@@ -594,11 +619,13 @@ fn pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(match (cutouts, lie.bones.is_some()) {
-                (false, false) => "vertex",
-                (false, true) => "posed_vertex",
-                (true, false) => "card_vertex",
-                (true, true) => "posed_card_vertex",
+            entry_point: Some(match (cutouts, lie.bones.is_some(), eye) {
+                (false, false, false) => "vertex",
+                (false, true, false) => "posed_vertex",
+                (false, false, true) => "eye_vertex",
+                (false, true, true) => "posed_eye_vertex",
+                (true, false, _) => "card_vertex",
+                (true, true, _) => "posed_card_vertex",
             }),
             compilation_options: Default::default(),
             buffers: &[wgpu::VertexBufferLayout {
@@ -620,16 +647,26 @@ fn pipeline(
             bias: wgpu::DepthBiasState::default(),
         }),
         multisample: Default::default(),
-        fragment: cutouts.then_some(wgpu::FragmentState {
+        fragment: (cutouts || eye).then_some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("card_fragment"),
+            entry_point: Some(match (cutouts, eye) {
+                (true, false) => "card_fragment",
+                (true, true) => "eye_card_fragment",
+                (false, _) => "eye_fragment",
+            }),
             compilation_options: Default::default(),
-            targets: &[],
+            targets: if eye { &[Some(FACING_TARGET)] } else { &[] },
         }),
         multiview: None,
         cache: None,
     })
 }
+
+const FACING_TARGET: wgpu::ColorTargetState = wgpu::ColorTargetState {
+    format: FACING,
+    blend: None,
+    write_mask: wgpu::ColorWrites::ALL,
+};
 
 /// A texture on the graphics card, and the way it is read.
 pub(crate) type Sampled = (wgpu::TextureView, wgpu::Sampler);
@@ -643,7 +680,8 @@ struct Cutouts {
     room: u32,
     textures_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
-    pipelines: HashMap<Lie, wgpu::RenderPipeline>,
+    /// By how the vertices lie, and whether it is for the camera's pictures.
+    pipelines: HashMap<(Lie, bool), wgpu::RenderPipeline>,
     /// The textures in the list, by row, and the list.
     bound: Vec<Option<Sampled>>,
     group: Option<wgpu::BindGroup>,
@@ -710,7 +748,7 @@ impl Cutouts {
     fn textures_layout(room: u32, device: &wgpu::Device) -> wgpu::BindGroupLayout {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty,
             count: std::num::NonZeroU32::new(room),
         };

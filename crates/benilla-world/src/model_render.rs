@@ -229,7 +229,9 @@ pub fn model_material(
                 scene_shadow_table: torch.table.clone(),
                 scene_near_map: torch.near_map.clone(),
                 scene_near_slices: torch.near_slices.clone(),
-                scene_sky_seen: torch.sky_seen.clone(),
+                scene_bounced_seen: torch.bounced_seen.clone(),
+                scene_bounced_lean: torch.bounced_lean.clone(),
+                scene_bounced_grid: torch.bounced_grid.clone(),
             },
         },
     );
@@ -332,7 +334,9 @@ pub fn zfill_material(
                 scene_shadow_table: torch.table.clone(),
                 scene_near_map: torch.near_map.clone(),
                 scene_near_slices: torch.near_slices.clone(),
-                scene_sky_seen: torch.sky_seen.clone(),
+                scene_bounced_seen: torch.bounced_seen.clone(),
+                scene_bounced_lean: torch.bounced_lean.clone(),
+                scene_bounced_grid: torch.bounced_grid.clone(),
             },
         },
     );

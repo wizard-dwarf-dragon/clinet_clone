@@ -5,13 +5,14 @@
 
 use std::time::Instant;
 
-use benilla_assets::{chunks_to_mesh, AdtTile};
+use benilla_assets::{chunks_to_mesh, AdtTile, ChunkShading};
 use bevy::mesh::Mesh;
 use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::Mesh3d;
 use bevy::prelude::*;
 
 use super::TerrainStreamer;
+use crate::static_gx::GroundChunk;
 
 /// Chunks furnished per frame while live (four cells): a chunk's mesh costs ~70 µs from asset add
 /// to upload, so ~4.5 ms a frame.
@@ -111,6 +112,7 @@ pub(super) fn furnish_tile_cells(
                     cell.insert(crate::static_gx::TorchTerrainCell {
                         min: c - h,
                         max: c + h,
+                        chunks: chunks_of(&parts),
                     });
                 }
             });
@@ -121,6 +123,30 @@ pub(super) fn furnish_tile_cells(
     }
     activity.cells_spawned += built as u32;
     activity.furnish_ms += t0.elapsed().as_secs_f32() * 1000.0;
+}
+
+/// The chunks of a cell whose mesh [`chunks_to_mesh`] made of `parts`: one after another in it,
+/// without those that are all hole.
+fn chunks_of(parts: &[(&formats::ChunkMesh, &ChunkShading)]) -> Vec<GroundChunk> {
+    let mut start = 0;
+    (parts.iter())
+        .filter(|(chunk, _)| chunk.indices.len() >= 3)
+        .map(|(chunk, shading)| {
+            let end = start + chunk.indices.len() as u32;
+            let none = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            let (min, max) = (chunk.positions.iter())
+                .map(|p| benilla_assets::coords::wow_to_bevy(*p))
+                .fold(none, |(low, high), p| (low.min(p), high.max(p)));
+            let indices = start..end;
+            start = end;
+            GroundChunk {
+                indices,
+                min,
+                max,
+                average_color: shading.average_color,
+            }
+        })
+        .collect()
 }
 
 /// `WOW_NO_TILE_CELLS=1` furnishes no cell entities (a dev measurement switch).

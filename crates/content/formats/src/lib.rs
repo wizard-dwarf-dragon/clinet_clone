@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use dbc::{DbcParser, FieldType, Schema, SchemaField};
 
 /// The BLP texel forms, re-exported for [`BlpMipChain::texels`].
-pub use blp::BlpTexels;
+pub use blp::{decode_level as decode_texels, BlpTexels};
 
 mod chain;
 pub use chain::{Chain, ChainEntry};

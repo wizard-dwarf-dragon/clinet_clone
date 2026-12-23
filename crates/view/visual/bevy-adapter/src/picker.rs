@@ -26,14 +26,18 @@ use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
-use render_records::{CameraView, FrameWeather};
+use render_records::{CameraView, FrameWeather, SkySource};
 use renderer::{BonesData, CallCounts, MeshData, Meter, TextureData};
 
+use crate::bounced_light::{BouncedLight, BouncedLightSeen, Look, Sources};
+use crate::eye::{Eye, EyePictures};
 use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
 use crate::near_slices::{self, Body, Extent, Quality, Region, Slice, SliceKeeper, SLICES};
-use crate::sky_visibility::{Eye, SkyVisibility, SkyVisibilityPass};
 use crate::world_table::{Changes, Held, InstanceRow, MaterialRow, CUTOUT};
 use crate::{Inbox, SceneLight};
+use ray_world::RayWorld;
+
+pub(crate) mod ray_world;
 
 /// A mesh's row on the graphics card. No indices: nothing to draw (yet).
 #[repr(C)]
@@ -45,7 +49,8 @@ struct MeshRow {
     index_count: u32,
     base_vertex: i32,
     block: u32,
-    unused: [u32; 2],
+    vertex_count: u32,
+    unused: u32,
 }
 
 /// What the picker is asked, in a frame that draws a slice again.
@@ -89,6 +94,7 @@ struct Place {
     base_vertex: u32,
     first_index: u32,
     index_count: u32,
+    vertex_count: u32,
     lie: Lie,
 }
 
@@ -209,6 +215,8 @@ struct Table {
     bones: Option<Buffer>,
     /// The farthest the wind carries a leaf now (yards); 0 while leaves hang still.
     sway: f32,
+    /// The rows whose object changed, or whose shape arrived, since the ray world last asked.
+    touched: BTreeSet<u32>,
 }
 
 /// A mover that has not moved for this long (seconds) is still again, and goes into the kept picture.
@@ -236,6 +244,7 @@ impl Default for Table {
             posed: BTreeSet::new(),
             bones: None,
             sway: 0.0,
+            touched: BTreeSet::new(),
         }
     }
 }
@@ -250,6 +259,7 @@ impl Table {
             put(&mut self.textures, i, texture.map(|t| (t, false)));
         }
         let touched: Vec<u32> = changes.instances.iter().map(|(i, _)| *i).collect();
+        self.touched.extend(&touched);
         // An object whose place alone changed is a mover: it leaves the kept picture once, and is
         // then drawn on top of it each frame. A mover's changes touch no kept picture.
         let mut movers = BTreeSet::new();
@@ -343,6 +353,11 @@ impl Table {
             }
             self.instances.set(i, row);
         }
+        if !materials.is_empty() {
+            let rows = self.instances.rows.iter().enumerate();
+            let users = rows.filter(|(_, row)| materials.contains(&row.material));
+            self.touched.extend(users.map(|(i, _)| i as u32));
+        }
         // A material that now casts, or casts no more, changes what its users draw.
         self.note_users(|row| materials.contains(&row.material));
         for i in touched {
@@ -360,6 +375,13 @@ impl Table {
         (self.surfaces.get(row.material as usize))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The objects that stop light now: each must be in the ray world, or be known not to be yet.
+    fn stopping_light(&self) -> usize {
+        (self.instances.rows.iter())
+            .filter(|r| r.visible == 1 && self.surface(r).casts != 0)
+            .count()
     }
 
     /// Whether the wind moves an object now, which makes it a mover.
@@ -558,12 +580,16 @@ impl Table {
                     index_count: part.end.min(p.index_count).saturating_sub(part.start),
                     base_vertex: p.base_vertex as i32,
                     block,
-                    unused: [0; 2],
+                    vertex_count: p.vertex_count,
+                    unused: 0,
                 },
             );
         }
         // Their objects now draw.
         if !shown.is_empty() {
+            let rows = self.instances.rows.iter().enumerate();
+            let users = rows.filter(|(_, row)| shown.contains(&row.mesh));
+            self.touched.extend(users.map(|(i, _)| i as u32));
             self.note_users(|row| shown.contains(&row.mesh));
         }
         if std::mem::take(&mut self.stale) {
@@ -845,8 +871,16 @@ pub(crate) struct GpuWorld {
     table: Table,
     picker: Option<Picker>,
     near_map: Option<NearMapPass>,
-    sky: Option<SkyVisibilityPass>,
-    /// The camera, while it is asked how much of the sky is seen from its picture.
+    /// `None` where the graphics card cannot trace rays.
+    rays: Option<RayWorld>,
+    bounced: Option<BouncedLight>,
+    /// This frame's light, as the rays use it.
+    sources: Sources,
+    /// When the last frame's bounced light was found, on the adapter's clock.
+    bounced_at: f64,
+    /// The world as the camera sees it.
+    eye_pictures: Option<EyePictures>,
+    /// The camera, while it has a picture.
     looking: Option<Eye>,
     /// The graphics card cannot draw the near map, and it has been said.
     cannot: bool,
@@ -932,7 +966,11 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             table: Table::default(),
             picker: None,
             near_map: None,
-            sky: None,
+            rays: None,
+            bounced: None,
+            sources: Sources::default(),
+            bounced_at: 0.0,
+            eye_pictures: None,
             looking: None,
             cannot: false,
             too_many: false,
@@ -953,9 +991,10 @@ pub(crate) fn build(app: &mut App, inbox: Inbox, meter: Option<Meter>) {
             (
                 take_changes,
                 extract_resource::<NearMap>,
-                extract_resource::<SkyVisibility>,
+                extract_resource::<BouncedLightSeen>,
             ),
         )
+        .add_systems(bevy::render::RenderStartup, ready_for_rays)
         .add_systems(Render, pick.in_set(RenderSystems::PrepareResources));
     build_graph(app);
 }
@@ -977,6 +1016,19 @@ fn build_graph(app: &mut App) {
     graph.add_node_edge(NearMapLabel, bevy::render::graph::CameraDriverLabel);
 }
 
+/// Makes the ray world, and asks for the world's vertices to be kept where rays can read them. It runs
+/// before the first of them is sent to the graphics card.
+fn ready_for_rays(
+    mut world: ResMut<GpuWorld>,
+    mut allocator: ResMut<MeshAllocator>,
+    device: Res<RenderDevice>,
+) {
+    world.rays = RayWorld::new(device.wgpu_device());
+    if world.rays.is_some() {
+        allocator.extra_buffer_usages |= RayWorld::memory_needs();
+    }
+}
+
 /// What the interface's counts say the table holds.
 fn expected(c: &CallCounts) -> Held {
     Held {
@@ -996,6 +1048,18 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
         (changes, p.world.held(), p.view.take(), p.weather.take())
     });
     w.weather = weather.unwrap_or(w.weather);
+    // Before this frame's changes: the rays have taken in all that came before them.
+    if w.readout && w.frame.is_multiple_of(READOUT_FRAMES) {
+        if let Some(rays) = &w.rays {
+            let (found, stopping) = (rays.standing(), w.table.stopping_light());
+            let sum = found.there + found.waiting + found.far;
+            info!(
+                "ray world: {found:?}, {} with the {stopping} objects that stop light; {} triangles",
+                if sum == stopping { "adds up" } else { "DOES NOT add up" },
+                rays.triangles(),
+            );
+        }
+    }
     w.table.set_sway(widest_sway(w.weather.wind.leaf_sway));
     let now = w.clock.elapsed().as_secs_f64();
     w.table.apply(changes, now);
@@ -1003,8 +1067,17 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
     let light = &scene.frame;
     w.body =
         near_slices::body_up(&light.sun, &light.moon).map(|now| near_slices::steady(w.body, now));
+    let sent = |s: &SkySource| Vec3::from_array(s.colour) * s.strength;
+    w.sources = Sources {
+        sky: Vec3::from_array(light.sky),
+        body: near_slices::body_up(&light.sun, &light.moon).map(|(which, toward)| match which {
+            Body::Sun => (toward, sent(&light.sun)),
+            Body::Moon => (toward, sent(&light.moon)),
+        }),
+        lamps: scene.table.as_slice().to_vec(),
+    };
     w.eye = view.as_ref().map_or(w.eye, |v| v.position);
-    w.looking = view.and_then(|v| Eye::of(v, light.sky_visibility));
+    w.looking = view.and_then(Eye::of);
     w.wanted = view.zip(w.body).map(|(view, (body, toward))| Wanted {
         view,
         body,
@@ -1083,7 +1156,7 @@ fn pick(
     images: Res<RenderAssets<GpuImage>>,
     // Required: without it no surface is drawn right, so a lost hand-over must not pass silently.
     map: Res<NearMap>,
-    sky: Res<SkyVisibility>,
+    seen: Res<BouncedLightSeen>,
     work: Res<NearMapWork>,
 ) {
     let w = &mut *world;
@@ -1124,6 +1197,7 @@ fn pick(
             base_vertex: allocator.mesh_vertex_slice(&id)?.range.start,
             first_index: allocator.mesh_index_slice(&id)?.range.start,
             index_count: count,
+            vertex_count: allocator.mesh_vertex_slice(&id)?.range.len() as u32,
             lie,
         })
     });
@@ -1147,8 +1221,8 @@ fn pick(
         w.picture = Some(texture.clone());
         w.keeper.forget();
     }
-    let sky = images.get(&sky.0);
-    let looking = w.looking.filter(|_| sky.is_some());
+    let lit = images.get(&seen.light).zip(images.get(&seen.lean));
+    let looking = w.looking.filter(|_| w.rays.is_some() && lit.is_some());
     // The slices to draw, those with movers on top, and what the shaders are told of them. With no body
     // up there are none.
     let (slices, redraw, movers, shown, texels) = if let Some(wanted) = &w.wanted {
@@ -1188,6 +1262,9 @@ fn pick(
         &queue,
         &mut encoder,
     ) {
+        if let Some(rays) = &mut w.rays {
+            rays.let_go(&mut w.table);
+        }
         w.keeper.forget();
         say(&nothing);
         return;
@@ -1197,7 +1274,6 @@ fn pick(
         .then(|| copy_counts(picker, w.table.parts(), gpu, &mut encoder))
         .flatten();
     done.push(("world_table_picker", encoder.finish()));
-    say(&shown.seen_by(looking.as_ref()));
     let (parts, all_found) = w.table.part_draws(|mesh| {
         Some((
             allocator.mesh_vertex_slice(&mesh)?.buffer.deref().clone(),
@@ -1218,6 +1294,7 @@ fn pick(
             ))
         })
         .collect();
+    let mut bounced = false;
     if let Some(lists) = picker.lists(&w.table) {
         let mut encoder = encoder_for("near_map");
         let group = near_map.encode(
@@ -1233,21 +1310,61 @@ fn pick(
             &mut encoder,
         );
         done.push(("near_map", encoder.finish()));
-        if let (Some(eye), Some(answer)) = (&looking, sky) {
-            let mut encoder = encoder_for("sky_visibility");
-            let pass = w.sky.get_or_insert_with(|| SkyVisibilityPass::new(gpu));
+        let pictures = &*(w.eye_pictures).get_or_insert_with(|| EyePictures::new(gpu));
+        if let Some(eye) = &looking {
+            let mut encoder = encoder_for("eye_depth");
             near_map.draw_eye(
                 &lists,
                 &parts,
                 &group,
-                &pass.eye_depth,
-                eye.used(),
+                pictures,
+                eye.used().map(|n| n as f32),
                 &mut encoder,
             );
-            pass.encode(eye, &answer.texture_view, gpu, &queue, &mut encoder);
-            done.push(("sky_visibility", encoder.finish()));
+            done.push(("eye_depth", encoder.finish()));
+        }
+        if let Some(rays) = &mut w.rays {
+            let mut encoder = encoder_for("ray_world");
+            let memory = |mesh: AssetId<Mesh>| {
+                Some((
+                    allocator.mesh_vertex_slice(&mesh)?.buffer.deref().clone(),
+                    allocator.mesh_index_slice(&mesh)?.buffer.deref().clone(),
+                ))
+            };
+            let eye = Vec3::from_array(w.eye);
+            let world = rays.encode(&mut w.table, eye, memory, gpu, &queue, &mut encoder);
+            done.push(("ray_world", encoder.finish()));
+            if let (Some(world), Some(textures)) = (world, near_map.textures()) {
+                let mut encoder = encoder_for("bounced_light");
+                let at = w.clock.elapsed().as_secs_f64();
+                let passed = (at - std::mem::replace(&mut w.bounced_at, at)) as f32;
+                let look = looking.zip(lit).map(|(eye, (light, lean))| Look {
+                    view: eye.view,
+                    eye_depth: &pictures.depth_view,
+                    eye_facing: &pictures.facing_view,
+                    size: eye.used(),
+                    light: &light.texture_view,
+                    lean: &lean.texture_view,
+                });
+                let made = || BouncedLight::new(gpu, seen.grid.deref().clone());
+                (w.bounced.get_or_insert_with(made)).encode(
+                    rays,
+                    &world,
+                    textures,
+                    eye,
+                    &w.sources,
+                    passed,
+                    look.as_ref(),
+                    gpu,
+                    &queue,
+                    &mut encoder,
+                );
+                done.push(("bounced_light", encoder.finish()));
+                bounced = look.is_some();
+            }
         }
     }
+    say(&shown.seen_by(looking.as_ref(), bounced));
     if let Ok(mut work) = work.0.lock() {
         *work = done;
     }

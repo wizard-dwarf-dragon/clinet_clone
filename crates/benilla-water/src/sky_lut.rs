@@ -437,6 +437,6 @@ mod tests {
         let law =
             "select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045))";
         assert!(include_str!("shaders/sky_lut.wgsl").contains(law));
-        assert!(include_str!("../../benilla-assets/src/shaders/light_hook.wgsl").contains(law));
+        assert!(include_str!("../../view/visual/bevy-adapter/src/light_hook.wgsl").contains(law));
     }
 }

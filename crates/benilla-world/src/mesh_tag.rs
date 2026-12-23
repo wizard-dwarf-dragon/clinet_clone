@@ -13,12 +13,7 @@
 //!   owns a rider slot and takes the tint and the straddle waterline through its `ParentModel`
 //!   chain. Written once at spawn ([`rig_bits`]) and carried by every writer but [`with_rig`].
 //!   11 bits ⇔ [`MAX_RIG_SLOTS`] concurrent instances.
-//! - Lane weight (bits 15..=18, [`LANE_MAX`] steps) under the indoor bit (bit 14,
-//!   [`INDOOR_BIT`]): the classifier's verdict that an entity stands in a WMO room
-//!   (`crate::interior`), and the crossfade weight it ramps over ~half a second as the anchor
-//!   crosses a portal. The shader reads the weight only under the bit. Authored indoor surfaces
-//!   (interior WMO groups, interior MODD props) say so through their material instead.
-//! - Bits 6..=13: free.
+//! - Bits 6..=18: free.
 //! - Alpha (bits 0..=5): the fade alpha as a 6-bit fraction (`63` = opaque), multiplying the
 //!   cutout alpha. A whole payload of `0` is the untagged, opaque sentinel, so the alpha field is
 //!   never legitimately `0`: a true zero alpha writes `1` (≈0, invisible) instead ([`alpha_bits`]).
@@ -41,15 +36,6 @@ pub(crate) const INTERIOR_FOG_BIT: u32 = 0x4000_0000;
 /// Bits 0..=5: the fade alpha as a 6-bit fraction (`63` = opaque).
 const ALPHA_MASK: u32 = 0x0000_003f;
 const ALPHA_MAX: f32 = 63.0;
-/// Bit 14: the classifier's indoor verdict for an entity part (see the module doc).
-pub(crate) const INDOOR_BIT: u32 = 0x0000_4000;
-/// Bits 15..=18: the indoor crossfade weight, `0` (outdoors) … [`LANE_MAX`] (fully indoors),
-/// meaningful only under [`INDOOR_BIT`]. 16 steps is past perceptual for a half-second ramp.
-const LANE_MASK: u32 = 0x0007_8000;
-const LANE_SHIFT: u32 = 15;
-/// The saturated lane weight — the quantization step count the ramp's owner
-/// (`crate::interior::InteriorAnchor`) rounds its `0..=1` fraction onto.
-pub(crate) const LANE_MAX: u8 = 15;
 /// Bits 19..=29: the rig slot, `0` for none.
 const RIG_MASK: u32 = 0x3ff8_0000;
 const RIG_SHIFT: u32 = 19;
@@ -66,7 +52,7 @@ pub(crate) fn interior_prop_tag() -> u32 {
 }
 
 /// The alpha field a whole-payload rewrite carries, the untagged `0` (which [`alpha_bits`] never
-/// writes) made opaque: it lets the classifier re-lane a part mid-fade.
+/// writes) made opaque: it lets the classifier rewrite a part mid-fade.
 fn carried_alpha(tag: u32) -> u32 {
     match tag & ALPHA_MASK {
         0 => ALPHA_MASK,
@@ -74,28 +60,14 @@ fn carried_alpha(tag: u32) -> u32 {
     }
 }
 
-/// Rewrites a tag as outdoors, keeping the rig and alpha fields: the classifier's outdoor verdict.
-/// Clears the indoor bit, its weight and the fog flag.
-pub(crate) fn with_outdoor(tag: u32) -> u32 {
-    (tag & RIG_MASK) | carried_alpha(tag)
-}
-
-/// Rewrites a tag as indoors at crossfade weight `lane`, keeping the rig and alpha fields: the
-/// classifier's indoor verdict, and every write while the anchor's crossfade is still in motion
-/// in either direction. `lane` saturates at [`LANE_MAX`] rather than wrapping. The fog flag is
-/// left to [`with_interior_fog`].
-pub(crate) fn with_indoor(tag: u32, lane: u8) -> u32 {
-    with_outdoor(tag) | INDOOR_BIT | (u32::from(lane.min(LANE_MAX)) << LANE_SHIFT)
-}
-
-/// Read back the lane weight (`0`..=[`LANE_MAX`]): the probe readout and the tests.
-pub(crate) fn lane_of(tag: u32) -> u8 {
-    ((tag & LANE_MASK) >> LANE_SHIFT) as u8
+/// Rewrites a tag for the classifier's verdict: the rig and alpha fields stay, and the part is fogged as
+/// the room it stands in (`fog`) or as the scene.
+pub(crate) fn with_verdict(tag: u32, fog: bool) -> u32 {
+    with_interior_fog((tag & RIG_MASK) | carried_alpha(tag), fog)
 }
 
 /// **A spawned part's initial `MeshTag`** — its rig slot and its starting render alpha, the two
-/// fields every spawner sets and the only two it may. The payload's other fields (the indoor
-/// lane, the fog and highlight flags) belong to writers that run later and read-modify-write.
+/// fields every spawner sets and the only two it may. The fog and highlight flags belong to writers that run later and read-modify-write.
 ///
 /// `rig_slot` is `0` for an unskinned part — [`crate::rig_palette`] never allocates slot 0.
 pub fn spawn_tag(rig_slot: u16, alpha: f32) -> u32 {
@@ -171,12 +143,8 @@ pub fn describe(tag: u32) -> String {
         (false, true) => " fog",
         (false, false) => "",
     };
-    let indoor = match tag & INDOOR_BIT != 0 {
-        true => format!(" indoor {}/{LANE_MAX}", lane_of(tag)),
-        false => String::new(),
-    };
     format!(
-        "{tag:#010x}{flags} α {:.3}{indoor} rig {}",
+        "{tag:#010x}{flags} α {:.3} rig {}",
         alpha_of(tag),
         rig_of(tag),
     )
@@ -190,9 +158,6 @@ mod tests {
     fn describe_names_every_field() {
         // The 0 sentinel prints by name, never as the alpha 0 it does not mean.
         assert!(describe(0).contains("untagged"));
-        let t = with_indoor(alpha_bits(1.0), 7);
-        assert!(describe(t).contains("indoor 7/15"), "{}", describe(t));
-        assert!(!describe(alpha_bits(1.0)).contains("indoor"));
         let t = interior_prop_tag();
         assert!(describe(t).contains("fog"), "{}", describe(t));
         let t = rig_bits(1234) | alpha_bits(1.0);
@@ -206,7 +171,10 @@ mod tests {
         for a in [0.0, f32::MIN_POSITIVE, 0.25, 0.5, 1.0] {
             assert_eq!(alpha_bits(a) & HIGHLIGHT_BIT, 0);
         }
-        assert_eq!(with_indoor(alpha_bits(1.0), LANE_MAX) & HIGHLIGHT_BIT, 0);
+        assert_eq!(
+            with_verdict(HIGHLIGHT_BIT | alpha_bits(1.0), true) & HIGHLIGHT_BIT,
+            0
+        );
         assert_eq!(rig_bits(2047) & HIGHLIGHT_BIT, 0);
         assert_eq!(
             with_alpha(HIGHLIGHT_BIT | 0x3fff_ffff, 0.5) & HIGHLIGHT_BIT,
@@ -220,10 +188,7 @@ mod tests {
         assert_eq!(alpha_bits(-0.5), 1);
         assert_ne!(alpha_bits(f32::MIN_POSITIVE), 0);
         assert_eq!(alpha_bits(1.0), ALPHA_MASK);
-        assert_eq!(
-            alpha_bits(1.0) & (INDOOR_BIT | LANE_MASK | RIG_MASK | INTERIOR_FOG_BIT),
-            0
-        );
+        assert_eq!(alpha_bits(1.0) & (RIG_MASK | INTERIOR_FOG_BIT), 0);
     }
 
     #[test]
@@ -231,11 +196,7 @@ mod tests {
         let t = interior_prop_tag();
         assert_eq!(t & ALPHA_MASK, ALPHA_MASK, "opaque");
         assert_eq!(t & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
-        assert_eq!(
-            t & (INDOOR_BIT | LANE_MASK | RIG_MASK),
-            0,
-            "the material says indoors"
-        );
+        assert_eq!(t & RIG_MASK, 0);
         assert!(!translucent(t));
     }
 
@@ -244,12 +205,12 @@ mod tests {
         let spawn = rig_bits(1000) | alpha_bits(1.0);
         assert_eq!(rig_of(spawn), 1000);
         assert_eq!(rig_of(with_alpha(spawn, 0.3)), 1000);
-        let indoor = with_indoor(spawn, 9);
+        let indoor = with_verdict(spawn, true);
         assert_eq!(rig_of(indoor), 1000);
-        assert_eq!(rig_of(with_interior_fog(indoor, true)), 1000);
-        let outdoor = with_outdoor(indoor);
+        assert_ne!(indoor & INTERIOR_FOG_BIT, 0);
+        let outdoor = with_verdict(indoor, false);
         assert_eq!(rig_of(outdoor), 1000);
-        assert_eq!(outdoor & (INDOOR_BIT | LANE_MASK | INTERIOR_FOG_BIT), 0);
+        assert_eq!(outdoor & INTERIOR_FOG_BIT, 0);
         assert_eq!(outdoor & ALPHA_MASK, ALPHA_MASK);
     }
 
@@ -261,52 +222,22 @@ mod tests {
         assert_eq!(t & ALPHA_MASK, ALPHA_MASK);
     }
 
-    /// The indoor bit and its weight travel together through every field writer, and the outdoor
-    /// verdict clears both: a writer that carried the bit and dropped the weight would snap an
-    /// entity to fully indoors mid-crossfade.
-    #[test]
-    fn the_indoor_lane_survives_the_field_writers_and_clears_outdoors() {
-        let t = with_indoor(rig_bits(9) | alpha_bits(0.5), 6);
-        assert_eq!(t & INDOOR_BIT, INDOOR_BIT);
-        assert_eq!(lane_of(t), 6);
-        assert_eq!(rig_of(t), 9);
-        assert_eq!(t & ALPHA_MASK, alpha_bits(0.5));
-        for written in [
-            with_alpha(t, 0.25),
-            with_rig(t, 3),
-            with_interior_fog(t, true),
-        ] {
-            assert_eq!(written & INDOOR_BIT, INDOOR_BIT);
-            assert_eq!(lane_of(written), 6);
-        }
-        assert_eq!(with_outdoor(t) & INDOOR_BIT, 0);
-        assert_eq!(lane_of(with_outdoor(t)), 0);
-        // An overshooting caller SATURATES rather than wrapping into the rig field.
-        let over = with_indoor(alpha_bits(1.0), 200);
-        assert_eq!(lane_of(over), LANE_MAX);
-        assert_eq!(over & RIG_MASK, 0, "no spill into its neighbour");
-        // Lane 0 under the bit is legal (the first tick of a ramp) and is not the outdoor reset.
-        let zero = with_indoor(alpha_bits(1.0), 0);
-        assert_eq!(lane_of(zero), 0);
-        assert_ne!(zero & INDOOR_BIT, 0);
-    }
-
     /// Decision 0755: the classifier's whole-payload rewrites carry the tag's ALPHA field, which
     /// is what lets a part change verdict while a fade owns its ramp.
     #[test]
     fn a_verdict_rewrite_carries_the_fade_alpha() {
         let mid_ramp = alpha_bits(0.25);
-        let indoor = with_indoor(rig_bits(7) | mid_ramp, LANE_MAX);
+        let indoor = with_verdict(rig_bits(7) | mid_ramp, true);
         assert_eq!(
             indoor & ALPHA_MASK,
             mid_ramp,
-            "the ramp survives the re-lane"
+            "the ramp survives the rewrite"
         );
         assert_eq!(rig_of(indoor), 7);
-        let outdoor = with_outdoor(indoor);
+        let outdoor = with_verdict(indoor, false);
         assert_eq!(outdoor & ALPHA_MASK, mid_ramp, "and the reclaim too");
         // The untagged sentinel becomes opaque, never alpha 0.
-        assert_eq!(with_indoor(0, 3) & ALPHA_MASK, ALPHA_MASK);
-        assert_eq!(with_outdoor(0) & ALPHA_MASK, ALPHA_MASK);
+        assert_eq!(with_verdict(0, true) & ALPHA_MASK, ALPHA_MASK);
+        assert_eq!(with_verdict(0, false) & ALPHA_MASK, ALPHA_MASK);
     }
 }

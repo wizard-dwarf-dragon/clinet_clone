@@ -304,8 +304,7 @@ pub fn within_farclip(
 }
 
 /// Marks the world camera, the one the scene renders through. Viewer consumers filter on this, not
-/// on `Camera3d`: the portrait booths add off-screen `Camera3d`s. It sees as eyes do:
-/// its exposure follows the scene, and it gets used to the colour of lamplight.
+/// on `Camera3d`: the portrait booths add off-screen `Camera3d`s. Its exposure follows the scene.
 #[derive(Component)]
 #[require(bevy_adapter::Metered)]
 pub struct WorldCamera;

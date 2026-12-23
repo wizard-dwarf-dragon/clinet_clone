@@ -656,7 +656,9 @@ impl WorldAssets {
                 scene_shadow_table: self.torch.table.clone(),
                 scene_near_map: self.torch.near_map.clone(),
                 scene_near_slices: self.torch.near_slices.clone(),
-                scene_sky_seen: self.torch.sky_seen.clone(),
+                scene_bounced_seen: self.torch.bounced_seen.clone(),
+                scene_bounced_lean: self.torch.bounced_lean.clone(),
+                scene_bounced_grid: self.torch.bounced_grid.clone(),
             },
         });
         self.model_materials.insert(key, handle.clone());

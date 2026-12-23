@@ -1,7 +1,7 @@
 //! MONKEY (p0 MonkeyFrame): the graphics programme's per-frame parameter block.
 //!
 //! One resource, [`MonkeyFrame`], that any system may write (fog, wetness, benders).
-//! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 19 rows
+//! The light packer (`global_light::pack_monkey_frame`) copies it every frame into 18 rows
 //! appended to the shared light buffer right after the point-light table, so the offsets of every
 //! row before it never move. The WGSL mirror is `benilla::monkey_frame::MonkeyFrame`
 //! (`benilla-assets/src/shaders/monkey_frame.wgsl`); `scene_layout.wgsl` declares it once, as the
@@ -10,7 +10,7 @@
 //! All zero (the default) is "every feature off": nothing reads a zero field as a change, so the
 //! image is the same as before the block existed.
 //!
-//! Layout (19 × `vec4<f32>`, 304 B):
+//! Layout (18 × `vec4<f32>`, 288 B):
 //!
 //! | row | xyz / x,y,z | w |
 //! |---|---|---|
@@ -25,7 +25,6 @@
 //! | 15 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
 //! | 16 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
 //! | 17 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | unused |
-//! | 18 `modern` | MODERN sun gain, sky gain (1 = as tuned), 1 = this view is lit by the linear recipe | unused |
 //!
 //! GFX (normal maps): row 15 belongs to `lighting::normal_maps`. Every receiver reads `surf.x` as
 //! the strength of a bound normal map, so 0 is the flat-normal render exactly.
@@ -38,7 +37,7 @@
 use bevy::prelude::*;
 
 /// Rows in the appended block.
-pub const MONKEY_FRAME_ROWS: usize = 19;
+pub const MONKEY_FRAME_ROWS: usize = 18;
 
 /// How many benders (grass/foliage pushers: the player and nearby units) the block carries.
 pub const MAX_BENDERS: usize = 8;
@@ -100,13 +99,6 @@ pub struct MonkeyFrame {
     pub parallax_occlusion: f32,
     /// GFX (parallax): the ground's (terrain's) parallax depth, yd; 0 = off.
     pub parallax_depth_ground: f32,
-    // ── MODERN (lighting): row 18 ──
-    /// The linear recipe's sun gain (`modernSun`, 1 = as tuned).
-    pub modern_sun: f32,
-    /// The linear recipe's sky gain (`modernSky`, 1 = as tuned).
-    pub modern_sky: f32,
-    /// The linear recipe's local-light gain (`modernPoint`, 1 = as tuned).
-    pub modern_point: f32,
 }
 
 impl MonkeyFrame {
@@ -151,9 +143,6 @@ impl MonkeyFrame {
             self.parallax_depth_ground,
             0.0,
         ];
-        // z reserved (every lit batch takes the linear law; the marker that kept off-world views
-        // on the old recipe is gone).
-        rows[18] = [self.modern_sun, self.modern_sky, 0.0, self.modern_point];
         rows
     }
 }
@@ -200,9 +189,6 @@ mod tests {
             parallax_shadow: 43.0,
             parallax_occlusion: 44.0,
             parallax_depth_ground: 45.0,
-            modern_sun: 47.0,
-            modern_sky: 48.0,
-            modern_point: 49.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -216,7 +202,6 @@ mod tests {
         assert_eq!(r[15], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[16], [39.0, 40.0, 41.0, 42.0]);
         assert_eq!(r[17], [43.0, 44.0, 45.0, 0.0]);
-        assert_eq!(r[18], [47.0, 48.0, 0.0, 49.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

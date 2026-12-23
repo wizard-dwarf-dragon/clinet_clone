@@ -1,5 +1,8 @@
 # Corners darken the sky's light only (approved 2026-12-22)
 
+**Replaced by [bounced light](bounced-light.md)**, which finds with rays how much of the sky each point sees.
+Only step 1, the world's depth as the camera sees it, lives on.
+
 ## What is wrong
 
 Where a wall meets the ground, less of the sky is in sight, so less of its light arrives. That is

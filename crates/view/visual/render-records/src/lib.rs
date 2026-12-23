@@ -115,16 +115,12 @@ pub struct FrameLight {
     pub glow_tier: u32,
     /// What the sun's and moon's shadows may cost, 0 (least) to 2. They are never off.
     pub sun_shadows: u32,
-    /// What working out how much of the sky each point sees may cost, 1 or 2; 0 takes the whole sky as
-    /// seen everywhere.
-    pub sky_visibility: u32,
+    /// What finding the bounced light may cost, 1 or 2. It is never off.
+    pub bounced_light: u32,
     /// How the picture's brightness follows the scene.
     pub exposure: Exposure,
     /// How the scene's light is fitted into what the screen can show.
     pub tone_curve: ToneCurve,
-    /// The colour of light the viewer's eyes are used to, linear and as bright as white: all three the
-    /// same is white, no colour. The picture is shown with part of it taken out.
-    pub eyes_used_to: [f32; 3],
 }
 
 /// A point light's `shadow_slot` when it casts no shadow.
@@ -142,6 +138,9 @@ pub struct PointLight {
     pub color: [f32; 3],
     /// Which shadow cube this light casts into, or [`NO_SHADOW`].
     pub shadow_slot: u32,
+    /// The thing it is a part of ([`InstanceData::belongs_to`]), 0 for none: that thing does not
+    /// block its light.
+    pub belongs_to: u32,
 }
 
 impl PointLight {
@@ -188,7 +187,7 @@ mod tests {
     #[test]
     fn records_have_fixed_c_layouts() {
         assert_eq!(std::mem::size_of::<Fog>(), 20);
-        assert_eq!(std::mem::size_of::<PointLight>(), 32);
+        assert_eq!(std::mem::size_of::<PointLight>(), 36);
         assert_eq!(std::mem::align_of::<FrameLight>(), 4);
     }
 

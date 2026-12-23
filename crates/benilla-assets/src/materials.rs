@@ -80,7 +80,6 @@ pub fn register_shaders(app: &mut App) {
     // GFX (parallax): `benilla::parallax_hook`, the relief march terrain, static_gx and wow_model call.
     load_shader_library!(app, "shaders/parallax_hook.wgsl");
     // MODERN (lighting): `benilla::light_hook`, the linear light recipe the receivers share.
-    load_shader_library!(app, "shaders/light_hook.wgsl");
     // MONKEY (enhanced water): the optional water module, `benilla::enhanced_water` (docs/upstream/WATER.md).
 }
 
@@ -278,8 +277,12 @@ pub struct TorchBinds {
     pub near_map: Handle<Image>,
     /// Where its slices are (→ `scene_near_slices`).
     pub near_slices: Buffer,
-    /// How much of the sky each point of the picture sees (→ `scene_sky_seen`).
-    pub sky_seen: Handle<Image>,
+    /// The bounced light on what the camera sees (→ `scene_bounced_seen`).
+    pub bounced_seen: Handle<Image>,
+    /// How it changes as a face turns (→ `scene_bounced_lean`).
+    pub bounced_lean: Handle<Image>,
+    /// The light grid (→ `scene_bounced_grid`).
+    pub bounced_grid: Buffer,
 }
 
 impl MaterialExtension for WowModelExt {
@@ -406,8 +409,8 @@ impl MaterialExtension for WowModelExt {
             }
         }
         if key.bind_group_data.additive {
-            // A pure (ONE, ONE) add: the shader weights by alpha in gamma space, where a `SrcAlpha`
-            // factor or `AlphaMode::Add` would weight after linearising and fatten soft edges.
+            // A pure (ONE, ONE) add: the shader has already weighted the light by alpha, so a
+            // `SrcAlpha` factor or `AlphaMode::Add` would weight it twice.
             if let Some(target) = descriptor
                 .fragment
                 .as_mut()
@@ -1129,7 +1132,18 @@ mod tests {
                 SCENE_SHADOW_TABLE_BINDING,
                 "var<storage, read> shadow_table: TorchTable;",
             ),
-            (SCENE_SKY_SEEN_BINDING, "var sky_seen: texture_2d<f32>;"),
+            (
+                SCENE_BOUNCED_SEEN_BINDING,
+                "var bounced_seen: texture_2d<f32>;",
+            ),
+            (
+                SCENE_BOUNCED_LEAN_BINDING,
+                "var bounced_lean: texture_2d<f32>;",
+            ),
+            (
+                SCENE_BOUNCED_GRID_BINDING,
+                "var<storage, read> bounced_grid: LightGrid;",
+            ),
             (
                 SCENE_NEAR_MAP_BINDING,
                 "var near_map: texture_depth_2d_array;",
@@ -1162,6 +1176,8 @@ mod tests {
                 "struct TorchLight",
                 "wow_light",
                 "near_slices",
+                "@binding(85)",
+                "@binding(86)",
                 "@binding(87)",
                 "@binding(88)",
                 "@binding(89)",

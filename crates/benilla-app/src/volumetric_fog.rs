@@ -936,6 +936,7 @@ mod tests {
                 reach: 48.0,
                 color: [0.8, 0.4, 0.1],
                 shadow_slot: NO_SHADOW,
+                belongs_to: 0,
             })
             .collect();
         // Every table row competes by distance (one list, each with its own reach); black rows
@@ -945,12 +946,14 @@ mod tests {
             reach: 8.0,
             color: [1.0; 3],
             shadow_slot: NO_SHADOW,
+            belongs_to: 0,
         });
         points.push(PointLight {
             position: [0.5, 0.0, 0.0],
             reach: 48.0,
             color: [0.0; 3],
             shadow_slot: NO_SHADOW,
+            belongs_to: 0,
         });
         let low = select_fog_lamps(&points, Vec3::ZERO, None, LOW_FOG_LAMPS);
         assert_eq!(low.count, LOW_FOG_LAMPS);

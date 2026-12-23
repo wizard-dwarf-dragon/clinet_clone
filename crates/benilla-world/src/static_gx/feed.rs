@@ -6,35 +6,59 @@ use bevy::prelude::*;
 use renderer_feeder::Object;
 
 use super::render::GxCellDraw;
+use super::torch_casters::piece_around;
 use super::{FaderState, StaticGx};
-use crate::world_feed::{at, version_of, Region, WorldFed};
+use crate::things::{self, LampThings, LooseLamps, NewLooseLamps};
+use crate::world_feed::{at, version_of, Region, SurfaceColors, WorldFed};
 
-fn objects(draw: &GxCellDraw) -> impl Iterator<Item = Object> + '_ {
-    draw.draws.iter().zip(&draw.casters).map(|(d, c)| Object {
-        mesh: renderer::MeshData {
-            shared: draw.mesh.clone(),
-            indices: Some(d.index_range.clone()),
-            bounds: render_records::Bounds {
-                min: c.bounds.0.to_array(),
-                max: c.bounds.1.to_array(),
-            },
-            bones: None,
-        },
-        material: c.material,
-        cutout: c
-            .leaf
-            .clone()
-            .map(|shared| renderer::TextureData { shared }),
-        placement: at(draw.origin),
-        foot: c.transform.translation.to_array(),
-        pose: Default::default(),
-    })
+/// A region's objects; `None` while a texture of it has not loaded, and so its colour is not known.
+fn objects(draw: &GxCellDraw, colors: &SurfaceColors) -> Option<Vec<Object>> {
+    let pieces = draw.draws.iter().zip(&draw.casters).enumerate();
+    pieces
+        .map(|(i, (d, c))| {
+            Some(Object {
+                mesh: renderer::MeshData {
+                    shared: draw.mesh.clone(),
+                    indices: Some(d.index_range.clone()),
+                    bounds: render_records::Bounds {
+                        min: c.bounds.0.to_array(),
+                        max: c.bounds.1.to_array(),
+                    },
+                    bones: None,
+                },
+                material: render_records::MaterialData {
+                    average_color: colors.of(&c.material, c.texture)?,
+                    ..c.material
+                },
+                cutout: c
+                    .leaf
+                    .clone()
+                    .map(|shared| renderer::TextureData { shared }),
+                placement: at(draw.origin),
+                foot: c.transform.translation.to_array(),
+                pose: Default::default(),
+                belongs_to: things::of_scenery(&c.object, i),
+            })
+        })
+        .collect()
+}
+
+/// The thing a lamp at `flame` stands in, among the pieces of `draw`.
+fn thing_around(draw: &GxCellDraw, flame: Vec3) -> Option<u32> {
+    let piece = piece_around(draw, flame)?;
+    Some(things::of_scenery(&draw.casters[piece].object, piece))
 }
 
 /// Registers the regions that were baked or baked again, releases those that went, and hides the
 /// objects that faded out with distance. One still fading is registered as it was: it is there.
+/// A region waits for its textures; what it held before stays until then.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn feed_scenery(
     gx: Res<StaticGx>,
+    colors: SurfaceColors,
+    lamps: LooseLamps,
+    new_lamps: NewLooseLamps,
+    mut lamp_things: ResMut<LampThings>,
     mut fed: ResMut<WorldFed>,
     mut rendering: ResMut<crate::Rendering>,
 ) {
@@ -48,23 +72,38 @@ pub(super) fn feed_scenery(
         Region::Ground(_) | Region::FarGround(_) | Region::Model(_) => true,
     });
     fades.retain(|k, _| world.cells.contains_key(k));
+    let lamp_things = &mut lamp_things.0;
+    lamp_things.retain(|lamp, _| lamps.contains(*lamp));
+    let mut find = |lamp: (Entity, &GlobalTransform), draw: &GxCellDraw| {
+        if let Some(thing) = thing_around(draw, lamp.1.translation()) {
+            lamp_things.insert(lamp.0, thing);
+        }
+    };
     let cells = world.cells.iter().map(|(k, d)| (Region::Cell(*k), d));
     let buildings = world.wmos.iter().map(|(e, d)| (Region::Building(*e), d));
     let props = world.props.iter().map(|(e, d)| (Region::Props(*e), d));
-    for (region, draw) in cells.chain(buildings).chain(props) {
+    // Props last: where a lamp stands in a prop and in a piece of the building, it is the prop's.
+    for (region, draw) in buildings.chain(cells).chain(props) {
         let version = version_of(draw.mesh.id());
-        if !feeder.has(region, version) {
-            feeder.feed(renderer, region, version, objects(draw));
-            if let Region::Cell(k) = region {
-                fades.remove(&k);
-            }
+        if feeder.has(region, version) {
+            new_lamps.iter().for_each(|lamp| find(lamp, draw));
+            continue;
+        }
+        let Some(objects) = objects(draw, &colors) else {
+            continue;
+        };
+        feeder.feed(renderer, region, version, objects);
+        lamps.iter().for_each(|lamp| find(lamp, draw));
+        if let Region::Cell(k) = region {
+            fades.remove(&k);
         }
     }
     for (key, draw) in &world.cells {
         let Some(cell) = gx.cells.get(key) else {
             continue;
         };
-        if fades.get(key) == Some(&cell.fade_rev) {
+        let told = feeder.has(Region::Cell(*key), version_of(draw.mesh.id()));
+        if !told || fades.get(key) == Some(&cell.fade_rev) {
             continue;
         }
         fades.insert(*key, cell.fade_rev);
@@ -114,6 +153,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_resource::<StaticGx>()
             .init_resource::<WorldFed>()
+            .init_resource::<LampThings>()
             .insert_resource(crate::Rendering::new(counted))
             .add_systems(Update, (bake::flush_static_gx, feed_scenery).chain());
         let g = tri([0.0; 3]);

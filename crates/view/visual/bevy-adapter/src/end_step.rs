@@ -2,8 +2,7 @@
 //!
 //! Everything that draws the world stores light. For each camera that carries [`EndStep`], this turns
 //! the finished picture's light into screen brightness, once and nowhere else: exposure, tone curve,
-//! conversion (`end_step.wgsl`). For a [`Metered`] camera it also takes out part of the colour the
-//! viewer's eyes are used to (docs/architecture/eyes-colour.md). In front of it, for a camera that also carries [`Metered`], the
+//! conversion (`end_step.wgsl`). In front of it, for a camera that also carries [`Metered`], the
 //! exposure meter measures how bright the picture is (`exposure_meter.wgsl`).
 
 use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
@@ -29,8 +28,8 @@ use crate::SceneLight;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EndStep;
 
-/// A camera that sees as eyes do: its exposure follows how bright its picture is, by the record's
-/// [`Exposure`], and it is used to the record's `eyes_used_to`. The others show their light as it is.
+/// A camera whose exposure follows how bright its picture is, by the record's [`Exposure`]. The
+/// others show their light as it is.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Metered;
 
@@ -73,7 +72,6 @@ fn make_programs(mut commands: Commands, device: Res<RenderDevice>) {
 struct Wanted {
     exposure: Exposure,
     curve: ToneCurve,
-    eyes_used_to: [f32; 3],
 }
 
 /// A camera in the render world that ends in screen brightness.
@@ -94,7 +92,6 @@ fn take_wanted(
     *wanted = Wanted {
         exposure: scene.frame.exposure,
         curve: scene.frame.tone_curve,
-        eyes_used_to: scene.frame.eyes_used_to,
     };
     for (camera, metered) in &cameras {
         commands.entity(camera).insert(Ends { metered });
@@ -107,25 +104,8 @@ fn take_wanted(
 struct Look {
     mid_grey: [f32; 2],
     curve: u32,
-    unused: u32,
-    eyes: [f32; 4],
-}
-
-/// How much of the colour the eyes are used to is taken out of the picture: 0 none, 1 all of it. Eyes
-/// never take out all of it, and a stronger one turns what no lamp lights blue; chosen by looking.
-const EYES_TAKE: f32 = 0.3;
-
-/// What the picture's light is multiplied by for eyes used to light of colour `used_to`. That light
-/// itself keeps its brightness.
-fn eyes_take(used_to: [f32; 3]) -> [f32; 3] {
-    let bright = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if bright(used_to) <= 0.0 {
-        return [1.0; 3];
-    }
-    let used_to = used_to.map(|c| c.max(1e-3));
-    let take = used_to.map(|c| c.powf(-EYES_TAKE));
-    let seen = std::array::from_fn(|c| used_to[c] * take[c]);
-    take.map(|c| c * bright(used_to) / bright(seen))
+    /// 1: something else is drawn behind the picture, by its alpha.
+    see_through: u32,
 }
 
 /// `exposure_meter.wgsl`'s `Ask`.
@@ -145,9 +125,9 @@ struct Programs {
     meter_layout: wgpu::BindGroupLayout,
     end_step: wgpu::RenderPipeline,
     mid_grey: [f32; 2],
-    /// The look of a camera that sees as eyes do, and of one that does not.
-    eyes_look: wgpu::Buffer,
-    plain_look: wgpu::Buffer,
+    /// The look of the world's camera, and of one the interface draws over something else.
+    world_look: wgpu::Buffer,
+    pane_look: wgpu::Buffer,
     /// The multiplier of a camera without a meter: 1.
     unmetered: wgpu::Buffer,
 }
@@ -242,8 +222,8 @@ impl Programs {
                 cache: None,
             }),
             mid_grey: [ToneCurve::Aces, ToneCurve::Agx].map(mid_grey_exposure),
-            eyes_look: look("end_step_eyes_look"),
-            plain_look: look("end_step_plain_look"),
+            world_look: look("end_step_world_look"),
+            pane_look: look("end_step_pane_look"),
             unmetered: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("end_step_unmetered"),
                 contents: bytemuck::cast_slice(&[1.0_f32, 0.0, 0.0, 0.0]),
@@ -294,20 +274,20 @@ fn prepare(
     wanted: Res<Wanted>,
     views: Query<(Entity, &Ends, Option<&ViewMeter>), With<ExtractedCamera>>,
 ) {
-    let look = |[r, g, b]: [f32; 3]| Look {
+    let look = |see_through: u32| Look {
         mid_grey: programs.mid_grey,
         curve: match wanted.curve {
             ToneCurve::Aces => 0,
             ToneCurve::Agx => 1,
         },
-        unused: 0,
-        eyes: [r, g, b, 0.0],
+        see_through,
     };
-    for (buffer, eyes) in [
-        (&programs.eyes_look, eyes_take(wanted.eyes_used_to)),
-        (&programs.plain_look, [1.0; 3]),
+    // The world fills its picture; the interface draws the other pictures over what is behind them.
+    for (buffer, look) in [
+        (&programs.world_look, look(0)),
+        (&programs.pane_look, look(1)),
     ] {
-        queue.write_buffer(buffer, 0, bytemuck::bytes_of(&look(eyes)));
+        queue.write_buffer(buffer, 0, bytemuck::bytes_of(&look));
     }
     let brightens = wanted.exposure.most > 1.0 && wanted.exposure.strength > 0.0;
     for (view, ends, old) in &views {
@@ -385,9 +365,9 @@ impl ViewNode for EndStepNode {
         }
         let metered = meter.map_or(&programs.unmetered, |m| &m.metered);
         let look = if ends.metered {
-            &programs.eyes_look
+            &programs.world_look
         } else {
-            &programs.plain_look
+            &programs.pane_look
         };
         let flip = target.post_process_write();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -490,36 +470,166 @@ mod tests {
         }
     }
 
-    /// Eyes used to a lamp's orange see its light paler, the same way round and as bright; eyes used to
-    /// white, or a record that says nothing, change nothing.
-    #[test]
-    fn eyes_take_out_part_of_a_colour_and_none_of_white() {
-        for white in [[1.0; 3], [0.0; 3]] {
-            for c in eyes_take(white) {
-                assert!((c - 1.0).abs() < 1e-6);
-            }
-        }
-        let bright = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let candle = [2.7, 0.55, 0.06];
-        let take = eyes_take(candle);
-        let seen: [f32; 3] = std::array::from_fn(|c| candle[c] * take[c]);
-        assert!((bright(seen) - bright(candle)).abs() < 1e-4);
-        assert!(
-            seen[0] > seen[1] && seen[1] > seen[2],
-            "still warm: {seen:?}"
-        );
-        assert!(seen[0] / seen[1] < 0.8 * candle[0] / candle[1], "{seen:?}");
-    }
-
     /// The one place light becomes screen brightness is the end step's exit.
     #[test]
     fn the_end_step_converts_once_and_the_meter_never() {
         let end = include_str!("end_step.wgsl");
         assert_eq!(
-            end.matches("return vec4<f32>(light_to_screen(").count(),
+            end.matches("return light_to_screen(").count(),
             2,
             "one per curve"
         );
         assert!(!include_str!("exposure_meter.wgsl").contains("2.4"));
+    }
+
+    /// A pixel a surface covers in part shows that share of what the whole surface shows; light that
+    /// covers nothing (a glow) shows as it does anywhere; the world's picture is never see-through.
+    #[test]
+    fn a_part_covered_pixel_shows_its_share_of_the_surface() {
+        let Some((device, queue)) = crate::picker::tests::gpu() else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let programs = Programs::new(&device);
+        let surface = [0.9_f32, 0.3, 0.05];
+        let mut pixels = vec![[surface[0], surface[1], surface[2], 1.0]];
+        let shares = [0.75_f32, 0.5, 0.25, 0.05];
+        pixels.extend(shares.map(|a| [surface[0] * a, surface[1] * a, surface[2] * a, a]));
+        pixels.extend([[0.4, 0.2, 0.1, 0.0], [0.4, 0.2, 0.1, 1.0], [0.0; 4]]);
+        for curve in 0..2 {
+            let see = |see_through| shown(&device, &queue, &programs, curve, see_through, &pixels);
+            let pane = see(1);
+            for (i, a) in shares.iter().enumerate() {
+                for (is, whole) in pane[1 + i].iter().zip(pane[0]).take(3) {
+                    let due = a * whole;
+                    assert!(
+                        (is - due).abs() < 2e-3,
+                        "curve {curve}, {a} covered: {is}, not {due}"
+                    );
+                }
+                assert!((pane[1 + i][3] - a).abs() < 1e-3);
+            }
+            assert_eq!(pane[5][..3], pane[6][..3], "a glow over nothing");
+            assert!(
+                pane[7].iter().all(|c| c.abs() < 2e-3),
+                "nothing shows nothing"
+            );
+            // The world's alpha says nothing: the same light looks the same.
+            let world = see(0);
+            assert_eq!(world[5][..3], world[6][..3]);
+            assert_eq!(world[6], pane[6]);
+        }
+    }
+
+    /// What the end step shows for a row of pixels, on the graphics card.
+    fn shown(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        programs: &Programs,
+        curve: u32,
+        see_through: u32,
+        pixels: &[[f32; 4]],
+    ) -> Vec<[f32; 4]> {
+        let size = wgpu::Extent3d {
+            width: pixels.len() as u32,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let picture = |format, usage| wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        };
+        use wgpu::TextureUsages as Use;
+        let light = device.create_texture_with_data(
+            queue,
+            &picture(wgpu::TextureFormat::Rgba32Float, Use::TEXTURE_BINDING),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(pixels),
+        );
+        let screen = device.create_texture(&picture(
+            ViewTarget::TEXTURE_FORMAT_HDR,
+            Use::RENDER_ATTACHMENT | Use::COPY_SRC,
+        ));
+        queue.write_buffer(
+            &programs.pane_look,
+            0,
+            bytemuck::bytes_of(&Look {
+                mid_grey: programs.mid_grey,
+                curve,
+                see_through,
+            }),
+        );
+        let (light, target) = (
+            light.create_view(&Default::default()),
+            screen.create_view(&Default::default()),
+        );
+        let given = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &programs.end_step.get_bind_group_layout(0),
+            entries: &[
+                given(0, wgpu::BindingResource::TextureView(&light)),
+                given(1, programs.pane_look.as_entire_binding()),
+                given(2, programs.unmetered.as_entire_binding()),
+            ],
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&programs.end_step);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            screen.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // The picture holds 16-bit floats, none of them negative here.
+        let float = |b: u16| {
+            let (power, part) = (i32::from(b >> 10), f32::from(b & 0x3ff) / 1024.0);
+            if power == 0 {
+                part * 2.0_f32.powi(-14)
+            } else {
+                (1.0 + part) * 2.0_f32.powi(power - 15)
+            }
+        };
+        let bytes = read.slice(..).get_mapped_range();
+        bytemuck::cast_slice::<u8, [u16; 4]>(&bytes)[..pixels.len()]
+            .iter()
+            .map(|p| p.map(float))
+            .collect()
     }
 }

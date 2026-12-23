@@ -31,7 +31,7 @@ pub use torch_depth::TorchShadowViews; // MONKEY (torch shadows Phase 1): the ap
                                        // MONKEY (torch owner exclusion): the light→caster ownership key, written at the light spawn
                                        // sites (`terrain_stream::spawn`, `benilla_app::entities::carried_light`) and read by both
                                        // torch caster gathers, so a fixture never casts its own body's shadow into its own map.
-pub use torch_casters::{cube_view_projs, TorchTerrainCell};
+pub use torch_casters::{cube_view_projs, GroundChunk, TorchTerrainCell};
 pub use torch_depth::{torch_flame_inside_bounds, LightOwner, SlotMask, TORCH_RANGE};
 // MONKEY (torch shadows Phase 3A): the shared depth image + table buffer every model material binds,
 // their startup constructor, the one-param main-world accessor, and the always-on wiring — used by

@@ -16,18 +16,25 @@ pub(crate) fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     let limits = adapter.limits();
     let wanted = NearMapPass::needs()
         | NearMapPass::cutouts_need()
+        | ray_world::RayWorld::needs()
         | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: adapter.features() & wanted,
-        required_limits: wgpu::Limits {
-            max_binding_array_elements_per_shader_stage:
-                limits.max_binding_array_elements_per_shader_stage,
-            max_binding_array_sampler_elements_per_shader_stage:
-                limits.max_binding_array_sampler_elements_per_shader_stage,
+    block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wanted,
+            // Tracing rays is still marked experimental in the graphics library.
+            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+            required_limits: wgpu::Limits {
+                max_binding_array_elements_per_shader_stage: limits
+                    .max_binding_array_elements_per_shader_stage,
+                max_binding_array_sampler_elements_per_shader_stage: limits
+                    .max_binding_array_sampler_elements_per_shader_stage,
+                max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
+                ..Default::default()
+            }
+            .using_acceleration_structure_values(adapter.limits()),
             ..Default::default()
-        },
-        ..Default::default()
-    }))
+        }),
+    )
     .ok()
 }
 
@@ -161,6 +168,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
                 },
                 foot: [0.0; 3],
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .unwrap();
         if n % 11 == 0 {
@@ -218,6 +226,7 @@ fn the_picker_lists_exactly_what_each_slice_needs() {
             base_vertex: 40,
             first_index: 1000,
             index_count: 15_000,
+            vertex_count: 4,
             lie: LIE,
         })
     });
@@ -304,6 +313,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
             placement: Default::default(),
             foot: [0.0; 3],
             pose: Default::default(),
+            belongs_to: 0,
         })
         .unwrap();
     let mut table = Table::default();
@@ -315,6 +325,7 @@ fn a_shape_waits_until_it_is_on_the_graphics_card() {
         base_vertex: 0,
         first_index: 0,
         index_count: 12,
+        vertex_count: 4,
         lie: LIE,
     };
     table.settle(|_| Some(place));
@@ -403,6 +414,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
                 },
                 foot: [0.0; 3],
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .ok();
     }
@@ -436,6 +448,7 @@ fn the_near_map_holds_the_depth_nearest_the_body() {
             base_vertex: 0,
             first_index: 0,
             index_count: 6,
+            vertex_count: 4,
             lie: LIE,
         })
     });
@@ -655,6 +668,7 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
             placement: at(10.0, 0.0, 0.0),
             foot: [0.0; 3],
             pose: Default::default(),
+            belongs_to: 0,
         })
         .unwrap();
     let mut table = Table::default();
@@ -673,6 +687,7 @@ fn the_table_notes_where_each_drawn_object_appears_hides_and_goes_and_keeps_move
         base_vertex: 0,
         first_index: 0,
         index_count: 3,
+        vertex_count: 4,
         lie: LIE,
     };
     table.settle(|_| Some(place));
@@ -895,6 +910,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
                 },
                 foot: middle.to_array(),
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .unwrap();
     }
@@ -905,6 +921,7 @@ fn a_cutout_casts_its_textures_shape_and_sways_with_the_wind() {
         base_vertex: 0,
         first_index: 0,
         index_count: 6,
+        vertex_count: 4,
         lie: Lie {
             stride: 20,
             position: 0,
@@ -1108,8 +1125,8 @@ fn ask_the_law(device: &wgpu::Device, queue: &wgpu::Queue, ask: &str) -> Vec<f32
     const ASKED: usize = 64;
     const SAID: &str = "
 @group(0) @binding(0) var<storage, read_write> said: array<vec4<f32>>;";
-    let law = include_str!("../../../../../benilla-assets/src/shaders/light_hook.wgsl")
-        .replace("#define_import_path benilla::light_hook", "");
+    let law =
+        include_str!("../light_hook.wgsl").replace("#define_import_path benilla::light_hook", "");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(format!("{law}{SAID}{ask}").into()),
@@ -1150,10 +1167,10 @@ fn ask_the_law(device: &wgpu::Device, queue: &wgpu::Queue, ask: &str) -> Vec<f32
     read_back(device, &out)
 }
 
-/// What stands near a point dims the sky's light there, and no other: whatever share of the sky is
-/// seen, the sun, the moon and a fire send as much as ever (docs/architecture/sky-occlusion.md).
+/// Bounced light adds to the direct light and changes none of it. Under an open sky it is the sky's own:
+/// (1 + half the normal's height) times the sky's light.
 #[test]
-fn seeing_less_of_the_sky_dims_only_its_own_light() {
+fn bounced_light_adds_to_direct_light_and_changes_none_of_it() {
     let Some((device, queue)) = gpu() else {
         eprintln!("skipped: no graphics card");
         return;
@@ -1173,22 +1190,25 @@ fn seeing_less_of_the_sky_dims_only_its_own_light() {
     e.points_l = vec3(0.4, 0.15, 0.03);
     let sun = Directional(normalize(vec3(0.5, 0.7, 0.1)), vec3(0.9, 0.8, 0.6));
     let moon = Directional(normalize(vec3(-0.6, 0.4, 0.3)), vec3(0.1, 0.12, 0.2));
-    let gains = vec4(1.0);
     let s = exterior_surface(e);
     let others = direct_light(s, sun.to, sun.colour, e.sun_vis)
         + direct_light(s, moon.to, moon.colour, e.moon_vis) + e.points_l;
-    let share = f32(id.x) / 63.0;
-    e.sky_vis = 0.0;
-    let none = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
-    e.sky_vis = 1.0;
-    let all = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
-    e.sky_vis = share;
-    let some = exterior_light(e, sun, moon, vec3(0.2, 0.25, 0.35), gains);
-    said[id.x] = vec4(length(none - others), length(some - mix(none, all, share)), length(all - none), 0.0);
+    let sky = vec3(0.2, 0.25, 0.35);
+    let open = open_sky(sky);
+    e.bounced = Bounced(vec3(0.0), vec3(0.0));
+    let none = exterior_light(e, sun, moon);
+    e.bounced = open;
+    let all = exterior_light(e, sun, moon);
+    let exact = sky * (1.0 + 0.5 * e.n.y);
+    said[id.x] = vec4(length(none - others), length(bounced_toward(open, e.n) - exact), length(all - none), 0.0);
 }";
     for (i, h) in ask_the_law(&device, &queue, ask).chunks(4).enumerate() {
         assert!(h[0] < 1e-5, "{i}: the other lights changed by {}", h[0]);
-        assert!(h[1] < 1e-5, "{i}: not by the share seen, off by {}", h[1]);
+        assert!(
+            h[1] < 1e-5,
+            "{i}: not the open sky's light, off by {}",
+            h[1]
+        );
         assert!(h[2] > 0.01, "{i}: the sky sends light: {}", h[2]);
     }
 }
@@ -1303,6 +1323,7 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
                 placement,
                 foot: [0.0; 3],
                 pose,
+                belongs_to: 0,
             })
             .unwrap()
     };
@@ -1330,6 +1351,7 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
             base_vertex: 0,
             first_index: 0,
             index_count: 6,
+            vertex_count: 4,
             lie,
         })
     });
@@ -1433,21 +1455,10 @@ fn a_posed_shape_casts_where_its_bones_put_it() {
     assert_eq!(table.mover_slices(&slices), 0);
 }
 
-/// Half-precision number `h`, as the sky visibility's picture holds it.
-fn from_half(h: u16) -> f32 {
-    let (power, rest) = (i32::from(h >> 10 & 31), f32::from(h & 1023));
-    match power {
-        0 => rest * 2f32.powi(-24),
-        _ => (1.0 + rest / 1024.0) * 2f32.powi(power - 15),
-    }
-}
-
-/// A low wall stands on open ground. The camera's depth is as far as things are; the open ground sees
-/// the whole sky; and in front of the wall the ground sees what is left of an even sky over a wall as
-/// high as that, which is known exactly: half of one more than the cosine of the angle to its top. What is behind
-/// the camera is not drawn.
+/// A low wall stands on open ground. The camera's depth is as far as things are, and what is behind the
+/// camera is not drawn.
 #[test]
-fn the_ground_sees_the_sky_a_wall_leaves_it() {
+fn the_camera_sees_how_far_things_are() {
     let Some((device, queue)) = gpu() else {
         eprintln!("skipped: no graphics card");
         return;
@@ -1456,7 +1467,6 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
         eprintln!("skipped: the card cannot follow a list");
         return;
     };
-    let sky = SkyVisibilityPass::new(&device);
     let eye_at = Vec3::new(9000.0, 6.0, -3000.0);
     let view = CameraView {
         position: eye_at.to_array(),
@@ -1470,7 +1480,11 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
         subject: [0.0; 3],
         subject_reach: 0.0,
     };
-    assert_eq!(Eye::of(view, 0), None, "level 0 asks nothing");
+    let no_picture = CameraView {
+        picture: [0; 2],
+        ..view
+    };
+    assert_eq!(Eye::of(no_picture), None);
     let card: [[f32; 3]; 4] = [
         [-1.0, 0.0, -1.0],
         [1.0, 0.0, -1.0],
@@ -1514,6 +1528,7 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
                 placement: render_records::Placement { rows },
                 foot: [0.0; 3],
                 pose: Default::default(),
+                belongs_to: 0,
             })
             .unwrap();
     }
@@ -1525,6 +1540,7 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
             base_vertex: 0,
             first_index: 0,
             index_count: 6,
+            vertex_count: 4,
             lie: LIE,
         })
     });
@@ -1548,25 +1564,15 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
         height: 1440,
         depth_or_array_layers: 1,
     };
-    let answer = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rg16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    // More looks around a point come closer to the exact answer.
-    for (level, off) in [(1, 0.075), (2, 0.045)] {
-        let eye = Eye::of(view, level).unwrap();
-        assert_eq!(eye.used(), [800.0, 500.0]);
+    let pictures = EyePictures::new(&device);
+    {
+        let eye = Eye::of(view).unwrap();
+        assert_eq!(eye.used(), [800, 500]);
         let shown = Shown {
             eye: view.position,
             ..Default::default()
         }
-        .seen_by(Some(&eye));
+        .seen_by(Some(&eye), false);
         let shown = bytes(bytemuck::bytes_of(&shown), wgpu::BufferUsages::STORAGE);
         let mut encoder = device.create_command_encoder(&Default::default());
         assert!(picker.encode(
@@ -1598,12 +1604,10 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
             &lists,
             &parts,
             &group,
-            &sky.eye_depth,
-            eye.used(),
+            &pictures,
+            eye.used().map(|n| n as f32),
             &mut encoder,
         );
-        let to = answer.create_view(&Default::default());
-        sky.encode(&eye, &to, &device, &queue, &mut encoder);
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 2560 * 1440 * 4,
@@ -1611,7 +1615,7 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            answer.as_image_copy(),
+            pictures.depth_view.texture().as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &out,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -1631,27 +1635,16 @@ fn the_ground_sees_the_sky_a_wall_leaves_it() {
             .sum();
         assert_eq!(seen, 2, "the wall behind the camera is not drawn");
         let found = read_back(&device, &out);
-        // The share of the sky a place sees, and how far off the picture says it is.
-        let at = |p: Vec3| {
-            let q = eye.clip() * (p - eye_at).extend(1.0);
+        for place in [
+            Vec3::new(9002.5, 0.0, -3000.0),
+            Vec3::new(9005.5, 0.0, -3003.0),
+            Vec3::new(9006.0, 0.6, -2999.0),
+        ] {
+            let q = eye.clip() * (place - eye_at).extend(1.0);
             let x = (q.x / q.w * 0.5 + 0.5) * 800.0;
             let y = (0.5 - q.y / q.w * 0.5) * 500.0;
-            let texel = found[y as usize * 2560 + x as usize].to_bits();
-            let far = from_half((texel >> 16) as u16);
-            assert!((far - q.w).abs() < 0.03 * q.w, "{far} for {}", q.w);
-            from_half(texel as u16)
-        };
-        for z in [-3003.0, -3000.0, -2998.5] {
-            let open = at(Vec3::new(9002.5, 0.0, z));
-            assert!(open > 0.995, "open ground at level {level}: {open}");
-            for away in [0.15f32, 0.3, 0.5, 1.0, 2.0] {
-                let here = at(Vec3::new(9006.0 - away, 0.0, z));
-                let exact = 0.5 * (1.0 + away / away.hypot(1.0));
-                assert!(
-                    (here - exact).abs() < off,
-                    "level {level}, {away} yd: {here}, not {exact}"
-                );
-            }
+            let far = view.near / found[y as usize * 2560 + x as usize];
+            assert!((far - q.w).abs() < 0.01 * q.w, "{far} for {}", q.w);
         }
     }
 }

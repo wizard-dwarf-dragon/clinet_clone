@@ -31,6 +31,8 @@ pub struct Object {
     pub foot: [f32; 3],
     /// How its shape is bent.
     pub pose: Pose,
+    /// The thing it is a part of; 0 for none.
+    pub belongs_to: u32,
 }
 
 struct Fed {
@@ -100,6 +102,7 @@ pub fn mark_of(m: &MaterialData) -> u64 {
         wind,
         sort_order,
         coplanar_layer,
+        average_color,
         draw_at_infinity,
         indoors,
     } = m;
@@ -110,7 +113,7 @@ pub fn mark_of(m: &MaterialData) -> u64 {
     (emission_when, emission_mask, emission_bloom).hash(&mut h);
     (sort_order, coplanar_layer, draw_at_infinity, indoors).hash(&mut h);
     let numbers = uv_offset.iter().chain(color_tint).chain(emission);
-    for n in numbers.chain(distance_fade) {
+    for n in numbers.chain(distance_fade).chain(average_color) {
         // 0 and -0 are equal, so they must share a mark.
         (n + 0.0).to_bits().hash(&mut h);
     }
@@ -290,6 +293,7 @@ impl<K: Hash + Eq + Copy> WorldFeeder<K> {
                 placement: object.placement,
                 foot: object.foot,
                 pose: object.pose,
+                belongs_to: object.belongs_to,
             })
         });
         match instance {

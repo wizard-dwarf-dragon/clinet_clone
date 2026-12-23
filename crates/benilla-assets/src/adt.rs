@@ -21,6 +21,7 @@ use formats::{
     ALPHA_MAP_SIZE,
 };
 
+use crate::average_color::{average_of_chain, linear_color};
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
     alpha_array_image, layer_array_image, normal_array_image, pack_layers, read_normal_layer,
@@ -52,6 +53,35 @@ pub struct AdtTile {
     pub planar: Option<Arc<dyn WaterClasses>>,
 }
 
+/// The ground's colour where a texture of it cannot be read (sRGB).
+const FALLBACK_GROUND: [u8; 3] = [107, 133, 82];
+
+/// The share of light sent back by ground whose textures are not known: the distant ground's.
+pub fn unknown_ground_color() -> [f32; 3] {
+    linear_color(FALLBACK_GROUND)
+}
+
+/// The average colour of a chunk: its layers', each by how much of the chunk shows it
+/// (`terrain.wgsl` lays layer 1, 2 and 3 over what is under it, by the alpha map's R, G and B).
+fn mixed(layers: [[f32; 3]; 4], alpha_map: Option<&[u8]>) -> [f32; 3] {
+    let mut shows = [0.0f32; 4];
+    let texels = alpha_map.unwrap_or_default().as_chunks::<4>().0;
+    for texel in texels {
+        let mut under = 1.0;
+        for i in (1..4).rev() {
+            let over = f32::from(texel[i - 1]) / 255.0;
+            shows[i] += under * over;
+            under *= 1.0 - over;
+        }
+        shows[0] += under;
+    }
+    if texels.is_empty() {
+        return layers[0];
+    }
+    let share = 1.0 / texels.len() as f32;
+    [0, 1, 2].map(|c| (0..4).map(|i| shows[i] * share * layers[i][c]).sum())
+}
+
 /// One drawn chunk's array indices, uniform over its vertices.
 #[derive(Clone, Copy, Default)]
 pub struct ChunkShading {
@@ -60,6 +90,8 @@ pub struct ChunkShading {
     pub layers: [u32; 4],
     /// The alpha-array index (vertex `UV1.x`); 0 when the chunk has no map.
     pub alpha: u32,
+    /// The share of red, green and blue light the chunk sends back, from the textures mixed on it.
+    pub average_color: [f32; 3],
 }
 
 /// One drawn MCNK chunk's mesh in Bevy space and absolute world coords; `None` for a chunk the
@@ -155,6 +187,8 @@ impl AssetLoader for AdtLoader {
         // Layer array: a solid-green fallback at index 0, then each unique layer texture, packed
         // once the whole tile is read.
         let mut layers: Vec<RawLayer> = Vec::new();
+        // Each layer's average colour, the fallback's first.
+        let mut averages = vec![linear_color(FALLBACK_GROUND)];
         // GFX (normal maps): each entry of `layers`' normal map, when the folder holds one.
         let mut normal_layers: Vec<Option<Vec<Vec<u8>>>> = Vec::new();
         let mut layer_index: HashMap<String, u32> = HashMap::new();
@@ -181,6 +215,7 @@ impl AssetLoader for AdtLoader {
                 } else if let Some(layer) = read_layer(ctx, &key).await {
                     // +1: index 0 is the fallback layer, which is not in `layers`.
                     let index = layers.len() as u32 + 1;
+                    averages.push(average_of_chain(&layer.chain).unwrap_or(averages[0]));
                     layers.push(layer);
                     normal_layers.push(read_normal_layer(&key));
                     layer_index.insert(key, index);
@@ -204,6 +239,7 @@ impl AssetLoader for AdtLoader {
             shading.push(ChunkShading {
                 layers: li,
                 alpha: ai,
+                average_color: mixed(li.map(|i| averages[i as usize]), alpha_map.as_deref()),
             });
         }
 
@@ -216,7 +252,10 @@ impl AssetLoader for AdtLoader {
         let planar = tile_water_map(ctx, &tile.chunks);
 
         let layer_count = layers.len() as u32 + 1;
-        let packed = pack_layers([107, 133, 82, 0], layers);
+        let packed = {
+            let [r, g, b] = FALLBACK_GROUND;
+            pack_layers([r, g, b, 0], layers)
+        };
         // Per tile, so a log shows which tiles fell back to the decoded format.
         debug!(
             "adt {}: layer array {layer_count} x {:?}, {} KiB",
@@ -302,4 +341,18 @@ fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     acc.into_iter()
         .map(|n| n.normalize_or_zero().to_array())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chunks_colour_is_its_layers_by_how_much_each_shows() {
+        let layers = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5; 3]];
+        assert_eq!(mixed(layers, None), layers[0]);
+        // One texel all of layer 2, which lies over layer 1; one of the bottom layer.
+        let map = [255, 255, 0, 0, 0, 0, 0, 0];
+        assert_eq!(mixed(layers, Some(&map)), [0.5, 0.0, 0.5]);
+    }
 }

@@ -218,6 +218,8 @@ pub fn describe(b: &WowBatch<'_>) -> MaterialData {
         } else {
             0
         },
+        // The feeder works it out, once the texture has loaded.
+        average_color: [1.0; 3],
         draw_at_infinity: b.sky,
         indoors: b.interior,
     }

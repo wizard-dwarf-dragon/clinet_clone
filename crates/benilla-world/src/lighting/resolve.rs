@@ -19,6 +19,12 @@ use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLi
 /// (`0x6cefcb`–`0x6cf051`).
 const WMO_FOG_RAMP_PER_SEC: f32 = 0.25;
 
+/// The share of the sky's light taken to reach a room's air.
+const ROOM_SKY: f32 = 0.15;
+
+/// A fog: its colour as painted, and where it starts and ends (yd).
+type FogTriple = ([f32; 3], f32, f32);
+
 /// The camera-in-WMO interior crossfade, the reference's `[0xce9bdc]`, its fog target staged at
 /// `0x6cef43`–`0x6cef62`: in a WMO interior the scene fog, storm veil included, fades toward the
 /// building's MFOG fog over 4 s, and the same `t` is the WMO skybox's slot alpha (`crate::skybox`
@@ -29,6 +35,8 @@ const WMO_FOG_RAMP_PER_SEC: f32 = 0.25;
 pub struct WmoCrossfade {
     t: f32,
     staged: Option<crate::wmo_portal::WmoFogTarget>,
+    /// How far the eye has come into a room, `[0, 1]`, with a fog of its own or without.
+    inside: f32,
 }
 
 impl WmoCrossfade {
@@ -36,6 +44,32 @@ impl WmoCrossfade {
     pub fn t(&self) -> f32 {
         self.t
     }
+    /// The fog `(color, start, end)` of a room without one of its own, from the fog `outdoors` and the
+    /// zone's `calm` one, without its storm. The storm stays outside. Fog glows by the sky's light, so
+    /// in a room it gets the share the walls get. It comes in at the crossfade's pace, or walking
+    /// through a door would switch it.
+    fn room_air(
+        &mut self,
+        in_room: bool,
+        outdoors: FogTriple,
+        calm: FogTriple,
+        dt: f32,
+    ) -> FogTriple {
+        let dir = if in_room { 1.0 } else { -1.0 };
+        self.inside = (self.inside + dir * WMO_FOG_RAMP_PER_SEC * dt).clamp(0.0, 1.0);
+        let k = self.inside;
+        if k <= 0.0 {
+            return outdoors;
+        }
+        let light = super::srgb_to_linear;
+        let (from, to) = (light(outdoors.0), light(calm.0).map(|c| c * ROOM_SKY));
+        (
+            super::sky::linear_to_srgb(std::array::from_fn(|c| from[c] + (to[c] - from[c]) * k)),
+            outdoors.1 + (calm.1 - outdoors.1) * k,
+            outdoors.2 + (calm.2 - outdoors.2) * k,
+        )
+    }
+
     /// Advances the ramp by `dt` toward `target` and returns the committed `(color, start, end)`,
     /// staged as `end = min(end, farclip)` and `start = end × start_scalar` (`0x6cef56`).
     fn blend(
@@ -351,7 +385,10 @@ pub(super) fn update_time_lighting(
     weather: Option<Res<crate::weather::WeatherState>>,
     view: Res<crate::view::ViewDistance>,
     time: Res<Time>,
-    wmo_fog: Res<crate::wmo_portal::CameraWmoFog>,
+    (wmo_fog, room): (
+        Res<crate::wmo_portal::CameraWmoFog>,
+        Res<crate::wmo_portal::CameraInteriorClaim>,
+    ),
     mut wmo_ramp: ResMut<WmoCrossfade>,
     mut clock: ResMut<GameClock>,
     mut lighting: ResMut<WowLighting>,
@@ -400,7 +437,8 @@ pub(super) fn update_time_lighting(
     let storm = weather
         .as_ref()
         .map_or(0.0, |w| crate::weather::storm_blend(w.sky_density));
-    let atmo = sampler
+    // And the same without the storm: a room's air.
+    let (atmo, calm) = sampler
         .as_ref()
         .map(|s| {
             let clear =
@@ -408,12 +446,12 @@ pub(super) fn update_time_lighting(
             if storm > 0.0 {
                 let stormy =
                     s.0.sample_blended(map, wow_pos, minute * 2, true, submerged, ghost);
-                clear.lerp(&stormy, storm)
+                (clear.lerp(&stormy, storm), clear)
             } else {
-                clear
+                (clear, clear)
             }
         })
-        .unwrap_or(Atmosphere::DEFAULT);
+        .unwrap_or((Atmosphere::DEFAULT, Atmosphere::DEFAULT));
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
     // the near veil, and the short storm end whites out the middle distance.
@@ -426,11 +464,19 @@ pub(super) fn update_time_lighting(
     let (wmo_fog_color, wmo_fog_start, wmo_fog_end) = if submerged.any() {
         (atmo.fog_color, fog_start, fog_end)
     } else {
+        let (calm_start, calm_end) =
+            super::fog_model::scene_fog(calm.fog_end, calm.fog_start_frac, view.farclip);
+        let (color, start, end) = wmo_ramp.room_air(
+            room.0.is_some(),
+            (atmo.fog_color, fog_start, fog_end),
+            (calm.fog_color, calm_start, calm_end),
+            time.delta_secs(),
+        );
         wmo_ramp.blend(
             wmo_fog.0,
-            atmo.fog_color,
-            fog_start,
-            fog_end,
+            color,
+            start,
+            end,
             view.farclip,
             time.delta_secs(),
         )
@@ -663,6 +709,37 @@ mod tests {
         assert!(ramp.staged.is_none(), "latch releases at t = 0");
     }
 
+    /// A room without a fog of its own has the zone's calm fog, not its storm, by the share of the sky's
+    /// light its walls get. It comes in over four seconds, and outdoors the fog is as it was. A room's
+    /// own fog is shown as filed.
+    #[test]
+    fn a_rooms_air_has_no_storm_and_the_sky_light_its_walls_get() {
+        let light = super::super::srgb_to_linear;
+        let storm = ([0.42, 0.55, 0.64], -139.0, 278.0);
+        let calm = ([0.3, 0.5, 0.7], 125.0, 500.0);
+        let mut ramp = WmoCrossfade::default();
+        assert_eq!(ramp.room_air(false, storm, calm, 1.0), storm);
+        let half = ramp.room_air(true, storm, calm, 2.0);
+        assert!((half.1 - -7.0).abs() < 1e-3 && (half.2 - 389.0).abs() < 1e-3);
+        let whole = ramp.room_air(true, storm, calm, 2.0);
+        assert_eq!((whole.1, whole.2), (calm.1, calm.2));
+        for c in 0..3 {
+            assert!((light(whole.0)[c] - ROOM_SKY * light(calm.0)[c]).abs() < 1e-5);
+            assert!(whole.0[c] < half.0[c] && half.0[c] < storm.0[c]);
+        }
+        let own = WmoFogTarget {
+            color: [1.0, 0.5, 0.0],
+            end: 194.4,
+            start_scalar: 0.25,
+        };
+        let air = ramp.room_air(true, storm, calm, 4.0);
+        let (color, ..) = ramp.blend(Some(own), air.0, air.1, air.2, 1100.0, 4.0);
+        for (is, filed) in color.iter().zip(own.color) {
+            assert!((is - filed).abs() < 1e-6);
+        }
+        assert_eq!(ramp.room_air(false, storm, calm, 4.0), storm);
+    }
+
     /// The resolve at `minute` on the manual clock, clear and dry at the spawn point (no camera);
     /// the resolved light.
     fn resolve_at(app: &mut App, minute: u32) -> WowLighting {
@@ -694,6 +771,7 @@ mod tests {
             .init_resource::<crate::view::ViewDistance>()
             .init_resource::<Time>()
             .init_resource::<crate::wmo_portal::CameraWmoFog>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<WmoCrossfade>()
             .init_resource::<GameClock>()
             .init_resource::<WowLighting>();

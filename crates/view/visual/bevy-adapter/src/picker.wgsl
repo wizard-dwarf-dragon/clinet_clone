@@ -17,14 +17,16 @@ struct Instance {
     first_row: u32,
     bones: u32,
     reach: f32,
-    unused_0: u32,
-    unused_1: u32,
+    belongs_to: u32,
+    unused: u32,
 }
 
 struct Material {
     casts: u32, // 0 nothing, 1 the whole surface, 2 where its texture is not see-through
     texture: u32,
     sways: u32,
+    two_sided: u32,
+    color: vec3<f32>,
     unused: u32,
 }
 
@@ -37,8 +39,8 @@ struct Mesh {
     base_vertex: i32,
     // Which pair of vertex and index memory it is in.
     block: u32,
-    unused_0: u32,
-    unused_1: u32,
+    vertex_count: u32,
+    unused: u32,
 }
 
 struct Slice {

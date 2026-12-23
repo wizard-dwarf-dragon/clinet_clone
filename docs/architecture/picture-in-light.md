@@ -106,6 +106,9 @@ Colour grading, the zone glow, sharpening, the underwater view and the mist keep
 brightness, after the end step. The underwater view and the mist still convert back and forth
 inside themselves. They go with the water redesign and the rest of H.
 
+The water still adds two things in screen brightness inside its own shader: the lift in its body and the
+lamplight that pools on it. Its redesign, after the bounced light, replaces both.
+
 ## How we check it
 
 1. **A small trial first:** a camp fire by night, a foggy noon and a spell, old beside new, before the rest
@@ -136,6 +139,11 @@ showed a camp fire about as strong as before, and a spell that shows its colours
 a picture of middling brightness, as the old ones did: 4 for 9, 0.9 for 2 and 0.18 for 0.16. Their colour was
 matched the same way: the sun's colour is leaned toward white as light, by 0.75 (0.55 for the shafts across the
 sky), and toward the fog's by 0.17, because a colour turned into light is a deeper one.
+
+**See-through edges in the character panes.** The interface draws these pictures over what is behind them.
+A pixel a surface covers in part holds that share of its light, so the end step works out the brightness of
+the whole surface first and takes the share after. A glow covers nothing and is shown as it is; where a glow
+and an edge share a pixel, light up to white counts as the surface's. The world's picture is never see-through.
 
 **Layers that multiply the picture**, such as a blob shadow, are worked out as painted and turned into
 light where they leave the shader (`light_hook.wgsl`, `filter_light`).

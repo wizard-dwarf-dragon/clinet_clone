@@ -1,6 +1,6 @@
 // Draws one slice of the near map (near_map.rs): the depth of every object the picker listed, as
 // seen from the sun or the moon; or, in the same way, the world's depth as the camera sees it
-// (sky_visibility.rs). The records match world_table.rs, near_slices.rs and near_map.rs.
+// (eye.rs). The records match world_table.rs, near_slices.rs and near_map.rs.
 // The one sway law (`wind_hook.wgsl`) is put in front of this text, and `Wind` is its record.
 
 struct Instance {
@@ -16,14 +16,16 @@ struct Instance {
     first_row: u32,
     bones: u32,
     reach: f32,
-    unused_0: u32,
-    unused_1: u32,
+    belongs_to: u32,
+    unused: u32,
 }
 
 struct Material {
     casts: u32, // 0 nothing, 1 the whole surface, 2 where its texture is not see-through
     texture: u32,
     sways: u32,
+    two_sided: u32,
+    color: vec3<f32>,
     unused: u32,
 }
 
@@ -46,11 +48,11 @@ struct Shown {
     body: u32,
     used: f32,
     movers: u32,
-    sky_used: vec2<f32>,
+    seen_used: vec2<f32>,
     wind: Wind,
     // From a place measured from the eye to the camera's picture.
     eye_clip: mat4x4<f32>,
-    sky_asked: u32,
+    bounced: u32,
 }
 
 @group(0) @binding(0) var<storage, read> instances: array<Instance>;
@@ -129,10 +131,50 @@ fn posed_vertex(
     return in_slice(posed(object, position, joints, weights));
 }
 
+// The same as the camera sees it, with where it is from the eye.
+struct Seen {
+    @builtin(position) at: vec4<f32>,
+    @location(0) from_eye: vec3<f32>,
+}
+
+fn seen(point: vec3<f32>) -> Seen {
+    return Seen(in_slice(point), point - shown.eye);
+}
+
+@vertex
+fn eye_vertex(@location(0) position: vec3<f32>, @builtin(instance_index) object: u32) -> Seen {
+    return seen(in_world(object, position));
+}
+
+@vertex
+fn posed_eye_vertex(
+    @location(0) position: vec3<f32>,
+    @location(2) joints: vec4<u32>,
+    @location(3) weights: vec4<f32>,
+    @builtin(instance_index) object: u32,
+) -> Seen {
+    return seen(posed(object, position, joints, weights));
+}
+
+// Which way the triangle under a pixel looks, toward the eye: a triangle is flat, so this is exact.
+fn facing(from_eye: vec3<f32>) -> vec4<f32> {
+    let n = cross(dpdx(from_eye), dpdy(from_eye));
+    let long = length(n);
+    // Seen exactly along its edge: it looks at the eye as well as anywhere.
+    let way = select(-normalize(from_eye), n / max(long, 1e-30), long > 1e-30);
+    return vec4(select(way, -way, dot(way, from_eye) > 0.0), 0.0);
+}
+
+@fragment
+fn eye_fragment(s: Seen) -> @location(0) vec4<f32> {
+    return facing(s.from_eye);
+}
+
 struct Card {
     @builtin(position) at: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) texture: u32,
+    @location(2) from_eye: vec3<f32>,
 }
 
 // A cutout: moved as the wind moves it in the picture, then cut to its texture's shape.
@@ -142,7 +184,7 @@ fn card(object: u32, at: vec3<f32>, uv: vec2<f32>) -> Card {
     if material.sways == 1u {
         point += tree_offset(point, instances[object].foot, shown.eye, shown.wind);
     }
-    return Card(in_slice(point), uv, material.texture);
+    return Card(in_slice(point), uv, material.texture, point - shown.eye);
 }
 
 @vertex
@@ -170,4 +212,13 @@ fn card_fragment(card: Card) {
     if textureSample(textures[card.texture], samplers[card.texture], card.uv).a < SEE_THROUGH {
         discard;
     }
+}
+
+@fragment
+fn eye_card_fragment(card: Card) -> @location(0) vec4<f32> {
+    let way = facing(card.from_eye);
+    if textureSample(textures[card.texture], samplers[card.texture], card.uv).a < SEE_THROUGH {
+        discard;
+    }
+    return way;
 }

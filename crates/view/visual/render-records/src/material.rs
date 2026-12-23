@@ -185,6 +185,9 @@ pub struct MaterialData {
     /// Its layer among coplanar surfaces: a later layer draws over an earlier one at equal depth
     /// (0 = none).
     pub coplanar_layer: u16,
+    /// The share of red, green and blue light it sends back, over its whole surface: its average
+    /// colour, in linear light, 0 to 1. Light that bounces off it takes this colour.
+    pub average_color: [f32; 3],
     /// Drawn at infinite distance, behind the whole world (a skybox).
     pub draw_at_infinity: bool,
     /// TEMPORARY, the indoor gate (LEFTOVERS rows 9, 17, 22 and 30): an authored indoor surface.
@@ -217,6 +220,7 @@ impl Default for MaterialData {
             wind: Wind::None,
             sort_order: 0,
             coplanar_layer: 0,
+            average_color: [1.0; 3],
             draw_at_infinity: false,
             indoors: false,
         }
@@ -240,6 +244,7 @@ mod tests {
         assert_eq!(m.blend, Blend::Opaque);
         assert!(m.depth_write && m.depth_test && !m.unlit && !m.two_sided);
         assert_eq!(m.color_tint, [1.0; 3]);
+        assert_eq!(m.average_color, [1.0; 3]);
         assert_eq!(m.emission, [0.0; 3]);
         assert!(!m.fades_with_distance());
         assert!(!m.indoors);

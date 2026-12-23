@@ -70,8 +70,8 @@ In plain words:
 
 ### What M1 left for later
 
-- Since step M4b the sun and the moon are physical lights in linear units. The fog colours are
-  still Light.dbc's gamma values (ledger row F10c).
+- Since step M4b the sun and the moon are physical lights in linear units, and since the picture
+  holds light (`docs/architecture/picture-in-light.md`) the fog colours are linear too.
 - `room_fog` is the fog of the room the camera stands in: a camera-position switch on the
   atmosphere (LEFTOVERS row 21) that goes in step W1.
 - The water's colour rows are not frame light. They are packed beside these rows, unchanged,

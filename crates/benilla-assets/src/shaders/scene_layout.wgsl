@@ -7,7 +7,8 @@
 // The bindings live in the group the pipeline names with the shader def `SCENE_GROUP`: a Bevy
 // material's own group (`MATERIAL_BIND_GROUP`), the static pass's group 2, the effect pass's
 // group 1. Their numbers are the same everywhere (`benilla_assets::scene_inputs`):
-//   87 how much of the sky each point of the picture sees,
+//   85, 86, 87 the bounced light: the light grid, how the light on what the camera sees changes as a
+//   face turns, and that light,
 //   88 the near map (sun and moon), 89 where its slices are,
 //   90 the light blob, 91 the light-shadow atlas, 92 its comparison sampler, 93 its table.
 // A pipeline binds only what its shaders use; the static pass and the surface materials bind all
@@ -23,6 +24,7 @@
 #import benilla::monkey_frame::MonkeyFrame
 #import benilla::light_shadow::TorchTable
 #import benilla::shadow_hook::NearSlices
+#import benilla::light_grid_rows::LightGrid
 
 // The frame's light: rows 0-20, the point table, the frame settings and the rain shelter grid.
 // Row 17, field by field.
@@ -38,7 +40,7 @@ struct FrameRows {
     sun: vec4<f32>,          // 1  rgb the sun's light (linear, after the air); w unread
     sun_dir: vec4<f32>,      // 2  xyz the sun's TRAVEL direction (to-sun = −xyz); w directional on
     world: vec4<f32>,        // 3  x 1 in the world, 0 in an off-world view (no near map there)
-    fog: vec4<f32>,          // 4  rgb the scene fog (gamma); w fog on (> 0.5)
+    fog: vec4<f32>,          // 4  rgb the scene fog (linear); w fog on (> 0.5)
     fog_params: vec4<f32>,   // 5  x start yd, y end yd, z free, w farclip
     moon: vec4<f32>,         // 6  rgb the moon's light (linear, after the air); w unread
     moon_dir: vec4<f32>,     // 7  xyz the moon's TRAVEL direction (unit; to-moon = −xyz); w unread
@@ -47,7 +49,7 @@ struct FrameRows {
     // Not frame light: they ride here until step W3 moves water's inputs.
     water: array<vec4<f32>, 4>,
     night: NightRow,         // 17 the night fraction and the glow tier
-    room_fog: vec4<f32>,     // 18 rgb the camera's room fog (gamma); w fog on (LEFTOVERS row 21)
+    room_fog: vec4<f32>,     // 18 rgb the camera's room fog (linear); w fog on (LEFTOVERS row 21)
     room_fog_params: vec4<f32>, // 19 x start yd, y end yd; zw free
     point_count: vec4<f32>,  // 20 x the live point lights
     // Two rows a light, nearest the camera first: `[pos.xyz, reach yd]`, `[rgb, shadow slot + 1]`.
@@ -88,7 +90,9 @@ struct LightBlob {
 
 @group(#{SCENE_GROUP}) @binding(90) var<storage, read> blob: LightBlob;
 // The light-shadow atlas (Depth32, reverse-Z), its comparison sampler and its table.
-@group(#{SCENE_GROUP}) @binding(87) var sky_seen: texture_2d<f32>;
+@group(#{SCENE_GROUP}) @binding(85) var<storage, read> bounced_grid: LightGrid;
+@group(#{SCENE_GROUP}) @binding(86) var bounced_lean: texture_2d<f32>;
+@group(#{SCENE_GROUP}) @binding(87) var bounced_seen: texture_2d<f32>;
 @group(#{SCENE_GROUP}) @binding(88) var near_map: texture_depth_2d_array;
 @group(#{SCENE_GROUP}) @binding(89) var<storage, read> near_slices: NearSlices;
 @group(#{SCENE_GROUP}) @binding(91) var shadow_atlas: texture_depth_2d_array;
