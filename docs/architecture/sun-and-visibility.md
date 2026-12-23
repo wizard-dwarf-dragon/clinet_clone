@@ -21,8 +21,8 @@ would get wet. We also have **three suns** that disagree with each other. This d
 **one sun** (and one moon) in the Model. The sun is a disc at infinity, about half a degree wide,
 moving east to west with the server's clock. **One visibility system** in the renderer answers
 V(P, d) for every source out to the view distance, from pictures it keeps and draws again only when
-they are no longer true. Everything that is loaded casts, the distant mountains with it. Shadow edges are as soft as the source's
-real size makes them. The moon follows every one of these rules. Wherever this work is the same
+they are no longer true. Everything that is loaded casts, the distant mountains with it. Shadow edges are hard for now
+(l3-sun-shadows.md, section 13). The moon follows every one of these rules. Wherever this work is the same
 for other lights (the torches' shadow cubes already do much of it), one shared piece of code does
 it for all of them. Real ray tracing can later answer the same question without
 anything else changing.
@@ -73,11 +73,10 @@ and the volumetric fog's light shafts stop with them.
 
 1. **One sun and one moon, in the Model, under the same rules.** One `Sky` class owns them. The
    moon is a disc at infinity too (about half a degree wide), its direction is a function of the
-   server time, and it gets the same near map and soft edges as the sun. Shading, shadows, the sky
+   server time, and it gets the same near map and edges as the sun. Shading, shadows, the sky
    disc, fog shafts, rain and later GI all read the same sun. The three suns above go.
 2. **The sun is a disc at infinity.** It has a direction, not a position: its rays arrive
-   parallel, which is exact for a sun this far away. It is about 0.5° wide, and that width is what
-   softens shadows the further they fall. The record keeps the option of a light with a real
+   parallel, which is exact for a sun this far away. It is about 0.5° wide. The record keeps the option of a light with a real
    position (a flag: direction or point), so a nearby sun stays possible for other games; this
    client does not use it.
 3. **The sun's direction is a function of the server time.** It rises in the east and sets in the
@@ -111,9 +110,8 @@ and the volumetric fog's light shafts stop with them.
    mountain. We first planned a far map of its own, filled over many frames by a rotating disc of
    sparse rays, because drawing the far world every frame was too dear. Slices are now kept from
    frame to frame (l3-sun-shadows.md, section 9), which saves the same cost without a second map.
-   **The soft edge** is estimated: one picture from the disc's centre, and the edge computed from the
-   source's real size and how far the shadow falls. If edges ever look wrong, the map upgrades to
-   several points of the disc (exact, a few maps' cost).
+   **The edge** is hard (l3-sun-shadows.md, section 13). We first estimated a soft one from the
+   source's size and the distance of what is in the way; it made shadows flicker.
 8. **On the GPU.** The CPU is our bottleneck (Anvilmar: GPU 4.9 ms, main thread 6.8 ms; busy spots
    use 7.5–11.5 ms of the GPU's 16.7). The rays are sent by **drawing** the world from the source
    into a depth image, which every GPU does fast, and the drawing is **GPU-driven** from the
@@ -132,12 +130,13 @@ and the volumetric fog's light shafts stop with them.
    heading and veer, not single gusts). Its spread of directions plays the part of the sun's disc.
    The falling drops and the wet surfaces use the same direction; the drops add the viewer's own
    motion on top, as rain seen while running really does.
-10. **Every light has a real size, and one law makes its shadows soft.** The sun's and moon's
+10. **Every light has a real size, and one law makes its shadows soft.** (The sun's and moon's edges are
+   hard until that law comes with the light calculation itself: l3-sun-shadows.md, section 13.) The sun's and moon's
    discs, a torch's flame, a lantern's glass: every light record carries its size, every
    shadow's softness comes from that size and the distances, and no light keeps a tuned
    softness constant. The shaders ask one question for every light ("how much of this light,
    with its size, reaches P?"). **How** each kind of light gets its answer is the visibility
-   system's choice, by cost: the estimate (decision 7) for the sun, the moon and the many
+   system's choice, by cost: an estimate for the many
    torches, whose small flames make it nearly exact. With hardware ray tracing later, every light
    uses the same exact method (a ray per pixel toward a random point of the light, built up over
    frames), as a change inside the visibility system only.
@@ -270,7 +269,7 @@ same, the sun, the moon, rain and the torches share one piece of code:
 | Keep the static world cached and redraw only what moved (`static_gx/torch_depth.rs`) | static faces cached, moving things overlaid on the nearest lights | each slice keeps a picture of the still things, and the moving ones are drawn on a copy |
 | Keep the old map until the new one is complete (the B1 flicker lesson) | yes | a slice is drawn again within the frame that shows it |
 | One atlas, each map sized by how much of the screen it serves (`static_gx/torch_atlas.rs`) | cube faces 64–1024 | sun and moon maps become larger entries of the same allocator |
-| Soft edges that grow with distance from the blocker (`light_shadow.wgsl`) | yes, with tuned constants | one physical law for every light: softness from the source's real size (a torch's flame, the sun's disc); the torches lose their tuned constants |
+| Soft edges that grow with distance from the blocker (`light_shadow.wgsl`) | yes, with tuned constants | hard for the sun and moon (decision 7); one law for every light comes with the light calculation (decision 10), and the torches then lose their tuned constants |
 | Re-project the last frames onto this one (`froxel.rs`, the fog volume's history) | (the fog volume) | not needed: nothing is averaged over frames |
 | One question per light in `scene.wgsl` (`point_visibility`) | yes | becomes one visibility question for every source: torch, sun, moon, rain |
 
@@ -282,7 +281,7 @@ step, so no two copies exist.
 | Today | After |
 |---|---|
 | Three sun directions | One `Sky` sun, plus the moon |
-| Torch shadows softened by tuned constants | Softness from each light's real size, one law for every light |
+| Torch shadows softened by tuned constants | Softness from each light's real size, one law for every light (decision 10) |
 | The shadow sun's 18°–65° clamp | Gone: a low sun casts long shadows, cast from as far as the distant mountains |
 | Sun shadows end at `shadowDistance` | The near map, out to the view distance |
 | The CPU shelter grid (±48 yd, straight down) | The same visibility system, on the GPU, along the wind-slanted rain direction |
@@ -316,7 +315,7 @@ M4 is the most visible: the shading sun starts to rise and set.
 2. ~~The moon's path and phase.~~ Decided: the same sine-curve path, half a turn behind the sun,
    always full for now; low in the sky it dims and reddens by the same air law as the sun
    (decision 3).
-3. ~~The soft edge.~~ Decided: estimated from the source's size, near and far
+3. ~~The soft edge.~~ Decided: hard for the sun and moon for now, near and far
    (decision 7).
 4. ~~Rays by drawing or by hardware ray tracing first?~~ Decided: drawing, GPU-driven from the
    start, on one GPU world table that ray tracing reuses later (decision 8).
@@ -355,7 +354,7 @@ So the design can be checked against the literature:
 | Rays from the light, first hit kept | **shadow mapping** (Williams, 1978) |
 | Dense near map, coarser maps further out | **cascaded shadow maps** |
 | Far maps refreshed a slice at a time and kept between frames | **cached / time-sliced shadow cascades**; tiled versions are **virtual shadow maps** |
-| The soft edge from the light's size and the distance to the blocker | **PCSS**, percentage-closer soft shadows (Fernando, 2005); the torches' filter is one |
+| The soft edge from the light's size and the distance to the blocker | **PCSS**, percentage-closer soft shadows (Fernando, 2005); the torches' filter is one, the sun and moon had one until section 13 of l3-sun-shadows.md |
 | Averaging the answers from many points of the light | **area-light sampling**, Monte Carlo integration over the light; with shadow maps, Heckbert & Herf (1997) |
 | Points spread by the golden angle | a **Vogel disc** (a Fibonacci spiral), a low-discrepancy pattern |
 | Turning the pattern each frame and building up the result | **temporal accumulation** (with re-projection, as in temporal anti-aliasing and ray-traced soft shadows) |

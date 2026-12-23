@@ -58,7 +58,7 @@ pub struct SkySource {
     pub direction: [f32; 3],
     /// A direction at infinity, or a point.
     pub kind: SourceKind,
-    /// How wide the source looks, in degrees (the sun about 0.5°): the softness of its shadows.
+    /// How wide the source looks, in degrees (the sun about 0.5°): when the last of its disc has set.
     pub angular_size: f32,
     /// The light it sends, linear, after the air it passed through (dimmed and reddened low in
     /// the sky, zero below the horizon).

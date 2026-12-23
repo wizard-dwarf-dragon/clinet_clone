@@ -100,7 +100,7 @@ impl SkyPath {
 pub struct SkyBody {
     /// Unit vector toward the body (Bevy space).
     pub direction: Vec3,
-    /// How wide it looks, degrees: the light's size (shadow softness), not the drawn disc's.
+    /// How wide it looks, degrees: the light's size (when its disc has set), not the drawn disc's.
     pub angular_size: f32,
     /// The light it sends, linear, after the air (zero below the horizon).
     pub colour: [f32; 3],

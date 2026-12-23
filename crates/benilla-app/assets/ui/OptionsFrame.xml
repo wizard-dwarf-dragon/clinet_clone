@@ -696,7 +696,7 @@
                         "How strongly lava lights its surroundings. 0 turns the glow off.",
                     SUN_SHADOWS =
                         "How finely the sun and the moon draw the shadows of ground, buildings and "
-                        .. "scenery, out to the view distance. Higher is sharper and smoother and "
+                        .. "scenery, out to the view distance. Higher is sharper and "
                         .. "uses more GPU time. These shadows are never off.",
                     INTERIOR_SHADOWS =
                         "Lets lights cast real shadows, indoors and out, day and night: a candle "
@@ -1042,7 +1042,7 @@
                         "Насколько сильно лава освещает всё вокруг. При 0 свечение отключено.",
                     SUN_SHADOWS =
                         "Насколько подробно солнце и луна рисуют тени земли, зданий и окружения до "
-                        .. "предела видимости. Выше — чётче и плавнее, но требует больше времени "
+                        .. "предела видимости. Выше — чётче, но требует больше времени "
                         .. "видеокарты. Эти тени не отключаются.",
                     INTERIOR_SHADOWS =
                         "Источники света отбрасывают настоящие тени в помещениях и снаружи, днём "

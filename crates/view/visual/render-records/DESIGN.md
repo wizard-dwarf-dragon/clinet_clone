@@ -635,12 +635,12 @@ In plain words:
   set, by geometry, not by a chosen ramp.
 - **The records carry sources, not recipes.** `FrameLight` gets `sun` and `moon` as `SkySource`
   records: direction, kind (direction now; a point stays possible for our own games), angular
-  size (the real 0.53°, used for soft shadows from L3 on), linear colour and strength. The old
+  size (the real 0.53°), linear colour and strength. The old
   `sun_color`, `sun_specular` and `sun_direction` go. The field the code calls `ambient` is
   renamed `sky`, as this diagram names it: the sky's own light stays WoW's colour by time of day
   until W1, made linear by the Model.
 - **The drawn discs are not the light's size.** The angular size in the record is the light's: it
-  makes shadows soft. The sun and moon *pictures* in the sky are WoW's art (a sprite with its
+  says when the last of the disc has set. The sun and moon *pictures* in the sky are WoW's art (a sprite with its
   glare, about 4.8° wide at noon), and M4 leaves their drawing as it is: size, swelling at the
   horizon, tint. Step W1 redraws the discs lit by the atmosphere.
 - **The glow tier gets its own named field** in the packed rows, read through `scene::glow_tier()`.

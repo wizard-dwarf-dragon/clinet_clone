@@ -379,7 +379,7 @@ classDiagram
     class SkySource {
         direction : toward the body
         kind : at infinity, or a point
-        angular size : how soft its shadows are
+        angular size : how wide it looks
         colour, strength
     }
     class FrameLight {

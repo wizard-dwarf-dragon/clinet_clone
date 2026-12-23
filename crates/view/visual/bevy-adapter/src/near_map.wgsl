@@ -44,16 +44,13 @@ struct Shown {
     slices: array<Slice, SLICES>,
     eye: vec3<f32>,
     body: u32,
-    width: f32,
     used: f32,
-    taps: u32,
     movers: u32,
+    sky_used: vec2<f32>,
     wind: Wind,
     // From a place measured from the eye to the camera's picture.
     eye_clip: mat4x4<f32>,
-    sky_used: vec2<f32>,
     sky_asked: u32,
-    unused: u32,
 }
 
 @group(0) @binding(0) var<storage, read> instances: array<Instance>;

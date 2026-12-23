@@ -26,7 +26,7 @@ use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
-use render_records::{CameraView, FrameWeather, SkySource};
+use render_records::{CameraView, FrameWeather};
 use renderer::{BonesData, CallCounts, MeshData, Meter, TextureData};
 
 use crate::near_map::{widest_sway, Lie, Lists, NearMap, NearMapPass, PartDraws, Sampled, Shown};
@@ -916,7 +916,6 @@ struct Wanted {
     view: CameraView,
     body: Body,
     toward: Vec3,
-    source: SkySource,
     quality: Quality,
 }
 
@@ -1010,10 +1009,6 @@ fn take_changes(mut world: ResMut<GpuWorld>, scene: Extract<Res<SceneLight>>) {
         view,
         body,
         toward,
-        source: match body {
-            Body::Sun => light.sun,
-            Body::Moon => light.moon,
-        },
         quality: Quality::of(light.sun_shadows),
     });
     let Some(counted) = w.meter.as_ref().map(|m| expected(&m.counts())) else {
@@ -1169,14 +1164,7 @@ fn pick(
         let movers = w.table.mover_slices(&slices);
         let shown = Shown {
             movers,
-            ..Shown::new(
-                slices,
-                wanted.view.position,
-                wanted.body,
-                &wanted.source,
-                quality,
-                wind,
-            )
+            ..Shown::new(slices, wanted.view.position, wanted.body, quality, wind)
         };
         (slices, redraw, movers, shown, quality.texels)
     } else {

@@ -1,8 +1,8 @@
 #define_import_path benilla::shadow_hook
 
 // The near map's records and its one lookup (docs/architecture/l3-sun-shadows.md, step L3.2): how
-// much of the sun or the moon reaches a point, from the depth pictures the Bevy adapter keeps, each
-// with its pyramid in its smaller levels (section 9). Surfaces never call this: they ask `scene::sun_visibility`, which holds the bindings.
+// much of the sun or the moon reaches a point, from the depth pictures the Bevy adapter keeps
+// (section 13). Surfaces never call this: they ask `scene::sun_visibility`, which holds the bindings.
 //
 // The records match the adapter's `near_slices.rs` (`Slice`) and `near_map.rs` (`Shown`).
 
@@ -26,28 +26,19 @@ struct NearSlices {
     slices: array<NearSlice, NEAR_SLICES>,
     eye: vec3<f32>,
     body: u32,   // 0 none is up, 1 the sun, 2 the moon
-    width: f32,  // the width of the body's disc at one yard
     used: f32,   // the share of each picture's side in use
-    taps: u32,   // samples the edge filter takes
     movers: u32, // bit i: slice i has movers drawn on top, in layer NEAR_SLICES + i
+    sky_used: vec2<f32>, // texels of the sky visibility's picture in use
     wind: wind_hook::Wind, // the frame's wind (`scene::wind()`)
     // How much of the sky is seen (`scene::sky_visibility`): from a place measured from the eye to the
-    // camera's picture, the texels of the answer in use, and 0 when nobody asked.
+    // camera's picture, and 0 when nobody asked.
     eye_clip: mat4x4<f32>,
-    sky_used: vec2<f32>,
     sky_asked: u32,
-    unused: u32,
 }
 
 // The last part of a slice, over which it hands over to the next.
 const HAND_OVER: f32 = 0.92;
-// How many texels a soft edge is averaged over in one slice before the next, coarser one takes over.
-// It chooses the picture that is read, never how soft an edge is: that is the body's width and the
-// distance alone.
-const BLEND: f32 = 4.0;
-// Cells of the pyramid read along each side when looking for what stands in the way.
-const CELLS: i32 = 4;
-// The least a surface may face the light (the cosine) and still be followed across the filter. Below
+// The least a surface may face the light (the cosine) and still be followed across the samples. Below
 // it the light on the surface is too little to see an edge by.
 const GRAZING: f32 = 0.05;
 
@@ -60,16 +51,6 @@ fn near_place(s: NearSlice, p: vec3<f32>) -> vec3<f32> {
 // How near the slice's edge a place is: 1 and over is outside.
 fn near_edge(s: NearSlice, at: vec3<f32>) -> f32 {
     return max(max(abs(at.x), abs(at.y)), -at.z) / s.radius;
-}
-
-// Sample `i` of `n` (a multiple of 4), spread evenly over a disc of radius 1: rings of four at even
-// angles, each ring turned on from the last. Four at even angles spread the same in every direction,
-// so an edge comes out as soft whichever way it runs; a lone spiral of a few seeds does not.
-fn near_seed(i: u32, n: u32) -> vec2<f32> {
-    let ring = f32(i / 4u);
-    let r = sqrt((ring + 0.5) / f32(max(n / 4u, 1u)));
-    let a = f32(i % 4u) * 1.5707964 + ring * 2.3999632;
-    return r * vec2<f32>(cos(a), sin(a));
 }
 
 // Where a texel's middle lies in the slice's plane (yd), and the way back.
@@ -110,8 +91,8 @@ fn near_four(
     return lit;
 }
 
-// How much of the body reaches a point in the air: asked once, as it has no surface to soften an
-// edge on.
+// How much of the body reaches a point in the air: compared once, as it has no surface to
+// follow.
 fn near_air(
     s: NearSlice,
     layer: i32,
@@ -151,67 +132,18 @@ fn near_face(s: NearSlice, p: vec3<f32>, n: vec3<f32>) -> NearFace {
     return f;
 }
 
-// Whether the light only grazes the surface: each texel is then stretched long across it.
-fn near_grazed(f: NearFace) -> bool {
-    return length(f.plane) > 0.5 / GRAZING;
-}
+// How far each of the four samples lies from the point, in texels.
+const SAMPLE: f32 = 0.70710678;
 
-// What covers part of the body as seen from the surface, within `look` (yd) of the point: the sum of
-// the distances (yd), how many cells hold something, and the farthest. `cone` is half the body's width
-// at one yard: a thing `away` covers part of the disc only if it stands within `cone * away` of the
-// line to its middle. Read from the pyramid level whose CELLS x CELLS cells span the look, each cell
-// the depth nearest the body in its square, compared with the highest the surface reaches there.
-fn near_in_the_way(
-    s: NearSlice,
-    layer: i32,
-    f: NearFace,
-    cone: f32,
-    look: f32,
-    map: texture_depth_2d_array,
-) -> vec3<f32> {
-    let span = s.radius + s.reach;
-    let top = i32(textureNumLevels(map)) - 1;
-    let level = clamp(i32(ceil(log2(max(2.0 * look / (f32(CELLS - 1) * s.texel), 1.0)))), 0, top);
-    let size = f32(1 << u32(level));
-    let dims = vec2<i32>(textureDimensions(map, level));
-    let side = vec2<f32>(textureDimensions(map, 0));
-    let last = min((f.last + vec2<i32>(i32(size))) >> vec2<u32>(u32(level)), dims) - vec2<i32>(1);
-    // The cells around the point reach at least 1.5 cells to each side, as far as the look.
-    let start = vec2<i32>(floor(near_texel(s, f.at.xy) / size - 0.5 * f32(CELLS - 1)));
-    var found = vec3<f32>(0.0);
-    for (var i = 0; i < CELLS * CELLS; i += 1) {
-        let c = clamp(start + vec2<i32>(i % CELLS, i / CELLS), vec2<i32>(0), last);
-        // The texels a cell covers: the last of a level also holds what was left over below it.
-        let low = vec2<f32>(c) * size;
-        let high = select(low + size, side, c == dims - vec2<i32>(1));
-        let half = 0.5 * (high - low) * s.texel;
-        let d = near_middle(s, 0.5 * (low + high) - 0.5) - f.at.xy;
-        let rise = dot(half, abs(f.plane));
-        let away = textureLoad(map, c, layer, level) * span - s.radius - f.at.z - dot(f.plane, d) - rise;
-        // The nearest the square comes to the line; what a texel holds may stand half of one nearer.
-        let near = length(max(abs(d) - half, vec2<f32>(0.0)));
-        if (away > 0.0 && near <= cone * away + 0.5 * s.texel) {
-            found += vec3<f32>(away, 1.0, 0.0);
-            found.z = max(found.z, away);
-        }
-    }
-    return found;
-}
-
-// The share of the disc that is seen, `soft` (yd) its radius where it is cut off. The picture knows
-// nothing finer than a texel, so that much is always averaged, or its texels would show as steps.
-fn near_seen(
-    s: NearSlice,
-    layer: i32,
-    f: NearFace,
-    soft: f32,
-    taps: u32,
-    map: texture_depth_2d_array,
-) -> f32 {
-    let over = max(soft, s.texel);
-    var lit = 0.0;
-    for (var i = 0u; i < taps; i += 1u) {
-        lit += near_four(s, layer, f.at, f.plane, f.at.xy + near_seed(i, taps) * over, f.last, map);
-    }
-    return lit / f32(taps);
+// How much of the light reaches a surface: the average of four samples close around the point, at
+// right angles to each other. An edge comes out about 2.4 to 2.8 texels wide across the light,
+// whatever casts it and however far away that is. The picture knows nothing finer than a texel, so fewer would show its texels as
+// steps.
+fn near_seen(s: NearSlice, layer: i32, f: NearFace, map: texture_depth_2d_array) -> f32 {
+    let r = SAMPLE * s.texel;
+    let q = f.at.xy;
+    return 0.25 * (near_four(s, layer, f.at, f.plane, q + vec2<f32>(r, 0.0), f.last, map)
+        + near_four(s, layer, f.at, f.plane, q - vec2<f32>(r, 0.0), f.last, map)
+        + near_four(s, layer, f.at, f.plane, q + vec2<f32>(0.0, r), f.last, map)
+        + near_four(s, layer, f.at, f.plane, q - vec2<f32>(0.0, r), f.last, map));
 }

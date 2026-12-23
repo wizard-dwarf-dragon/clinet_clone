@@ -17,8 +17,6 @@ pub(crate) const MARGIN: f32 = 0.125;
 /// Texels along each side of a picture: one slice with its margin at the highest quality. A lower
 /// quality draws into a corner of it.
 pub(crate) const PICTURE_TEXELS: f32 = MOST_TEXELS * (1.0 + MARGIN);
-/// The picture's levels: itself, then its pyramid down to a single texel.
-pub(crate) const LEVELS: u32 = (PICTURE_TEXELS as u32).ilog2() + 1;
 /// How far the body moves before the map is turned to it (radians): about a minute of its path.
 /// Turned every frame, the edges of still shadows would crawl.
 const TURN: f32 = 8.0e-4;
@@ -36,19 +34,17 @@ pub(crate) enum Body {
 pub(crate) struct Quality {
     /// Texels along each side of one slice.
     pub texels: f32,
-    /// Samples the edge filter takes.
-    pub taps: u32,
 }
 
 impl Quality {
     /// From the record's level, 0 the cheapest. There is no level without shadows.
     pub fn of(level: u32) -> Self {
-        let (texels, taps) = match level {
-            0 => (1024.0, 4),
-            1 => (1536.0, 8),
-            _ => (MOST_TEXELS, 16),
+        let texels = match level {
+            0 => 1024.0,
+            1 => 1536.0,
+            _ => MOST_TEXELS,
         };
-        Self { texels, taps }
+        Self { texels }
     }
 }
 /// How the view is cut: 0 is even slices, 1 is each slice the same times longer than the last.

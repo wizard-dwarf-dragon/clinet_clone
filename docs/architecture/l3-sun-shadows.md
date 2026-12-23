@@ -1,6 +1,6 @@
 # L3: the sun's and moon's own shadows (design)
 
-Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2; section 10 (L3.3) is approved. L3 builds the near map of
+Status: **Design approved, 2026-12-18.** Steps L3.1 and L3.2 are built (sections 7 and 8); section 9 finishes L3.2; section 10 (L3.3) is approved; section 13 makes the edges hard. L3 builds the near map of
 [sun-and-visibility.md](sun-and-visibility.md) (decisions 4, 6, 7a, 8 and 10) inside the Bevy adapter and
 behind the rendering interface. The distant mountains are L3b (section 12); rain and snow are L3c.
 
@@ -81,14 +81,14 @@ sequenceDiagram
    more, so a low sun cannot shine through walls (ledger row F4).
 2. **One map serves both bodies.** The moon rises as the sun sets, so the map changes hands when
    both discs are at the horizon and give no direct light.
-3. **Edges soften with distance** from the body's real size (half a degree), by one law the
-   torches join in L4. No tuned softness constant.
+3. **An edge is hard:** about 2.4 to 2.8 texels wide across the light, whatever casts it and however far
+   away (section 13). No tuned softness constant.
 4. **The near map is split into slices,** sharpest near the camera. A slice is kept from frame to
    frame and drawn again only when its picture is no longer true (section 9). It reaches
    the view distance, the far slices skipping objects too small to show.
 5. **Everything solid casts:** terrain, buildings, scenery, leafy cards cut to their leaf shape, and
    characters in the pose the picture shows. Objects behind the camera cast into view too.
-6. **One setting, `sunShadows`,** scales cost (map size, slices, filter). It is never an off switch.
+6. **One setting, `sunShadows`,** scales cost (the size of the depth pictures). It is never an off switch.
 
 ## 4. What it replaces
 
@@ -254,7 +254,7 @@ sequenceDiagram
     GPU->>GPU: draw the slice's depth picture
   end
   GPU->>GPU: draw the world: each point asks sun_visibility
-  Note over GPU: sun_visibility finds the point's slice in the near map,<br/>softens the edge by the body's real size,<br/>and multiplies by the old map's answer (until L3.3)
+  Note over GPU: sun_visibility finds the point's slice in the near map,<br/>averages four samples close around it,<br/>and multiplies by the old map's answer (until L3.3)
 ```
 
 ### What changes hands
@@ -320,13 +320,12 @@ flowchart LR
   only a quarter of a texel off the surface. A wider margin, or pushing the casters back, lets light
   in under whatever stands close to a surface that the sun grazes.
 
-## 9. Finishing L3.2: keep each slice, and a depth pyramid (2026-12-21)
+## 9. Finishing L3.2: keep each slice (2026-12-21)
 
-Two problems with L3.2 as first built. **Frame time:** the picker and all four slices ran every
-frame, although almost nothing changes from one frame to the next. **Softness** (rule 3): an edge
-must be exactly as soft as the body's width at the distance of what stands in the way. A few random
-looks over a wide area missed distant casters, so their edges came out too sharp. Nothing new is
-added to the rendering interface.
+A problem with L3.2 as first built, its **frame time:** the picker and all four slices ran every
+frame, although almost nothing changes from one frame to the next. Nothing new is
+added to the rendering interface. This step also softened edges with distance, by a search through a
+pyramid of each picture; section 13 took both out again.
 
 ### Where it sits
 
@@ -340,10 +339,9 @@ flowchart LR
     PICK[Picker, on the GPU<br/>only the slices to redraw]
     LIST[(Draw lists)]
     DRAW[Near map pass<br/>only the slices to redraw]
-    PYR["Pyramid pass<br/>NEW<br/>after each slice drawn"]
-    NEAR[("Near map<br/>4 depth pictures, each with<br/>its pyramid as smaller levels")]
+    NEAR[("Near map<br/>4 depth pictures")]
   end
-  Q["scene.wgsl: sun_visibility(point)<br/>looks for what stands in the way<br/>level by level"]
+  Q["scene.wgsl: sun_visibility(point)"]
   TABLE --> CH
   CH --> KEEP
   SL --> KEEP
@@ -353,8 +351,6 @@ flowchart LR
   LIST --> DRAW
   KEEP -- slices to redraw --> DRAW
   DRAW --> NEAR
-  NEAR --> PYR
-  PYR --> NEAR
   NEAR --> Q
   KEEP -- where each slice is --> Q
 ```
@@ -375,38 +371,19 @@ sequenceDiagram
     A->>GPU: run the picker for those slices
     loop each slice to redraw
       A->>GPU: draw its depth picture (one command per memory block)
-      A->>GPU: build its pyramid, level by level
     end
   end
   GPU->>GPU: draw the world: each point asks sun_visibility
 ```
 
-### How a point finds what stands in the way
+### Rules of keeping
 
-```mermaid
-flowchart TB
-  P[A point on a surface,<br/>in its finest slice] --> W["1. The widest look: as wide as the body's disc<br/>could be at the far end of the map.<br/>Read 4 x 4 cells of the pyramid level of that size"]
-  W --> F{Anything<br/>in the way?}
-  F -- no --> H[Read the point itself:<br/>a thin thing is still met]
-  F -- yes --> N["2. The look again, only as wide as the disc<br/>at the farthest thing found: 4 x 4 cells of a finer level.<br/>The average distance of what is in the way"]
-  N --> S["Softness = the body's width at that distance"]
-  S --> B["Average the slice where the softness<br/>spans a few texels, over the body's disc"]
-```
-
-- **A pyramid level** keeps, for each cell, the depth nearest the body of the 2 x 2 cells below it.
-  A cell says at once whether anything in it could stand in the way, at any size. It is built only
-  when its slice is drawn, so a kept slice costs nothing.
 - **Kept slices are a little larger than the view needs** (one eighth on each side), with the same
   texel. The picture is that much larger, so the shadows look the same and the camera can move
   inside the box before the slice must be redrawn.
 - **A slice is never shown untrue.** If the view has left its box or something changed in it, it is
   redrawn in the same frame. Only the body's slow move is spread out, one slice a frame. A redraw
   that could not reach every block of memory, or a new picture, is drawn again the next frame.
-- **A wide edge is read from a coarser slice** only if that slice holds the point and the whole disc
-  around it; otherwise from the finest slice that does.
-- **The softness comes from the calculation alone.** The pyramid level and the slice only choose
-  which picture is read. The last average is at least one texel wide: the picture knows nothing
-  finer.
 
 ### Where each part lives
 
@@ -415,17 +392,16 @@ flowchart TB
 | What changed | `picker.rs`: `Table` notes the box of each object it adds, moves or removes |
 | Slice keeper | `near_slices.rs`: `SliceKeeper` |
 | Picker, only the slices to redraw | `picker.rs`, `picker.wgsl` (`Pick.redraw`) |
-| Near map pass, Pyramid pass | `near_map.rs` (`NearMapPass`), `near_map.wgsl`, `near_pyramid.wgsl` |
-| Near map with its pyramid | `near_map.rs` (`NearMap`): the depth picture's smaller levels |
-| Looking for what stands in the way | `scene.wgsl` (`near_lit`), `shadow_hook.wgsl` (`near_in_the_way`, `near_seen`) |
+| Near map pass | `near_map.rs` (`NearMapPass`), `near_map.wgsl` |
+| Near map | `near_map.rs` (`NearMap`) |
 
 **Measured (2026-12-21, 1600 x 900, camera still, three alternating runs each):** Stormwind 6.52 ms a
-frame before, 5.82 ms after; the overlook at noon 7.83 ms before, 7.75 ms after. The search over the
-pyramid costs each surface about 0.1 to 0.2 ms more; keeping the slices saves more than that. The edge
-test (`near_map/tests.rs`) checks the softness against the body's width from 2 to 600 yards at every
-quality.
+frame before, 5.82 ms after; the overlook at noon 7.83 ms before, 7.75 ms after. Both were measured with the
+search still in.
 
 ## 10. L3.3, characters, leafy cards and the rest (approved 2026-12-21)
+
+(The diagrams of this section first showed a pyramid built for each picture. Section 13 took it out.)
 
 Everything that still casts into the old map moves to the near map: characters and their mounts,
 the models drawn one by one (game objects, doors, distance-faded scenery, props in buildings) and
@@ -458,7 +434,6 @@ flowchart LR
       DRAW["Near map pass<br/>NEW: cutouts sample their texture,<br/>posed shapes are posed"]
       STILL[("Kept picture<br/>still things, kept<br/>as in section 9")]
       SHOWN[("Shown picture<br/>NEW: the kept picture<br/>with the movers on top")]
-      PYR[Pyramid pass]
     end
     Q["scene.wgsl: sun_visibility(point)<br/>the near map only"]
     SURF[Every surface, water,<br/>fog, light shafts]
@@ -476,8 +451,6 @@ flowchart LR
   STILL -- copied, in a slice<br/>with a mover --> SHOWN
   STILL -- a slice with<br/>no mover --> Q
   DRAW -- movers, each frame --> SHOWN
-  SHOWN --> PYR
-  PYR --> SHOWN
   SHOWN --> Q
   SURF -- ask --> Q
 ```
@@ -494,7 +467,7 @@ flowchart LR
 - **Leafy cards and other cutouts** are cut to their texture's shape: the near map pass reads the
   material's base colour texture and leaves out the see-through texels, as the picture does.
 - **The shown picture costs memory and a copy:** four more depth pictures the size of the kept ones,
-  one copy of each slice that holds a mover each frame, and that slice's pyramid built again. A
+  one copy of each slice that holds a mover each frame. A
   slice with no mover in it is not copied: its kept picture is shown.
 - **The near map goes into the GPU timer,** so the frame cost we measure includes it (section 9
   found it outside).
@@ -518,7 +491,6 @@ sequenceDiagram
   loop each slice with a mover in it
     A->>GPU: copy the kept picture into the shown picture
     A->>GPU: draw the movers on top
-    A->>GPU: build the shown picture's pyramid
   end
   GPU->>GPU: draw the world: each point asks sun_visibility
 ```
@@ -700,10 +672,10 @@ and L2 and leftovers row 6 close.
 | World table: textures, poses | `world_table.rs`, `picker.rs` |
 | Picker: still things and movers | `picker.rs`, `picker.wgsl` |
 | Near map pass: cutouts, poses | `near_map.rs`, `near_map.wgsl` |
-| Kept and shown pictures, pyramid | `near_map.rs` (`NearMap`), `near_pyramid.wgsl` |
+| Kept and shown pictures | `near_map.rs` (`NearMap`) |
 | `sun_visibility`, the near map only | `scene.wgsl`, `shadow_hook.wgsl` |
 
-### Decided (the user, 2026-12-21)
+### Decided (2026-12-21)
 
 1. **A pose shares the memory.** The game already writes every rig's bones to the graphics card for
    the model shader; the pose names where they are, as the mesh call does for shapes (decision (a),
@@ -783,8 +755,7 @@ sequenceDiagram
 
 ### Rules
 
-1. **An edge is as soft as the body is wide**, as before (section 9). The close-up only takes away the
-   smear that came from coarse texels.
+1. **An edge is as hard as in the other slices** (section 13), and narrower, since the texels are finer.
 2. **A view without a subject** (a free camera, a scene without a player) has no close-up and costs
    nothing more.
 3. **`sunShadows` scales it** like the other slices. There is no new setting.
@@ -801,10 +772,6 @@ measure it against the build before, standing and running, in Stormwind and in a
   subject has an empty slice there, which holds no point and draws nothing.
 - **The subject** is the avatar while the eye follows it. A free camera, a cinematic and a scene
   without an avatar have none. A test scene that shows one unit is about that unit.
-- **A wide edge** is read from a coarser slice, one that holds the whole disc. The close-up and the
-  nearest slice are about as large, so one that does not hold it is passed over instead of ending
-  the search. What stands in the way is then asked again of the slice chosen, since the finer one
-  may end within the disc.
 - **At a picture's end** its last texel answers for where that texel is. It used to be compared with
   the surface beyond it, which drew shade where there was none.
 
@@ -890,8 +857,7 @@ sequenceDiagram
 
 1. **A hill casts once.** A tile of coarse ground is in the world only while none of its detailed
    ground is.
-2. **A mountain's edge is as soft as any other** (section 9): from 1,000 yards away it is about 9
-   yards wide.
+2. **A mountain's edge is as hard as any other** (section 13).
 3. **The renderer finds the reach itself,** from the box around all that stands in its world table.
    Nobody tells it a number. The box is measured again only when something at its side comes or goes.
 4. **A map without distant ground has none.** Such a map used to keep the last map's.
@@ -906,3 +872,117 @@ sequenceDiagram
 | World table | `world_table.rs`, and the box around it: `picker.rs` (`Table::extent`) |
 | Slice keeper, the reach | `near_slices.rs` (`Extent`, `needs`, `covers`) |
 | Picker, near map pass, near map, `sun_visibility` | unchanged |
+
+## 13. Hard edges (approved 2026-12-23)
+
+Shadows of the sun and moon break apart and flicker. The softening of section 9 causes it. This step
+removes the softening and changes nothing else.
+
+### Terms
+
+| Symbol | Meaning |
+|---|---|
+| p | a point on a surface |
+| L | the direction from p to the sun or moon |
+| N | the normal used for shading at p |
+| V | visibility: the share of the body's light that reaches p, from 0 to 1 |
+| t | the width of one texel of the depth picture that is read, in yards |
+
+The diffuse direct light at p is proportional to V × max(0, N · L). This step changes only V.
+
+### The fault
+
+Softening the edges made shadows flicker: V was an average over a disc whose size followed the average
+distance d of everything between p and the body. When something moved, d jumped, and the shadow of a
+near thing switched between a dark shape and a faint smear within a frame or two. With a fixed size, as
+below, it stays whole (both seen in game, Loch Modan by night).
+
+### The change
+
+V is the average of 4 samples at 0.71 t from p, at right angles to each other. Each sample blends its 4
+nearest texels by distance.
+
+- From dark to lit, the edge of a shadow is about 2.4 to 2.8 t wide, by how it lies on the picture's
+  grid, whatever casts it and however far away it is. That is measured across the light; on a surface
+  the light meets at a slant the edge is longer.
+- t depends on the slice, so an edge is narrowest close to the character and wider farther off.
+- In the last 8 percent of a slice, V is blended with that of the next slice, as today.
+- A point in the air is compared once, as today.
+
+### Where it sits
+
+```mermaid
+flowchart LR
+  subgraph Model["Model: what is true"]
+    W["Ground, trees, buildings, characters<br/>unchanged"]
+  end
+  subgraph Controller["Controller: delivers"]
+    F["Renderer feeder<br/>unchanged"]
+  end
+  subgraph Visual["View, Visual"]
+    I["Rendering interface<br/>unchanged"]
+    subgraph AD["Bevy adapter"]
+      T["World table<br/>unchanged"]
+      P["Near map pass<br/>CHANGED: draws the depth pictures,<br/>no longer builds their pyramids"]
+      M["Near map<br/>CHANGED: 5 depth pictures,<br/>no pyramids"]
+    end
+    L["sun_visibility: the one question<br/>CHANGED: V from 4 samples<br/>at a fixed distance"]
+    S["Surfaces, water, fog, light shafts<br/>unchanged: they ask as before"]
+  end
+  W --> F
+  F --> I
+  AD -- implements --> I
+  T --> P
+  P --> M
+  M --> L
+  S -- ask --> L
+```
+
+### How V is found at a point on a surface
+
+```mermaid
+flowchart TB
+  A["A point p on a surface"] --> B{"Is N · L above 0?<br/>N: the normal used for shading"}
+  B -- no --> D["No direct light.<br/>V is not asked"]
+  B -- yes --> C["Take the finest slice that holds p.<br/>Its texel is t yards wide"]
+  C --> E["Take 4 samples around p,<br/>each 0.71 t away"]
+  E --> G["Each sample compares its 4 nearest texels:<br/>1 if the depth there is not nearer the body<br/>than the surface, 0 if it is.<br/>Blend the 4 by distance"]
+  G --> R["V = the average of the 4 samples"]
+```
+
+### Rules
+
+1. **Deleted in the same step:** the search for what stands in the way, the pyramid pass, the smaller
+   levels of the depth pictures, and the choice of a coarser slice for a wide edge.
+2. **The setting `sunShadows` changes only the size of the depth pictures.** Every level takes 4 samples.
+
+### What it costs
+
+| 1600 x 900, camera still, average of 3 runs taken in turn | Before | Hard edges |
+|---|---|---|
+| Ashenvale steps, day | 7.94 ms | 6.19 ms |
+| Loch Modan, night | 8.78 ms | 6.73 ms |
+
+### What this step does not do
+
+- **Shadows do not soften with distance.** Real ones do. That is to come out of the light calculation
+  itself, V = the share of lines from p to places all over the body's disc that arrive. Hard edges are
+  the same rule with one line.
+- **Dark ground triangles stay.** They come from the shape of the ground, not from the way V is found,
+  and belong to the step that makes the ground finer.
+
+### As built
+
+| In the diagrams | In the code |
+|---|---|
+| Near map pass | `near_map.rs` (`NearMapPass`); `near_pyramid.wgsl` is gone |
+| Near map | `near_map.rs` (`NearMap`): 5 kept and 5 shown pictures, one level each |
+| `sun_visibility` | `scene.wgsl` (`near_visibility`, `near_lit`) |
+| Is N · L above 0? | `scene.wgsl` (`faces_body`), asked by the shaders of the ground, models and scenery before they ask V. Water asks V for the ground below it, taken as level, which faces every body above the horizon |
+| The finest slice that holds p | `scene.wgsl` (`near_visibility`) |
+| 4 samples, the average | `shadow_hook.wgsl` (`near_seen`) |
+| The 4 nearest texels, compared and blended | `shadow_hook.wgsl` (`near_four`) |
+
+The edge test (`near_map/tests.rs`) checks on a graphics card, at every quality, that an edge is the
+same whether what casts it stands 2 or 350 yards away, that it runs from dark to lit as the 4 samples
+make it, and that a second thing 100 yards farther up the light does not change it.
