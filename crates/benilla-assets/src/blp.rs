@@ -24,6 +24,9 @@ pub enum BlpVariant {
     /// authored mips as stored (the 1.12 client never regenerates them); the process filter policy.
     #[default]
     WorldArt,
+    /// A painted picture drawn unlit in the world (a raid mark): [`Self::WorldArt`], but turned into
+    /// light as it is sampled, because no shader of ours does it.
+    Picture,
     /// Emissive billboard (the sun and moon discs): `Rgba8UnormSrgb`, clamp, mip 0 only.
     Sprite,
     /// Gamma-lane effect sprite (rain splashes, weather mist): `Rgba8Unorm`, clamp, mip 0 only, as
@@ -70,6 +73,11 @@ impl AssetLoader for BlpImageLoader {
                 // uploaded under two samplers.
                 crate::sampler_mode_of(&ctx.path().to_string()),
             ),
+            BlpVariant::Picture => {
+                let mut upload = for_upload(blp_bytes_to_native_chain(&bytes).map_err(to_io)?);
+                upload.format = upload.format.add_srgb_suffix();
+                world_art_image(upload, crate::sampler_mode_of(&ctx.path().to_string()))
+            }
             BlpVariant::Sprite => {
                 let (w, h, rgba) = blp_to_rgba(&bytes).map_err(to_io)?;
                 sprite_image(w, h, rgba)

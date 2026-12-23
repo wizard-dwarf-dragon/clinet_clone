@@ -19,10 +19,11 @@
 //!
 //! Water quality, lava glow and the detail of the sun's shadows use the same guarded bridge.
 use benilla_world::lighting::{
-    AmbientOcclusion, DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, SpellLightGain,
-    SunShadows,
+    AmbientOcclusion, DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, PictureLook,
+    SpellLightGain, SunShadows,
 };
 use bevy::prelude::*;
+use render_records::{Exposure, ToneCurve};
 
 use crate::video::VideoConfig;
 
@@ -58,6 +59,8 @@ fn bridge(
     // What the sun's and moon's shadows may cost, for the light the game sends.
     mut sun_shadows: ResMut<SunShadows>,
     mut ambient_occlusion: ResMut<AmbientOcclusion>,
+    // How the picture's light ends up on the screen.
+    mut look: ResMut<PictureLook>,
     // How much the water spends, live: the water plugin reads it every frame and rebuilds
     // nothing until it moves.
     mut water: ResMut<benilla_world::liquid::WaterQuality>,
@@ -127,6 +130,7 @@ fn bridge(
     }
     sun_shadows.set_if_neq(SunShadows(video.sun_shadows));
     ambient_occlusion.set_if_neq(AmbientOcclusion(u32::from(video.ambient_occlusion)));
+    look.set_if_neq(picture_look(&video));
     let want = DynamicInteriors {
         // MONKEY (interior attenuation): the authored-window scale — the light packer folds it
         // into every authored light's packed reach, so `SetCVar("interiorAttenScale", 2)` widens
@@ -141,9 +145,53 @@ fn bridge(
     }
 }
 
+/// The most each `autoExposure` tier brightens a dark picture, off first: "a dark room you can see in"
+/// and "a dark room you can read in".
+const BRIGHTENS_AT_MOST: [f32; 3] = [1.0, 2.0, 4.0];
+
+fn picture_look(video: &VideoConfig) -> PictureLook {
+    PictureLook {
+        exposure: Exposure {
+            most: BRIGHTENS_AT_MOST[usize::from(video.auto_exposure.min(2))],
+            strength: video.auto_exposure_strength.clamp(0.0, 1.0),
+        },
+        tone_curve: if video.tone_curve == 1 {
+            ToneCurve::Agx
+        } else {
+            ToneCurve::Aces
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tier that could reach what the meter asks for in a dark inn (about 24 times) would show the
+    /// room as daylight.
+    #[test]
+    fn exposure_settings_brighten_a_dark_room_and_never_turn_it_into_day() {
+        assert_eq!(BRIGHTENS_AT_MOST[0], 1.0, "off does not brighten");
+        assert!(BRIGHTENS_AT_MOST[1..]
+            .iter()
+            .all(|m| (1.5..8.0).contains(m)));
+        for (tier, curve, want) in [
+            (0, 0, ToneCurve::Aces),
+            (2, 1, ToneCurve::Agx),
+            (9, 7, ToneCurve::Aces),
+        ] {
+            let look = picture_look(&VideoConfig {
+                auto_exposure: tier,
+                tone_curve: curve,
+                ..VideoConfig::default()
+            });
+            assert_eq!(
+                look.exposure.most,
+                BRIGHTENS_AT_MOST[usize::from(tier.min(2))]
+            );
+            assert_eq!(look.tone_curve, want);
+        }
+    }
 
     #[test]
     fn water_and_lava_bridge_publishes_changes_without_dirtying_idle_frames() {
@@ -156,6 +204,7 @@ mod tests {
             .init_resource::<EmissiveTier>()
             .init_resource::<SunShadows>()
             .init_resource::<AmbientOcclusion>()
+            .init_resource::<PictureLook>()
             // The water knob the bridge drives; the liquid plugin owns it in a real app.
             .init_resource::<benilla_world::liquid::WaterQuality>()
             .add_plugins(DynamicInteriorPlugin);
@@ -199,6 +248,7 @@ mod tests {
             assert!(!app.world().resource_ref::<LavaLightGain>().is_changed());
             assert!(!app.world().resource_ref::<SunShadows>().is_changed());
             assert!(!app.world().resource_ref::<AmbientOcclusion>().is_changed());
+            assert!(!app.world().resource_ref::<PictureLook>().is_changed());
         }
     }
 }

@@ -455,7 +455,7 @@ impl MaterialExtension for WowModelExt {
         let key = &key.bind_group_data;
         if key.modulate || key.modulate2x {
             // `0x70c190`: Mod (M2 mode 5, WMO 4) is `DST_COLOR/ZERO`, Mod2x (M2 6, WMO 5)
-            // `DST_COLOR/SRC_COLOR`; on a gamma framebuffer this is the reference's byte math.
+            // `DST_COLOR/SRC_COLOR`; `light_hook::filter_light` turns the reference's byte math into it.
             if let Some(target) = descriptor
                 .fragment
                 .as_mut()
@@ -1620,7 +1620,7 @@ mod tests {
             ("stylised_water", function("fn stylised_water(")),
             ("water_body_light", function("fn water_body_light(")),
             ("body_irradiance", function("fn body_irradiance(")),
-            ("open_illuminant_g", function("fn open_illuminant_g(")),
+            ("open_illuminant", function("fn open_illuminant(")),
             ("the stylised branch of fragment", branch),
         ] {
             let seen = identifiers(text);
@@ -1688,7 +1688,7 @@ mod tests {
         );
         let water = liquid_function("fn stylised_water(");
         assert!(
-            water.contains("floor_tone(occ, water_dec(probe_rgb), probe_k, world_pos, to_view)"),
+            water.contains("floor_tone(occ, probe_rgb, probe_k, world_pos, to_view)"),
             "the floor's occluder does not take its world tone"
         );
         assert!(
@@ -1701,12 +1701,12 @@ mod tests {
         assert!(
             water.contains(
                 "var refl_out = refl_g;\n    if (!eye_above) {\n        \
-                 refl_out = fog_diffuse(refl_g, fog.f, fog.g);\n    }"
+                 refl_out = fog_diffuse(refl_g, fog.f, fog.light);\n    }"
             ),
             "the reflection is fogged at the surface from above too"
         );
         assert!(
-            water.contains("fog_diffuse(water_dec(FOAM_COLOR) * light.foam, fog.f, fog.g)"),
+            water.contains("fog_diffuse(water_dec(FOAM_COLOR) * light.foam, fog.f, fog.light)"),
             "foam is not fogged at the surface"
         );
         assert!(
@@ -1715,11 +1715,11 @@ mod tests {
         );
         for (line, what) in [
             (
-                "let sky_seen = fog_diffuse(sky, fog.f, fog.g);",
+                "let sky_seen = fog_diffuse(sky, fog.f, fog.light);",
                 "the floor's sky",
             ),
             ("var floor_l = occ.v * sky_seen;", "the floor's open share"),
-            ("mirror_fog(mirror_g, sky, fog)", "the mirror's dome"),
+            ("mirror_fog(mirror, sky, fog)", "the mirror's dome"),
         ] {
             assert!(water.contains(line), "{what} is not fogged at the surface");
         }

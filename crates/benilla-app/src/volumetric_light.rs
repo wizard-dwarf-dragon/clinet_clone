@@ -8,7 +8,7 @@
 //! (sky pixels only) and the old midpoint march in `volumetric_fog` (10 yd dead zone, fixed
 //! samples) could not show.
 //!
-//! Passes, all after the world's transparencies and the gamma fog pass (so this light sits on
+//! Passes, all after the world's transparencies and the fog pass (so this light sits on
 //! top of the haze it is scattering through):
 //! 1. **march**, half resolution: `steps` samples per ray, quadratic spacing (dense near the eye,
 //!    where the shafts are), a per-pixel interleaved-gradient-noise start offset. Writes the
@@ -115,10 +115,14 @@ pub(crate) const MARCH_START: f32 = 0.35;
 const MARCH_MAX: f32 = 160.0;
 /// Henyey-Greenstein anisotropy: forward-peaked, like air with a little haze.
 const ANISOTROPY: f32 = 0.6;
-/// The sun's shaft gain at `volumetricLightStrength 1` (gamma units per unit in-scatter).
-const SUN_SHAFT_GAIN: f32 = 9.0;
+/// The sun's shaft gain at `volumetricLightStrength 1` (light per unit in-scatter). It looks on a
+/// mid-bright picture as it did when the shafts were added to screen brightness.
+const SUN_SHAFT_GAIN: f32 = 4.0;
+/// How far the sun's shafts lean toward white, in light: the hue they had when half white was mixed in
+/// as screen brightness.
+pub(crate) const SHAFT_WHITE: f32 = 0.75;
 /// How much the in-scatter colour leans toward the (luminance-normalised) zone fog colour.
-const FOG_TINT: f32 = 0.35;
+const FOG_TINT: f32 = 0.17;
 /// Reference fog end (yd): a zone authored foggier than this scatters more, clearer less.
 const FOG_END_REFERENCE: f32 = 350.0;
 /// Scattering air thins with height above the eye (e-folding yards): shafts live in the air
@@ -222,8 +226,7 @@ pub(crate) fn light_body(lighting: &WowLighting, scene: &SceneLight) -> Option<(
     );
     let by_day = height_fade(sun.y);
     if by_day > 0.0 {
-        let colour =
-            Vec3::from_array(lighting.diffuse).lerp(Vec3::ONE, 0.5) * (SUN_SHAFT_GAIN * by_day);
+        let colour = shaft_colour(lighting, SHAFT_WHITE) * (SUN_SHAFT_GAIN * by_day);
         return Some((sun, colour));
     }
     // The moon: the light it sends (the delivered record, linear), under the same gain and its own
@@ -231,6 +234,13 @@ pub(crate) fn light_body(lighting: &WowLighting, scene: &SceneLight) -> Option<(
     let m = &scene.frame.moon;
     let colour = Vec3::from_array(m.colour) * (m.strength * SUN_SHAFT_GAIN * height_fade(moon.y));
     (colour.max_element() > 0.0).then_some((moon, colour))
+}
+
+/// The colour of the sun's shafts as light: Light.dbc's sun, leaned `white` of the way toward white, light
+/// with light, since air scatters more than the sun's own colour.
+pub(crate) fn shaft_colour(lighting: &WowLighting, white: f32) -> Vec3 {
+    Vec3::from_array(benilla_world::lighting::srgb_to_linear(lighting.diffuse))
+        .lerp(Vec3::ONE, white)
 }
 
 /// Extinction per yard: the fog lane's density law, scaled by the zone's authored fog end.
@@ -301,7 +311,7 @@ fn update_views(
             lighting.fog_end(),
         ) * tune.density;
         let colour =
-            fog_tinted(colour, Vec3::from_array(lighting.fog_color)) * strength * tune.gain;
+            fog_tinted(colour, Vec3::from_array(scene.frame.fog.color)) * strength * tune.gain;
         let next = VolLightView {
             dir_steps: dir.extend(STEPS[tier as usize]),
             colour: colour.extend(sigma),

@@ -1,15 +1,13 @@
 // The cloud dome. Its colour is CPU-side as in the reference: the kernel's `0x6cfb00` port builds
 // the image the reference binds as its texture (`0x58ac70`). This stage applies the dome's rim
-// fade (`0x6d0530`) and blends the raw gamma texels premultiplied. Depth is the far pin in
+// fade (`0x6d0530`) and blends the texels, turned into light, premultiplied. Depth is the far pin in
 // `sky_vertex.wgsl`.
 //
 // MONKEY (sky): at `skyQuality` 1 (High) the texels get GPU detail and a short sun march.
 // Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp.
 
 #import bevy_pbr::forward_io::VertexOutput
-#ifdef SKY_FX_CLOUDS
 #import benilla_world::sky_fx
-#endif
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var cloud_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var cloud_samp: sampler;
@@ -78,6 +76,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 #ifdef VERTEX_COLORS
     a *= in.color.a; // the dome's rim fade (ring alphas)
 #endif
-    // Premultiplied gamma blend; the RGB is already the reference's byte math.
-    return vec4<f32>(rgb * a, a);
+    // The tones above are painted ones; they go out as light, premultiplied.
+    return vec4<f32>(sky_fx::srgb_to_linear(rgb) * a, a);
 }

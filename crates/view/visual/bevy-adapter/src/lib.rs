@@ -14,6 +14,9 @@
 //! lists (`near_map`; docs/architecture/l3-sun-shadows.md). Shaders read it through [`NearMap`], and
 //! with it the frame's wind, which moves plants by the one sway law (`wind_hook.wgsl`).
 //!
+//! The world's picture holds light until the adapter's end step (`end_step`): exposure, tone curve and
+//! the one conversion to screen brightness (docs/architecture/picture-in-light.md).
+//!
 //! The adapter cannot know where in the game's frame its calls are made, so program start-up
 //! hands it one [`Slot`] per delivery step: the place in the frame, after the call is made and
 //! before anything reads the delivered light, where the step runs. Make the pair with [`new`]: the
@@ -34,12 +37,14 @@ use render_records::{
 };
 use renderer::{MeshData, Meter, Renderer, TextureData};
 
+mod end_step;
 mod near_map;
 mod near_slices;
 mod picker;
 mod sky_visibility;
 mod world_table;
 
+pub use end_step::{EndStep, EndStepLabel, Metered};
 pub use near_map::NearMap;
 pub use picker::NearMapLabel;
 pub use sky_visibility::SkyVisibility;
@@ -191,6 +196,7 @@ impl Plugin for BevyAdapterPlugin {
             bevy::shader::load_shader_library!(app, "wind_hook.wgsl");
         }
         picker::build(app, self.inbox.clone(), self.meter.clone());
+        end_step::build(app);
     }
 }
 

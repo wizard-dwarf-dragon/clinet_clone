@@ -148,14 +148,14 @@ pub(crate) struct VideoConfig {
     // GFX (volumetric light): the shafts' brightness multiplier, 0..2 (1 = the shipped tuning).
     pub(crate) volumetric_light_strength: f32,
     /// GFX (auto-exposure): the metering tier — 0 off, 1 and 2 the two gain ceilings
-    /// (`post::exposure`). The lane only ever brightens, so this never touches a daylight exterior.
+    /// (`dynamic_interior`). The lane only ever brightens, so this never touches a daylight exterior.
     pub(crate) auto_exposure: u8,
     /// GFX (auto-exposure): blend from no gain (0) to the fully metered one (1).
     pub(crate) auto_exposure_strength: f32,
     /// GFX (sharpening): RCAS tier — 0 off, 1 Low, 2 Medium, 3 High (`post::rcas`). A pure GPU
     /// pass on the world view only; the interface is drawn afterwards and never sharpened.
     pub(crate) sharpening: u8,
-    /// MODERN (tone curve): 0 ACES (fitted), 1 AgX (`post::tone`).
+    /// MODERN (tone curve): 0 ACES (fitted), 1 AgX (the adapter's end step).
     pub(crate) tone_curve: u8,
     /// MODERN (lighting): sun and sky light gains, 0..2, for tuning Phase 1. Bridged to
     /// `benilla_world::lighting::ModernLight` by `dynamic_interior::bridge`.

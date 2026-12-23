@@ -19,14 +19,14 @@ use formats::{ModelBlend, ParticleBlend};
 pub struct EffectVertex {
     pub pos: [f32; 3],
     pub uv: [f32; 2],
-    /// Raw authored gamma-space RGBA; alpha is the blend weight, never encoded.
+    /// RGBA as painted; the shader turns the colour into light. Alpha is the blend weight.
     pub color: [f32; 4],
 }
 
 /// The lane's blends: [`ParticleBlend`]'s four plus the multiplicative pair of decals and rain.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EffectBlend {
-    /// `(SRC_ALPHA, ONE)`, as premultiplied alpha after the shader's gamma `rgb·a` fold.
+    /// `(SRC_ALPHA, ONE)`, as premultiplied alpha after the shader's `light·a` fold.
     Add,
     /// Standard alpha blending.
     Alpha,

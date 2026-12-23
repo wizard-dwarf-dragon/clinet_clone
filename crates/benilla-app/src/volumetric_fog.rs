@@ -1,5 +1,5 @@
-//! MONKEY (volumetric fog): gamma-space distance haze and shadow-map light shafts.
-//! Runs after world transparencies and before the world's gamma decode. Bevy's physical
+//! MONKEY (volumetric fog): distance haze and shadow-map light shafts, light added to light.
+//! Runs after world transparencies and before the end step. Bevy's physical
 //! fog loses energy in shade; this artistic lane preserves luminance while converging
 //! toward the zone fog chromaticity. All shader code lives here with its pipeline.
 use crate::video::VideoConfig;
@@ -69,6 +69,10 @@ use bevy_adapter::SceneLight;
 use render_records::PointLight;
 
 pub(crate) struct VolumetricFogPlugin;
+/// The midpoint shafts' gain, light per unit in-scatter: on a mid-bright picture they look as they did
+/// when they were added to screen brightness.
+const SHAFT_GAIN: f32 = 0.9;
+
 #[derive(Resource)]
 pub(crate) struct FogOverride {
     fog: Option<u8>,
@@ -125,7 +129,7 @@ impl Default for FogLamps {
 
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 struct FogView {
-    // Gamma byte-space colour and extinction per yard.
+    // The haze's light and extinction per yard.
     color_density: Vec4,
     // Sun colour and strength, independent of PBR lux/exposure.
     sun_strength: Vec4,
@@ -166,10 +170,10 @@ impl Plugin for VolumetricFogPlugin {
                     .ok()
                     .and_then(|v| v.parse::<f32>().ok())
                     .filter(|v| v.is_finite())
-                    .unwrap_or(2.0)
+                    .unwrap_or(SHAFT_GAIN)
                     .clamp(0.0, 8.0)
             } else {
-                2.0
+                SHAFT_GAIN
             };
         app.insert_resource(FogOverride {
             fog: value,
@@ -367,7 +371,7 @@ fn update_fog(
             commands.entity(entity).remove::<FogView>();
             continue;
         }
-        let fog = Vec3::from_array(lighting.fog_color);
+        let fog = Vec3::from_array(scene_light.frame.fog.color);
         // MONKEY (visualfix): 1 when the eye is above an ocean in reach. Water writes no depth, so
         // without this the haze measured the SEABED behind it, and water over no seabed read as
         // sky and took none: the underwater slope of an island drew a hard wedge across the sea.
@@ -426,13 +430,15 @@ fn update_fog(
                     _ => 1.0,
                 },
             ),
-            sun_strength: Vec3::from_array(lighting.diffuse)
-                .lerp(Vec3::ONE, 0.5)
-                .extend(if tier == 0 || shafts_retired {
-                    0.0
-                } else {
-                    override_value.shaft_gain * daylight
-                }),
+            sun_strength: crate::volumetric_light::shaft_colour(
+                &lighting,
+                crate::volumetric_light::SHAFT_WHITE,
+            )
+            .extend(if tier == 0 || shafts_retired {
+                0.0
+            } else {
+                override_value.shaft_gain * daylight
+            }),
             direction_steps: sun.extend(if tier == 1 { 24.0 } else { 64.0 }),
         });
     }
@@ -511,7 +517,7 @@ fn init_pipeline(
 ) {
     let layouts = [false, true].map(|multisampled| {
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_descriptor_new(
-            "gamma_fog_layout",
+            "distance_haze_layout",
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_layout_entries_sequential(
                 ShaderStages::FRAGMENT,
                 (
@@ -546,7 +552,7 @@ fn init_pipeline(
             <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_sampler(
                 &device,
                 &SamplerDescriptor {
-                    label: Some("gamma_fog_air_sampler"),
+                    label: Some("distance_haze_air_sampler"),
                     min_filter: FilterMode::Linear,
                     mag_filter: FilterMode::Linear,
                     address_mode_u: AddressMode::ClampToEdge,
@@ -577,7 +583,7 @@ impl SpecializedRenderPipeline for FogPipeline {
             defs.push("MULTISAMPLED".into());
         }
         RenderPipelineDescriptor {
-            label: Some("gamma_volumetric_fog".into()),
+            label: Some("volumetric_fog".into()),
             layout: vec![
                 self.layouts[multisampled as usize].clone(),
                 self.air_layout.clone(),
@@ -665,7 +671,7 @@ impl ViewNode for FogNode {
                 context,
             );
         let out = <active_renderer::ActiveRenderer as ::renderer::Renderer>::view_target_post_process_write(target);
-        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "gamma_fog",
+        let bind = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_device_create_bind_group(device, "distance_haze",
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::pipeline_cache_get_bind_group_layout(cache, &settings.layouts[(<active_renderer::ActiveRenderer as ::renderer::Renderer>::texture_sample_count(&depth.texture) > 1) as usize],
             ),
             &<active_renderer::ActiveRenderer as ::renderer::Renderer>::bind_group_entries_sequential((
@@ -679,7 +685,7 @@ impl ViewNode for FogNode {
         );
         let diagnostics = <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_diagnostic_recorder(context);
         let mut pass = <active_renderer::ActiveRenderer as ::renderer::Renderer>::command_encoder_begin_render_pass(<active_renderer::ActiveRenderer as ::renderer::Renderer>::render_context_command_encoder(&mut *context), &RenderPassDescriptor {
-                label: Some("gamma_volumetric_fog"),
+                label: Some("volumetric_fog"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: out.destination,
                     depth_slice: None,
@@ -693,7 +699,7 @@ impl ViewNode for FogNode {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "gamma_volumetric_fog");
+        let span = <active_renderer::ActiveRenderer as ::renderer::Renderer>::record_diagnostics_pass_span_render_pass(&diagnostics, &mut pass, "volumetric_fog");
         <active_renderer::ActiveRenderer as ::renderer::Renderer>::render_pass_set_pipeline(
             &mut pass, pipeline,
         );
@@ -783,7 +789,7 @@ fn lamp_phase(cosine: f32) -> f32 {
 // MONKEY (lampfog): analytic line integral of a softened inverse-square source over the visible
 // camera-to-depth segment. It is intentionally UNSHADOWED; scene depth cuts the segment, but no
 // point-light cube map is sampled. Range is a smooth screen-space gate around the exact sphere
-// intersection. Linear light, for `light_hook::add_light`.
+// intersection. Light, added to the picture's.
 fn lamp_halos(ray: vec3<f32>, distance: f32) -> vec3<f32> {
     var energy = vec3<f32>(0.0);
     let lamp_count = u32(fog.lamp_meta.x);
@@ -866,7 +872,7 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         //
         // This is the one thing allowed past the rule stated three lines below, that a darker zone
         // colour may change hue and never luminance — because shadowed air really IS dimmer. The
-        // headroom step enforcing that rule then gives back what luminance it can, which is a
+        // step enforcing that rule then gives back what luminance it can, which is a
         // useful accident: it bounds how far this term can pull a frame down, whatever floor it is
         // given. Measured on an Elwynn overlook at noon, a floor of 0.85 lands as -2.6% of the
         // frame's mean, not the -15% the multiply alone would suggest.
@@ -874,11 +880,9 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             haze_rgb *= 1.0 - (1.0 - fog.air.z) * (1.0 - air_lit(uv, distance));
         }
         haze = mix(source.rgb, haze_rgb, opacity);
-        // A darker zone colour may change hue, never the pixel's luminance. Add
-        // neutral headroom proportionally so saturated channels cannot clip dark.
-        let missing = max(0.0, dot(source.rgb - haze, luma));
-        let headroom = max(vec3(0.0), vec3(1.0) - haze);
-        haze += headroom * clamp(missing / max(dot(headroom, luma), 0.00001), 0.0, 1.0);
+        // A darker zone colour may change hue, never the pixel's luminance: what is missing is
+        // given back as neutral light.
+        haze += vec3(max(0.0, dot(source.rgb - haze, luma)));
         if (fog.sun_strength.w > 0.0) {
             let g = 0.65;
             let cosine = dot(ray, fog.direction_steps.xyz);
@@ -888,18 +892,18 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             let step_size = (distance - 10.0) / f32(count);
             var scatter = 0.0;
             for (var step = 0u; step < count; step += 1u) {
-                // Fixed midpoint samples: no temporal noise in this gamma lane.
+                // Fixed midpoint samples: no temporal noise.
                 let t = 10.0 + (f32(step) + 0.5) * step_size;
                 let density = fog.color_density.w * smoothstep(10.0, 30.0, t);
                 let seen = scene::air_visibility(view.world_position + ray * t);
                 scatter += seen * exp(-fog.color_density.w * fog_path(t)) * density * step_size;
             }
             let shafts = fog.sun_strength.rgb * fog.sun_strength.w * phase * scatter;
-            haze += max(vec3(0.0), vec3(1.0) - haze) * (vec3(1.0) - exp(-shafts));
+            haze += shafts;
         }
     }
     if (fog.lamp_meta.x > 0.5) {
-        haze = light_hook::add_light(haze, lamp_halos(ray, distance));
+        haze += lamp_halos(ray, distance);
     }
     return vec4(haze, source.a);
 }
@@ -968,7 +972,7 @@ mod tests {
             .insert_resource(FogOverride {
                 fog: None,
                 lamp: None,
-                shaft_gain: 2.0,
+                shaft_gain: SHAFT_GAIN,
             })
             .add_systems(Update, update_fog);
         let camera = app

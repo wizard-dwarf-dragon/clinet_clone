@@ -22,6 +22,8 @@ use bevy::prelude::Mesh3d;
 use bevy::prelude::StandardMaterial;
 use bevy::prelude::*;
 
+use benilla_assets::{BlpLoaderSettings, BlpVariant};
+
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::nameplates::{height_scale, Nameplates};
 use crate::net::GuidIndex;
@@ -157,7 +159,12 @@ fn drive_raid_marks(
         .get_or_insert_with(|| {
             materials.add(StandardMaterial {
                 base_color: Color::WHITE,
-                base_color_texture: Some(asset_server.load::<Image>(MARK_TEXTURE)),
+                base_color_texture: Some(
+                    asset_server
+                        .load_with_settings::<Image, BlpLoaderSettings>(MARK_TEXTURE, |s| {
+                            s.variant = BlpVariant::Picture
+                        }),
+                ),
                 // The names' world-pass state: unlit, depth-tested, blended, no depth write.
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,

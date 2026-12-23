@@ -787,7 +787,7 @@ fn setup_entities(
     let player_mesh = meshes.add(Cuboid::new(0.8, 2.0, 0.8));
     let mut mat = |r, g, b| {
         materials.add(StandardMaterial {
-            base_color: Color::linear_rgb(r, g, b), // raw into the gamma lane
+            base_color: Color::srgb(r, g, b),
             perceptual_roughness: 0.7,
             ..default()
         })

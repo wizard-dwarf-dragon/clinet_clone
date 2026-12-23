@@ -1,7 +1,7 @@
 // The model pass for M2, WMO and ground-clutter meshes. Every lit batch takes the one linear law
 // (`light_hook::exterior_light`): the sun with its shadow map, the sky hemisphere, every light in
 // the table per pixel (`scene_points`), each with its own shadow; unlit batches emit
-// (`light_hook::emitted`). Fog and the framebuffer are still gamma (the HDR frame comes in step H).
+// (`light_hook::emitted`). The picture stores light.
 // Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module
 // wxl-experimental-wind, grass/GrassWind.cpp (grass vertex displacement seam).
 
@@ -712,16 +712,22 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The colour tint plus its mat-anim delta is the animated M2Color tint.
     let anim_tint = m.color_tint.rgb + model_regions::mat_anim(m.anim_rows.y).xyz;
     let albedo = base.rgb * anim_tint;
-    // The hover/target highlight (tag bit 31): a glow as bright as the sky's light (sRGB-encoded,
-    // as the colours it joins), lit or unlit. Sampled live: a unit's tag has no slot to hold a
-    // colour, and the sky moves slowly.
-    let highlight = select(vec3<f32>(0.0), light_hook::linear_to_srgb_ext(scene::sky()),
-        highlighted);
+    // The hover/target highlight (tag bit 31): a glow as bright as the sky's light, lit or unlit.
+    // Sampled live: a unit's tag has no slot to hold a colour, and the sky moves slowly.
+    let highlight = select(vec3<f32>(0.0), scene::sky(), highlighted);
+    // MONKEY (wet): rain on sky-exposed WMO/M2 surfaces (wet_hook.wgsl) darkens what is lit below;
+    // interior, unlit, Mod/Mod2x, additive and dry = untouched.
+    let is_mod = sb::has(m.surface.x, sb::MODULATE);
+    let is_mod2x = sb::has(m.surface.x, sb::MODULATE_2X);
+    let wet_dry = is_interior || interior_fogged || is_emissive || is_mod || is_mod2x
+        || sb::has(m.surface.x, sb::ADDITIVE);
+    var wet = wet_hook::WetSurface(vec3<f32>(0.0), 0.0);
     var rgb: vec3<f32>;
     if (is_emissive) {
         // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
         // M2Color riding the vertex colour), no scene light, plus the hover highlight.
         var emit_g = albedo * inst_tint;
+        var glow = vec3<f32>(0.0);
         if (!is_wmo) {
 #ifdef VERTEX_COLORS
             // The constant M2Color rides the vertex colour, which Bevy folded into `base`.
@@ -731,9 +737,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             let unlit_c = anim_tint;
             let unlit_tex = base.rgb;
 #endif
-            emit_g = unlit_tex * (unlit_c * inst_tint + highlight);
+            emit_g = unlit_tex * unlit_c * inst_tint;
+            glow = light_hook::srgb_to_linear(unlit_tex) * highlight;
         }
-        rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(emit_g));
+        rgb = light_hook::emitted(emit_g) + glow;
     } else {
         // The surface colour and the light's filter: an M2's body tint. A WMO's MOCV (divided
         // back out of Bevy's fold) is the artists' baked light on every group and is not used.
@@ -763,8 +770,12 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         if (!is_interior && (fade_tag & 0x4000u) != 0u) {
             indoor_w = f32((fade_tag >> 15u) & 0xfu) / 15.0;
         }
+        // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
+        let wet_open = scene::rain_open(in.world_position.xyz);
+        wet = wet_hook::wet_surface(albedo_g, n_lit, in.world_position.xyz,
+            select(1.0, 0.0, wet_dry) * wet_open, scene::settings());
         var e: light_hook::Exterior;
-        e.albedo_g = albedo_g;
+        e.albedo_g = wet.albedo;
         e.filter_g = filter_g;
         e.n = n_lit;
         e.v = normalize(view.world_position.xyz - in.world_position.xyz);
@@ -776,32 +787,23 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             * scene::sky_visibility(in.world_position.xyz);
         e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
         // The SIDN night glow and the highlight are emitted light, the glow path's own.
-        let glow = light_hook::emitted(albedo_g * (sidn_e + highlight));
-        rgb = light_hook::linear_to_srgb_ext(scene::light_surface(e) + glow);
+        let glow = light_hook::emitted(albedo_g * sidn_e)
+            + light_hook::srgb_to_linear(albedo_g) * highlight;
+        rgb = scene::light_surface(e) + glow;
     }
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the
     // animated M2Color nor the body tint reaches it. Its alpha still does, through the lerp below.
-    let is_mod = sb::has(m.surface.x, sb::MODULATE);
-    let is_mod2x = sb::has(m.surface.x, sb::MODULATE_2X);
+    // It is a filter as painted (`light_hook::filter_light` at the exit), not light.
     if ((is_mod || is_mod2x) && !is_wmo) {
         rgb = base.rgb;
     }
 
-    // MONKEY (wet): rain on sky-exposed WMO/M2 surfaces (wet_hook.wgsl); interior, unlit,
-    // Mod/Mod2x, additive and dry = untouched.
-    let wet_dry = is_interior || interior_fogged || is_emissive || is_mod || is_mod2x
-        || sb::has(m.surface.x, sb::ADDITIVE);
-    // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
-    let wet_open = scene::rain_open(in.world_position.xyz);
-    let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
-        select(1.0, 0.0, wet_dry) * wet_open, scene::settings());
-    rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
         let body = scene::shadow_body();
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            body.to, light_hook::linear_to_srgb_ext(body.colour), scene::fog().color,
+            body.to, body.colour, scene::fog().color,
             select(vis.y, vis.x, scene::sun_up()));
     }
 
@@ -813,13 +815,16 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let fog = scene::fog_for(interior_fogged);
     let fog_policy = m.surface.y;
     if (fog.on && fog_policy != 4u) {
-        var fog_rgb = fog.color;
-        if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
-        else if (fog_policy == 2u) { fog_rgb = vec3<f32>(1.0); }
-        else if (fog_policy == 3u) { fog_rgb = vec3<f32>(0.50196078); }
         // MONKEY (p0 fog hook): the shared fog law (fog_hook.wgsl).
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_position.xyz,
-            view.world_position, fog_policy == 0u, scene::settings());
+        if (fog_policy > 1u) {
+            let none = select(vec3<f32>(0.50196078), vec3<f32>(1.0), fog_policy == 2u);
+            rgb = fog_hook::fade_filter(rgb, none, fog.span, in.world_position.xyz,
+                view.world_position, scene::settings());
+        } else {
+            let fog_rgb = select(fog.color, vec3<f32>(0.0), fog_policy == 1u);
+            rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_position.xyz,
+                view.world_position, fog_policy == 0u, scene::settings());
+        }
     }
 
 
@@ -829,14 +834,11 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // opaque draw can bind a blending pipeline and show the BLP's garbage alpha.
     let opaque_intent = sb::has(m.surface.x, sb::OPAQUE_GUARD);
     // Additive (`ADDITIVE`, the bit `specialize` keys the (ONE, ONE) blend on): the
-    // alpha weight folds into the colour here, in gamma, as the reference weights its source.
+    // alpha weight folds into the light here.
     let is_additive = sb::has(m.surface.x, sb::ADDITIVE);
     var out_rgb = rgb;
     if (is_additive) {
         out_rgb = out_rgb * faded_alpha;
-        // MONKEY (post): additive M2 cards become HDR before their framebuffer blend stacks them.
-        out_rgb = emissive_hook::emissive_boost(
-            out_rgb, emissive_hook::EMISSIVE_M2_ADD, scene::glow_tier(), 1.0);
     }
     // Mod (bit 7) and Mod2x (bit 8) read no source alpha, so the fade rides the colour as in the
     // reference: texenv preset 5, `mix(prev.rgb, tex.rgb, prev.a)`, with the primary colour forced
@@ -844,10 +846,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // above commutes with this because its white and grey are that identity.
     if (is_mod || is_mod2x) {
         let identity = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
-        out_rgb = mix(identity, out_rgb, obj_fade);
+        out_rgb = light_hook::filter_light(mix(identity, out_rgb, obj_fade), is_mod2x);
     }
-    // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
-    // decodes once, in the FFXGlow combine.
+    // The picture stores light; the adapter's end step turns it into screen brightness.
     out.color = vec4<f32>(out_rgb, select(faded_alpha, 1.0, opaque_intent));
     return out;
 }

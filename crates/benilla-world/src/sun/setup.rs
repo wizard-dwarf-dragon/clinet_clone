@@ -31,7 +31,7 @@ pub(super) fn setup_sun(
 ) {
     let mesh = meshes.add(quad_mesh());
     // Discs take `0x6d1960`'s horizon clip and fade, keeping their colour's alpha `a_disc` above
-    // the band; glares add gamma bytes (`0x7e5a16`) with no clip. The follow systems rewrite every
+    // the band; glares add their light (`0x7e5a16`) with no clip. The follow systems rewrite every
     // tint each frame, so `base_color` here is only the first frame's.
     let clip = |base: StandardMaterial, a_disc: f32| CelestialMaterial {
         base,
@@ -58,7 +58,7 @@ pub(super) fn setup_sun(
             base_color_texture: Some(sun_tex),
             unlit: true,
             cull_mode: None,
-            alpha_mode: AlphaMode::Premultiplied, // gamma-correct blend (celestial.wgsl)
+            alpha_mode: AlphaMode::Premultiplied, // blended as light (celestial.wgsl)
             depth_bias: sky_order::SUN_DISC_BIAS, // second sky draw, under the moons and clouds
             ..default()
         },

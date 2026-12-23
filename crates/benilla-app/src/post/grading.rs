@@ -4,7 +4,6 @@
 //! Used with the author's permission; attribution required. Its 1024×32 BLP strip/two-bilinear-tap cube lookup becomes the equivalent hardware-trilinear
 //! lookup after upload to a 3D texture. See `THIRD-PARTY.md`.
 
-use super::bloom::BloomLabel;
 use crate::video::VideoConfig;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::{lighting::WorldTime, terrain_stream::CurrentArea, view::WorldCamera};
@@ -160,11 +159,14 @@ impl Plugin for GradingPlugin {
                 prepare_uniforms.in_set(RenderSystems::PrepareResources),
             ), Core3d, GradeLabel), Core3d,
                 (
-                    BloomLabel,
                     GradeLabel,
                     benilla_world::ffx_glow::FfxGlowLabel,
                 ),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        benilla_world::ffx_glow::order_after_end_step(app, GradeLabel);
     }
 }
 

@@ -561,9 +561,7 @@ pub(super) fn apply_sky_backdrop(
         return;
     }
     *last = Some(l.fog_color);
-    // The buffer holds gamma bytes, so the clear writes the DBC value raw (`linear_rgb` converts
-    // nothing); the frame's one decode is the FFXGlow combine.
-    clear.0 = Color::linear_rgb(l.fog_color[0], l.fog_color[1], l.fog_color[2]);
+    clear.0 = Color::srgb_from_array(l.fog_color);
 }
 
 #[cfg(test)]

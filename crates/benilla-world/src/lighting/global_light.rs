@@ -22,12 +22,14 @@ use formats::LiquidKind;
 
 // MONKEY (flame flicker): the wobble's component + evaluator, folded into the packed colour below.
 use super::flicker::{FlameFlicker, FlickerMod};
-use super::{Sky, SkyBody, WowLighting};
+use super::{srgb_to_linear, Sky, SkyBody, WowLighting};
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
 use bevy_adapter::SceneLight;
-use render_records::{Fog, FrameLight, LightTable, PointLight, SkySource, SourceKind, NO_SHADOW};
+use render_records::{
+    Exposure, Fog, FrameLight, LightTable, PointLight, SkySource, SourceKind, ToneCurve, NO_SHADOW,
+};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
@@ -373,6 +375,15 @@ impl Default for SunShadows {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AmbientOcclusion(pub u32);
 
+/// How the picture's light ends up on the screen: the exposure and the tone curve (the
+/// `autoExposure`, `autoExposureStrength` and `toneCurve` settings). Bridged from benilla-app and
+/// submitted with the frame's light.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureLook {
+    pub exposure: Exposure,
+    pub tone_curve: ToneCurve,
+}
+
 /// **An authored WoW point light source** — an M2 light, a WMO MOLT omni, a carried torch —
 /// as the packed light table reads it. This used to be Bevy's `PointLight`, kept purely as a
 /// data carrier: [`build_light_data`] was its only reader in the engine, every lit surface
@@ -457,6 +468,7 @@ pub(super) fn register(app: &mut App) {
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
         .init_resource::<SunShadows>()
         .init_resource::<AmbientOcclusion>()
+        .init_resource::<PictureLook>()
         // GFX (normal maps): the normal-map strength dial (0 = flat normals, bit for bit).
         .init_resource::<super::normal_maps::NormalMapStrength>()
         // GFX (height blend): the terrain height-blend dial (0 = the stock splat, bit for bit).
@@ -669,7 +681,8 @@ fn build_light_data(
     mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
     sun_shadows: Res<SunShadows>,
-    ambient_occlusion: Res<AmbientOcclusion>,
+    // What the adapter works out of the picture as a whole: the sky each point sees, the end step.
+    (ambient_occlusion, look): (Res<AmbientOcclusion>, Res<PictureLook>),
     // The live light dials (reach scale, flicker).
     dynamic_interiors: Res<DynamicInteriors>,
     // MONKEY (integration): one tuple param, so the system stays within Bevy's 16-param limit.
@@ -692,12 +705,12 @@ fn build_light_data(
         sun,
         moon,
         fog: Fog {
-            color: l.fog_color,
+            color: srgb_to_linear(l.fog_color),
             start: l.fog_start,
             end: l.fog_end,
         },
         room_fog: Fog {
-            color: l.wmo_fog_color,
+            color: srgb_to_linear(l.wmo_fog_color),
             start: l.wmo_fog_start,
             end: l.wmo_fog_end,
         },
@@ -708,6 +721,8 @@ fn build_light_data(
         glow_tier: u32::from(emissive.0.min(2)),
         sun_shadows: sun_shadows.0,
         sky_visibility: ambient_occlusion.0,
+        exposure: look.exposure,
+        tone_curve: look.tone_curve,
     };
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
@@ -1195,7 +1210,9 @@ mod tests {
         want[1] = [0.21, 0.22, 0.23, 1.0];
         want[2] = [0.6, -0.8, 0.0, 1.0];
         want[3] = [1.0, 0.0, 0.0, 0.0];
-        want[4] = [0.41, 0.42, 0.43, 1.0];
+        // The fogs' colours arrive as light.
+        let [r, g, b] = srgb_to_linear([0.41, 0.42, 0.43]);
+        want[4] = [r, g, b, 1.0];
         want[5] = [-5.0, 450.0, 0.0, farclip];
         want[6] = [0.01, 0.02, 0.03, 0.0];
         // The moon stands opposite the sun, so its travel is the sun's negated (z −0.0, bit for bit).
@@ -1205,7 +1222,8 @@ mod tests {
         want[15] = [os[0], os[1], os[2], osa];
         want[16] = [od[0], od[1], od[2], oda];
         want[17] = [0.625, 2.0, 0.0, 0.0];
-        want[18] = [0.51, 0.52, 0.53, 1.0];
+        let [r, g, b] = srgb_to_linear([0.51, 0.52, 0.53]);
+        want[18] = [r, g, b, 1.0];
         want[19] = [7.0, 90.0, 0.0, 0.0];
         want[20] = [1.0, 0.0, 0.0, 0.0];
         for (i, (got, want)) in rows.iter().zip(&want).enumerate() {
@@ -1278,6 +1296,7 @@ mod tests {
             .init_resource::<Time>()
             .init_resource::<SunShadows>()
             .init_resource::<AmbientOcclusion>()
+            .init_resource::<PictureLook>()
             .init_resource::<DynamicInteriors>()
             .init_resource::<FireLightGain>()
             // MONKEY (post): the packer reads the live HDR tier too.

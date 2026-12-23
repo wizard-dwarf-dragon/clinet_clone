@@ -19,7 +19,7 @@
 //! So this is the same shape [`super::reflect`] already uses: an image asset the material binds,
 //! rebuilt when the view resizes, filled by a render-graph node. The difference is that the mirror
 //! *renders* the world into its target and this only *blits* the frame into one: a fullscreen
-//! triangle that loads each texel into a 10-bit target, over the water's rectangle alone
+//! triangle that loads each texel into a target of the same format, over the water's rectangle alone
 //! ([`WaterSnapshotScope`]): no reader looks outside it, since nothing reflects a colour read from
 //! the screen (the owner's ruling: no screen-space reflection at all).
 //!
@@ -90,10 +90,9 @@ use super::world_view::{
 /// this ever needs to come down it is the march that has to be told, not just the texture.
 const SNAPSHOT_SCALE: u32 = 1;
 
-/// The snapshot's format: 10 bits per colour channel. The opaque frame it copies is display-encoded
-/// in [0, 1] except fullbright magma and slime, which clamp; half the bytes of the main texture's
-/// `Rgba16Float`.
-const SNAPSHOT_FORMAT: TextureFormat = TextureFormat::Rgb10a2Unorm;
+/// The snapshot's format: the main texture's own. The picture is light, which has no top, and the
+/// water takes the snapshot off what lies behind it, so the copy must be exact.
+const SNAPSHOT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// The colour snapshot, and the size it was built for.
 #[derive(Resource, Clone, ExtractResource)]
@@ -146,7 +145,7 @@ impl WaterSnapshotScope {
     }
 }
 
-/// A 10-bit image the size of the view, drawn into by the snapshot's blit. `ImageSampler::Default`
+/// An image the size of the view, drawn into by the snapshot's blit. `ImageSampler::Default`
 /// (linear, clamp) is the one the material's `scene_samp` and the LUT's mip reads use.
 fn snapshot_image(size: UVec2) -> Image {
     let mut image = renderer_feeder::RendererFeeder::image_new_uninit(
@@ -493,14 +492,14 @@ mod tests {
         assert_eq!(scope.scissor().map(|s| (s.2, s.3)), Some((0, 900)));
     }
 
-    /// The image the blit draws and the material samples: 10 bits a channel (the composite's
-    /// half-step bound, test 9 in `liquid_composite`), a render target, and the default linear
+    /// The image the blit draws and the material samples: the main texture's own format (the
+    /// composite takes the copy off the original), a render target, and the default linear
     /// sampler the sky LUT's mip reads rely on.
     #[test]
-    fn the_snapshot_is_a_ten_bit_target_with_the_default_sampler() {
+    fn the_snapshot_is_an_exact_copy_with_the_default_sampler() {
         let image = snapshot_image(UVec2::new(320, 180));
         let d = &image.texture_descriptor;
-        assert_eq!(d.format, TextureFormat::Rgb10a2Unorm);
+        assert_eq!(d.format, TextureFormat::Rgba16Float);
         assert_eq!(
             d.usage,
             TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT

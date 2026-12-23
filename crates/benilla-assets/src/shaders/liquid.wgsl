@@ -491,7 +491,7 @@ fn apply_scroll(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(uv.x, uv.y + w.anim.z * fract(anim_time() / 10.0));
 }
 
-// Planar eye-Z GL_LINEAR fog in gamma space, as terrain.wgsl; GL_FOG defaults on (`0x593bf0`) and
+// The scene's fog, light mixed with light, as terrain.wgsl; GL_FOG defaults on (`0x593bf0`) and
 // no liquid pass turns it off. Block 1 (`+0x70/74/78`) is the scene fog (`0x66ff20`); block 2
 // (`+0x80/84/88`) is the interior haze, eased toward the MFOG or zone target over about 4 s
 // (`0x6cf054`). Only the WMO geometry pass (`0x6b51d9`/`0x6b51ea`) and the WMO liquid pass
@@ -1519,11 +1519,10 @@ fn wu_unfog(c_g: vec3<f32>, f: f32, fog_g: vec3<f32>) -> vec3<f32> {
     return mix(c_g, clear, smoothstep(0.2, 0.35, f));
 }
 
-/// The in-scatter palette's mid, linear: the swapped fog colour (gamma) under a luminance ceiling,
+/// The in-scatter palette's mid, linear: the swapped fog's light `l` under a luminance ceiling,
 /// its weakest channel held at a share of its strongest, so the zone's hue stays and no channel
 /// clips or dies.
-fn wu_palette(fog_g: vec3<f32>) -> vec3<f32> {
-    let l = wu_dec(fog_g);
+fn wu_palette(l: vec3<f32>) -> vec3<f32> {
     let y = dot(l, WU_LUMA);
     let c = l * min(1.0, WU_INSCATTER_LUMA_MAX / max(y, 1e-4));
     let m = max(c.r, max(c.g, c.b));
@@ -1982,7 +1981,7 @@ fn wu_post(
         let w_in = 1.0 - exp(-u.sigma.w * min(wet_l, 4096.0));
         let t_mid = 0.5 * (t0 + min(t1, 60.0));
         let depth_mid = h - (eye.y + rd.y * t_mid);
-        let mid = wu_palette(u.fog_wet.rgb);
+        let mid = wu_palette(wu_dec(u.fog_wet.rgb));
         let ins = wu_inscatter(rd, mid, u.sun_refr.xyz, u.sun_e.rgb, depth_mid);
         lin = lin * tr + ins * w_in;
         if (wu_has(bits, WU_SHAFTS) && u.sun_e.w > 0.01) {
@@ -2003,7 +2002,7 @@ fn wu_post(
         let off = p0.y - line;
         let m = 1.0 - smoothstep(0.0, w, abs(off));
         let lip = 1.0 - smoothstep(0.0, 0.35 * w, abs(off - 0.6 * w));
-        c_g = mix(c_g, c_g * 0.55 + wu_enc(wu_palette(u.fog_wet.rgb)) * 0.2, m * 0.8)
+        c_g = mix(c_g, c_g * 0.55 + wu_enc(wu_palette(wu_dec(u.fog_wet.rgb))) * 0.2, m * 0.8)
             + vec3<f32>(lip * 0.35);
     }
     return mix(vec3<f32>(WU_OUT_FLOOR), vec3<f32>(WU_OUT_TOP), saturate(c_g));
@@ -4497,9 +4496,9 @@ fn fog_law(p: vec3<f32>, eye: vec3<f32>, fog_span: vec2<f32>) -> f32 {
     return fog_hook::fog_modern_survival(fog_span, length(p - eye), p.y, scene::settings().fog_a);
 }
 
-/// The fog on a surface point: `g` its colour (gamma), `f` the share of the surface that stays.
+/// The fog on a surface point: `light` what it sends itself, `f` the share of the surface that stays.
 struct WaterFog {
-    g: vec3<f32>,
+    light: vec3<f32>,
     f: f32,
 };
 
@@ -4518,13 +4517,10 @@ fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
     return WaterFog(f.rgb, f.w);
 }
 
-/// A linear radiance `c` fogged as 1.12 fogs a surface: [`apply_fog`]'s mix in gamma, at the share
-/// `f` that stays and the fog colour `g`; where the fog leaves all of it, `c` as it came.
-fn fog_diffuse(c: vec3<f32>, f: f32, g: vec3<f32>) -> vec3<f32> {
-    if (f >= 1.0) {
-        return c;
-    }
-    return water_dec(mix(g, water_enc(c), f));
+/// The light `c` fogged as every surface's is ([`apply_fog`]'s mix), at the share `f` that stays and
+/// the fog's own light `fog`.
+fn fog_diffuse(c: vec3<f32>, f: f32, fog: vec3<f32>) -> vec3<f32> {
+    return mix(fog, c, f);
 }
 
 /// The body's radiance fogged as 1.12 fogs a surface. What it does not pass of the bed, `1 − t_bed`
@@ -4538,20 +4534,20 @@ fn body_fog(i: vec3<f32>, w_in: vec3<f32>, t_bed: vec3<f32>, fog: WaterFog) -> v
         return lit;
     }
     let o = vec3<f32>(1.0) - t_bed;
-    return o * fog_diffuse(lit / max(o, vec3<f32>(1e-4)), fog.f, fog.g);
+    return o * fog_diffuse(lit / max(o, vec3<f32>(1e-4)), fog.f, fog.light);
 }
 
-/// A colour `c_g` (gamma) fogged at the share `f_was` re-fogged at the share `f_now`, in the fog
-/// colour `g`. Where little survived the first fog the un-fog would amplify what did (a blurred
+/// The light `c` fogged at the share `f_was` re-fogged at the share `f_now`, in the fog's light
+/// `fog`. Where little survived the first fog the un-fog would amplify what did (a blurred
 /// near silhouette over a fogged background), so the re-base fades to the colour as it came between
-/// the shares 0.35 and 0.2, and the un-fogged colour stays within 0.25 of the colour or the fog.
-fn fog_rebase(c_g: vec3<f32>, f_was: f32, f_now: f32, g: vec3<f32>) -> vec3<f32> {
+/// the shares 0.35 and 0.2, and the un-fogged light stays within about twice the light or the fog.
+fn fog_rebase(c: vec3<f32>, f_was: f32, f_now: f32, fog: vec3<f32>) -> vec3<f32> {
     let clear = clamp(
-        (c_g - (1.0 - f_was) * g) / max(f_was, 0.2),
+        (c - (1.0 - f_was) * fog) / max(f_was, 0.2),
         vec3<f32>(0.0),
-        max(c_g, g) + vec3<f32>(0.25),
+        2.0 * max(c, fog) + vec3<f32>(0.05),
     );
-    return mix(c_g, mix(g, clear, f_now), smoothstep(0.2, 0.35, f_was));
+    return mix(c, mix(fog, clear, f_now), smoothstep(0.2, 0.35, f_was));
 }
 
 /// The fog shares the probe's colour along `dir` is re-based between ([`probe_refog`]): `x` the
@@ -4578,38 +4574,35 @@ fn probe_fog_shares(dir: vec3<f32>, d_geom: f32, capture: vec3<f32>, p: vec3<f32
     );
 }
 
-/// The probe's colour `c_g` (gamma) fogged as the mirror fogs it: re-based from the face camera's
+/// The probe's light `c` fogged as the mirror fogs it: re-based from the face camera's
 /// fog to the mirror's by their `shares` ([`probe_fog_shares`]), in the scene's fog, as the faces
 /// draw it.
-fn probe_refog(c_g: vec3<f32>, shares: vec2<f32>) -> vec3<f32> {
-    return fog_rebase(c_g, shares.x, shares.y, scene::fog().color);
+fn probe_refog(c: vec3<f32>, shares: vec2<f32>) -> vec3<f32> {
+    return fog_rebase(c, shares.x, shares.y, scene::fog().color);
 }
 
-/// The mirror's colour `m_g` (gamma) in linear light, with the dome it drew fogged at the surface.
+/// The mirror's light `m`, with the dome it drew fogged at the surface.
 /// The mirror camera fogs the world at the eye Z of its image beyond the surface, which counts the
 /// fog between the surface and the eye already, but draws the dome as it is, and the dome's light
 /// crosses that fog too. The world beyond the surface is fogged at least as much as the surface,
 /// so near the fog's colour where the surface is far; a texel the capture's filter blends from the
 /// dome and such a world (a silhouette's edge) is the dome by its colour's projection, from the
-/// fog's colour, onto the sky floor `sky` along the same flat ray (gamma, the capture's own
-/// encoding), and that share of the sky floor is fogged. A texel that is the dome itself (its
+/// fog's colour, onto the sky floor `sky` along the same flat ray, and that share of the sky floor is fogged. A texel that is the dome itself (its
 /// colour within a fifth of the sky floor's in linear, none past two fifths) is fogged whole, as
 /// the colour it is; one darker than the fog where the sky is brighter is the world's, as drawn.
-fn mirror_fog(m_g: vec3<f32>, sky: vec3<f32>, fog: WaterFog) -> vec3<f32> {
-    let m = water_dec(m_g);
+fn mirror_fog(m: vec3<f32>, sky: vec3<f32>, fog: WaterFog) -> vec3<f32> {
     if (fog.f >= 1.0) {
         return m;
     }
     let own = 1.0 - smoothstep(0.2, 0.4, length(m - sky) / max(length(sky), 1e-3));
-    let sky_g = water_enc(sky);
-    let d = sky_g - fog.g;
-    let share = max(saturate(dot(m_g - fog.g, d) / max(dot(d, d), 1e-6)), own);
-    let dome_g = mix(sky_g, m_g, own);
-    return water_dec(max(m_g - share * (1.0 - fog.f) * (dome_g - fog.g), vec3<f32>(0.0)));
+    let d = sky - fog.light;
+    let share = max(saturate(dot(m - fog.light, d) / max(dot(d, d), 1e-6)), own);
+    let dome = mix(sky, m, own);
+    return max(m - share * (1.0 - fog.f) * (dome - fog.light), vec3<f32>(0.0));
 }
 
-/// The terrain's albedo the floor's occluder is lit at, display gamma: a mid ground or bark.
-const FLOOR_TONE_ALBEDO: f32 = 0.5;
+/// The terrain's albedo the floor's occluder is lit at, linear: a mid ground or bark, painted 0.5.
+const FLOOR_TONE_ALBEDO: f32 = 0.214;
 /// The share of the terrain light's diffuse an occluder seen through partly open sky takes; one in
 /// the way of a shut floor (a deck, a pier, an overhang) is in its own shade, ambient alone.
 const FLOOR_TONE_SUN: f32 = 0.6;
@@ -4628,26 +4621,22 @@ fn floor_tone(
     world_pos: vec3<f32>,
     to_view: vec3<f32>,
 ) -> vec3<f32> {
-    // In gamma, as the fog it mixes with: the linear light encoded once.
-    var lit = clamp(
-        light_hook::linear_to_srgb_ext(scene::sky()
-            + (scene::sun().colour + scene::moon().colour) * (FLOOR_TONE_SUN * occ.v)),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    ) * FLOOR_TONE_ALBEDO;
+    var lit = min(scene::sky()
+        + (scene::sun().colour + scene::moon().colour) * (FLOOR_TONE_SUN * occ.v), vec3<f32>(1.0))
+        * FLOOR_TONE_ALBEDO;
     let fog = scene::fog();
     if (fog.on && occ.rho_c < 0.999 && water_reflect.look.body.refr.w > 0.5) {
         let d = FLOOR_CONTACT_REACH * sqrt(max(occ.rho_c, 0.0) / (1.0 - occ.rho_c));
         let f_image = fog_law(world_pos - to_view * d, view.world_position.xyz, fog.span);
         lit = mix(fog.color, lit, f_image);
     }
-    return mix(water_dec(lit), probe_l, saturate(probe_k));
+    return mix(lit, probe_l, saturate(probe_k));
 }
 // ---- the linear composite (FND-2) ---------------------------------------------------------------
 //
-// The framebuffer holds gamma values and light adds in linear, so the water is built as
-// premultiplied linear layers and handed to the blender as a remainder against the snapshot: the
-// pixel lands on `enc(l + t·dec(background))` wherever the framebuffer still holds the snapshot.
+// The water is built as premultiplied layers of light and handed to the blender as a remainder
+// against the snapshot, because the bed it passes may be refracted and takes a share per channel: the
+// pixel lands on `l + t·bed` wherever the picture still holds the snapshot.
 // `liquid_composite` mirrors every function here on the CPU and tests the algebra.
 
 /// One premultiplied layer: `l` the linear radiance it adds, `t` how much of what is behind passes.
@@ -4690,16 +4679,16 @@ fn water_snapshot_px(frag_xy: vec2<f32>) -> vec3<f32> {
 var<private> water_src1: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 #endif
 
-/// The bed the water's transmittance passes, linear: the snapshot under the pixel, and under
+/// The bed the water's transmittance passes: the snapshot under the pixel, and under
 /// `WATER_REFRACT` the snapshot's texel at the refracted lookup `refr_uv` (a texel centre) by its
 /// weight `accept`, which is 0 where the snapshot is not the viewport's size
 /// ([`water_body_optics`]).
 fn water_bed(snap_px: vec3<f32>, refr_uv: vec2<f32>, accept: f32) -> vec3<f32> {
-    var bed = water_dec(snap_px);
+    var bed = snap_px;
 #ifdef WATER_REFRACT
     // Read whatever the weight, so the read does not wait on the depth test that weighs it.
     let px = vec2<i32>(floor(refr_uv * view.viewport.zw + view.viewport.xy));
-    let refr = water_dec(textureLoad(scene_tex, px, 0).rgb);
+    let refr = textureLoad(scene_tex, px, 0).rgb;
     bed = mix(bed, refr, accept);
 #endif
     return bed;
@@ -4732,10 +4721,10 @@ fn body_release(h: vec4<u32>) -> BodyHeld {
     return BodyHeld(vec3<f32>(a, b.x), vec3<f32>(b.y, c), bitcast<f32>(h.w));
 }
 
-/// The water's output: `C = enc(l + t·bed)` less `β` times the snapshot, with `1 − β` in alpha, so
+/// The water's output: `C = l + t·bed` less `β` times the snapshot, with `1 − β` in alpha, so
 /// the premultiplied blend `src + β·dst` lands on `C` where `dst` is the snapshot, and a transparent
-/// drawn before the water shows through attenuated by `β = enc(luma(t))`. `bed` is the bed the
-/// layer passes, linear ([`water_bed`], refracted on Medium and High); the remainder always
+/// drawn before the water shows through attenuated by `β = luma(t)`. `bed` is the bed the
+/// layer passes ([`water_bed`], refracted on Medium and High); the remainder always
 /// subtracts the unrefracted texel `snap_px`, the one the blender's `dst` holds. `cov` is the share
 /// of the pixel the surface covers.
 fn water_output(
@@ -4745,13 +4734,11 @@ fn water_output(
     bed: vec3<f32>,
     cov: f32,
 ) -> vec4<f32> {
-    let c_lin = a.l + a.t * bed;
-    let c = water_enc(c_lin);
-    let beta = pow(max(dot(a.t, LUMA_709), 0.0), 1.0 / WATER_GAMMA);
+    let c = a.l + a.t * bed;
+    let beta = max(dot(a.t, LUMA_709), 0.0);
 #ifdef WATER_DUAL_SOURCE
-    let beta3 = water_enc(a.t);
-    water_src1 = vec4<f32>(beta3, beta);
-    return vec4<f32>(c - beta3 * snap_px, 1.0 - beta);
+    water_src1 = vec4<f32>(a.t, beta);
+    return vec4<f32>(c - a.t * snap_px, 1.0 - beta);
 #else
     return vec4<f32>(c - beta * snap_px, 1.0 - beta);
 #endif
@@ -5145,12 +5132,12 @@ fn body_visibility(world_pos: vec3<f32>, frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(1.0);
 }
 
-/// The light the eye-below look lights the dome's stops with, gamma: the sky's and the sun's
+/// The light the eye-below look lights the dome's stops with: the sky's and the sun's
 /// irradiance open and unshadowed, in the terrain light's colour at its luminance, the terrain's
 /// open-sky light (1.12's `lit` for an upward normal).
-fn open_illuminant_g() -> vec3<f32> {
+fn open_illuminant() -> vec3<f32> {
     let b = water_reflect.look.body;
-    return water_enc(b.e_sky_foam.rgb + b.e_sun_foam.rgb);
+    return b.e_sky_foam.rgb + b.e_sun_foam.rgb;
 }
 
 /// The water column behind this pixel and its transmittance, the in-scatter's weight and the
@@ -5360,14 +5347,14 @@ fn underside_out(
         vec3<f32>(0.0),
         0.0,
     );
-    var layer = WaterLayer(fog_diffuse(us.l, fog.f, fog.g), vec3<f32>(0.0));
+    var layer = WaterLayer(fog_diffuse(us.l, fog.f, fog.light), vec3<f32>(0.0));
     if (foam > 0.0) {
-        let foam_l = fog_diffuse(water_dec(PV_FOAM_ALBEDO) * light.foam * WU_FOAM_UNDER, fog.f, fog.g);
+        let foam_l = fog_diffuse(water_dec(PV_FOAM_ALBEDO) * light.foam * WU_FOAM_UNDER, fog.f, fog.light);
         layer = layer_over(foam_l, foam * 0.8, layer);
     }
     layer = layer_cover(layer, cover);
     let snap = water_snapshot_px(frag_coord);
-    return water_output(layer, frag_coord, snap, water_dec(snap), 1.0);
+    return water_output(layer, frag_coord, snap, snap, 1.0);
 }
 #endif // WATER_PREVIEW
 
@@ -5394,7 +5381,7 @@ const WV_SKY_FLOOR: u32 = 15u;
 const WV_SIGMA_SHAPE: u32 = 16u;
 // The composite's own views, which change the layer rather than paint over it: identity hands the
 // blender a layer that passes everything, unrefracted (the frame must equal the snapshot), discard
-// returns 0 (the frame is untouched). Then the body's: enc(t_bed), enc(in-scatter) and the albedo
+// returns 0 (the frame is untouched). Then the body's: t_bed, the in-scatter and the albedo
 // at the pixel's ramp coordinate.
 const WV_COMPOSITE_IDENTITY: u32 = 17u;
 const WV_DISCARD: u32 = 18u;
@@ -8092,14 +8079,14 @@ fn nwg_mist(world_pos: vec3<f32>, to_view: vec3<f32>, to_shore: f32) -> vec4<f32
     let forward = pow(saturate(dot(-to_view, sun_l)), 6.0) * low * sun.w * sunlit;
     let b = water_reflect.look.body;
     let lit = b.e_sky_foam.rgb + b.e_sun_foam.rgb * sunlit;
-    var colour = water_dec(fog.color) * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
+    var colour = fog.color * 0.55 + vec3<f32>(dot(lit, LUMA_709)) * 0.35
         + scene::sun().colour * (0.9 * forward);
     if (pv_grade()) {
         // Round 3: the veil is the horizon's air, the sky's colour low in the view's bearing
         // over the fog's, not grey (it greyed Menethil's sunset bay).
         let hz_dir = normalize(vec3<f32>(-to_view.x, 0.0, -to_view.z) + vec3<f32>(1e-5, 0.0, 0.0));
         let hz = sky_floor(normalize(hz_dir + vec3<f32>(0.0, 0.05, 0.0)), 0.2);
-        colour = mix(water_dec(fog.color), hz, 0.6) * 0.95
+        colour = mix(fog.color, hz, 0.6) * 0.95
             + scene::sun().colour * (0.6 * forward);
     }
     return vec4<f32>(colour, cover);
@@ -8440,11 +8427,11 @@ fn stylised_water(
     let sky = sky_floor(reflect(-to_view, flat_n), sqrt(surface_lost2(surf)));
 #endif
     // Seen from below, the surface reflects the dome's two stops along the rippled ray under the
-    // open illuminant ([`underside_sky`], [`open_illuminant_g`]), in gamma; a WMO interior pool's
+    // open illuminant ([`underside_sky`], [`open_illuminant`]); a WMO interior pool's
     // under 1, as it is drawn unlit.
     let eye_above = view.world_position.y > world_pos.y;
-    let under_e = select(open_illuminant_g(), vec3<f32>(1.0), bi.unlit);
-    let sky_g = select(underside_sky(r_rip) * under_e, water_enc(sky), eye_above);
+    let under_e = select(open_illuminant(), vec3<f32>(1.0), bi.unlit);
+    let sky_below = water_dec(underside_sky(r_rip)) * under_e;
     // **A surface has one reflection, and Fresnel is how big its share of the fragment is**: the
     // tiers below are answers to *what* is reflected, and they share it. The share is
     // [`water_fresnel`] on the filtered normal at the surface's roughness, under the grazing limit
@@ -8701,12 +8688,12 @@ fn stylised_water(
     let k2 = m2.a / (1.0 + abs(world_pos.y - water_reflect.mirror2.x));
     let msum = k1 + k2;
     var w_m = 0.0;
-    var mirror_g = vec3<f32>(0.0);
+    var mirror = vec3<f32>(0.0);
     if (msum > 0.0) {
-        mirror_g = (m1.rgb * k1 + m2.rgb * k2) / msum;
+        mirror = (m1.rgb * k1 + m2.rgb * k2) / msum;
         // `$WOW_MIRROR_SHOW` — the capture as the water sees it.
         if (water_reflect.params.y > 1.5) {
-            return vec4<f32>(mirror_g, 1.0);
+            return vec4<f32>(mirror, 1.0);
         }
         // Either mirror's weight counts; together they are an "either", not a sum past one.
         w_m = saturate(m1.a + m2.a - m1.a * m2.a);
@@ -8739,16 +8726,16 @@ fn stylised_water(
     // the surface ([`water_fog`]), as the in-scatter is. What the tiers drew of the world they
     // fogged at its image's distance already ([`mirror_fog`], [`probe_refog`], [`floor_tone`]).
     let fog = water_fog(world_pos, room_fog);
-    let sky_seen = fog_diffuse(sky, fog.f, fog.g);
-    // The chain in linear light: each tier decoded where it has a share, the floor as the
+    let sky_seen = fog_diffuse(sky, fog.f, fog.light);
+    // The chain in light: each tier where it has a share, the floor as the
     // occlusion built it, the shut share in the occluder's world tone.
     var floor_l = occ.v * sky_seen;
     if (occ.v < 1.0) {
         floor_l = floor_l
-            + (1.0 - occ.v) * floor_tone(occ, water_dec(probe_rgb), probe_k, world_pos, to_view);
+            + (1.0 - occ.v) * floor_tone(occ, probe_rgb, probe_k, world_pos, to_view);
     }
     if (!eye_above) {
-        floor_l = water_dec(sky_g);
+        floor_l = sky_below;
     }
     // The grading's map ([`grade_affine`]) from world sources alone, so a reflection grades alike
     // whether or not what it shows is on the screen (the owner's ruling). Both stages pivot on
@@ -8762,7 +8749,7 @@ fn stylised_water(
     let graded = eye_above && water_reflect.look.grade.x > 0.0;
     var grade_ab = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (graded) {
-        var pivot = mix(sky_seen, water_dec(probe_rgb), probe_k);
+        var pivot = mix(sky_seen, probe_rgb, probe_k);
         var known = probe_k;
 #ifdef WATER_PREVIEW
         if (w_m > 0.0) {
@@ -8777,9 +8764,9 @@ fn stylised_water(
             let q1 = a1.a * k1;
             let q2 = a2.a * k2;
             if (q1 + q2 > 0.0) {
-                let mean_g = (a1.rgb * q1 + a2.rgb * q2) / (q1 + q2);
+                let mean = (a1.rgb * q1 + a2.rgb * q2) / (q1 + q2);
                 let share = w_m * saturate((q1 + q2) / max(k1 + k2, 1e-4));
-                pivot = mix(pivot, mirror_fog(mean_g, sky, fog), share);
+                pivot = mix(pivot, mirror_fog(mean, sky, fog), share);
                 known = mix(known, 1.0, share);
             }
         }
@@ -8788,10 +8775,10 @@ fn stylised_water(
     }
     var refl_l = floor_l;
     if (w_p > 0.0) {
-        refl_l = mix(refl_l, water_dec(probe_rgb), w_p);
+        refl_l = mix(refl_l, probe_rgb, w_p);
     }
     if (w_m > 0.0) {
-        refl_l = mix(refl_l, mirror_fog(mirror_g, sky, fog), w_m);
+        refl_l = mix(refl_l, mirror_fog(mirror, sky, fog), w_m);
     }
     var refl_g = refl_l;
     if (graded) {
@@ -8802,7 +8789,7 @@ fn stylised_water(
     // reflection arriving at a few per cent over a lit green lake hides every error it contains.
     // See `liquid::probe`.
     if (water_reflect.probe_at.w > 0.5) {
-        return vec4<f32>(water_enc(refl_l), 1.0);
+        return vec4<f32>(refl_l, 1.0);
     }
 
     // The glitter path's lights: the same Blinn highlight the reference computes, evaluated against
@@ -9042,7 +9029,7 @@ fn stylised_water(
         } else if (view_id == WV_SLOPE_LO) {
             v = vec3<f32>(vec2<f32>(0.5) + 4.0 * surf.n_lo.xz, 0.0);
         } else if (view_id == WV_SKY_FLOOR) {
-            v = water_enc(sky);
+            v = sky;
         } else if (view_id == WV_SIGMA_SHAPE) {
             // The fragment's kind's absorption per channel over its largest channel.
             let sigma = view_sigma_abs();
@@ -9102,23 +9089,23 @@ fn stylised_water(
     // The body's own views, opaque and unfogged: what passes from the bed, what the body scatters,
     // and the albedo the ramp reads at this pixel; then the surface's fog.
     if (view_id == WV_TRANSMITTANCE) {
-        return vec4<f32>(water_enc(optics.t_bed), 1.0);
+        return vec4<f32>(optics.t_bed, 1.0);
     } else if (view_id == WV_IN_SCATTER) {
-        return vec4<f32>(water_enc(body_light.in_scatter), 1.0);
+        return vec4<f32>(body_light.in_scatter, 1.0);
     } else if (view_id == WV_ALBEDO) {
-        return vec4<f32>(optics.a_g, 1.0);
+        return vec4<f32>(optics.a_lin, 1.0);
     } else if (view_id == WV_BODY_SPLIT) {
         return vec4<f32>(f_surf, optics.w_in, luma709(optics.t_bed), 1.0);
     } else if (view_id == WV_GRADE) {
         let keep = select(1.0, grade_keep(grade_rho(surf.rho_a, 0.0)), eye_above);
         return vec4<f32>(surf.rho_a, probe_k, keep, 1.0);
     } else if (view_id == WV_REFL_UNGRADED) {
-        return vec4<f32>(water_enc(refl_l), 1.0);
+        return vec4<f32>(refl_l, 1.0);
     } else if (view_id == WV_REFL_GRADED) {
-        return vec4<f32>(water_enc(refl_g), 1.0);
+        return vec4<f32>(refl_g, 1.0);
     } else if (view_id == WV_REFRACTED_BED) {
         let bed_r = water_bed(water_snapshot_px(frag_coord), optics.bed_uv_r, optics.accept);
-        return vec4<f32>(water_enc(bed_r), 1.0);
+        return vec4<f32>(bed_r, 1.0);
     } else if (view_id == WV_REFRACT_REJECT) {
         let off = length((optics.bed_uv_r - frag_coord_to_uv(frag_coord)) * view.viewport.zw);
         let leak = view_refract_leak(world_pos, optics.bed_uv_r, optics.accept);
@@ -9132,9 +9119,9 @@ fn stylised_water(
     } else if (view_id == WV_FOAM_LIGHT) {
         let left = frag_coord.x < view.viewport.x + 0.5 * view.viewport.z;
         let e = select(body_light.irradiance, body_light.foam_irradiance, left);
-        return vec4<f32>(water_enc(e), 1.0);
+        return vec4<f32>(e, 1.0);
     } else if (view_id == WV_FOG) {
-        return vec4<f32>(fog.f, fog.g.g, fog.g.b, 1.0);
+        return vec4<f32>(fog.f, fog.light.g, fog.light.b, 1.0);
     }
 #endif
 #ifdef WATER_REFRACT
@@ -9149,7 +9136,7 @@ fn stylised_water(
     // and so none fogged: the fog between the surface and the eye takes the reflection here.
     var refl_out = refl_g;
     if (!eye_above) {
-        refl_out = fog_diffuse(refl_g, fog.f, fog.g);
+        refl_out = fog_diffuse(refl_g, fog.f, fog.light);
     }
 #ifdef WATER_PREVIEW
     // `rivers`/`falls`: a sheet's glassy tongue and aerated water in the body ([`rf_body`]), the
@@ -9190,7 +9177,7 @@ fn stylised_water(
         let aer_l = fog_diffuse(
             mix(light.in_scatter * 1.25, water_dec(PV_FOAM_ALBEDO) * pv_foam_tone(light.foam), WU_AER_MILK),
             fog.f,
-            fog.g,
+            fog.light,
         );
         layer = layer_over(aer_l, wk_late.y, layer);
     }
@@ -9211,20 +9198,20 @@ fn stylised_water(
                 saturate(rf_late.cover / rf_over.w),
             ),
             fog.f,
-            fog.g,
+            fog.light,
         );
         layer = layer_over(foam_l, rf_over.w, layer);
     }
     if (rf_late.mist > 0.0) {
-        layer = layer_over(fog_diffuse(rf_mist_light(light.foam), fog.f, fog.g), rf_late.mist, layer);
+        layer = layer_over(fog_diffuse(rf_mist_light(light.foam), fog.f, fog.light), rf_late.mist, layer);
     }
     let nwg_m = nwg_mist(world_pos, to_view, to_shore);
     if (nwg_m.a > 0.0) {
-        layer = layer_over(fog_diffuse(nwg_m.rgb, fog.f, fog.g), nwg_m.a, layer);
+        layer = layer_over(fog_diffuse(nwg_m.rgb, fog.f, fog.light), nwg_m.a, layer);
     }
 #else
     if (foam > 0.0) {
-        let foam_l = fog_diffuse(water_dec(FOAM_COLOR) * light.foam, fog.f, fog.g);
+        let foam_l = fog_diffuse(water_dec(FOAM_COLOR) * light.foam, fog.f, fog.light);
         layer = layer_over(foam_l, foam, layer);
     }
 #endif
@@ -9232,12 +9219,12 @@ fn stylised_water(
     let snap_px = water_snapshot_px(frag_coord);
     var bed_out = body.bed;
 #else
-    var bed_out = water_dec(snap_px);
+    var bed_out = snap_px;
 #endif
 #ifdef WATER_VIEW
     if (view_id == WV_COMPOSITE_IDENTITY) {
         layer = WaterLayer(vec3<f32>(0.0), vec3<f32>(1.0));
-        bed_out = water_dec(snap_px);
+        bed_out = snap_px;
     } else if (view_id == WV_DISCARD) {
         return vec4<f32>(0.0);
     }
@@ -9633,15 +9620,16 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // the pour draws the same on both.
         let full = select(body, graded, own || w.path.z > 0.5);
         // MONKEY (post): distant magma keeps some authored body and crosses 1.0 for bloom.
-        let fogged = apply_fog(full, in.world_position.xyz, in.room_fog);
-        // The forge sheet takes no boost. The knee in `emissive_boost` is a 4x slope above 0.6,
+        let light = light_hook::srgb_to_linear(full);
+        let fogged = apply_fog(light, in.world_position.xyz, in.room_fog);
+        // The forge sheet takes no boost. The knee in `magma_glow` is a 4x slope above 0.6,
         // built for a sheet that is mostly crust: on one that sits at 0.7-0.95 everywhere it
         // clips red and green together and the pool goes flat yellow, where the pour beside it —
         // the same texture on an unboosted doodad — measures 0.93 of the sheet (grom's own
         // screenshot, luminance quantiles `(206, 92, 21)` .. `(233, 190, 65)`).
-        let boosted = emissive_hook::emissive_boost(
-            full, emissive_hook::EMISSIVE_MAGMA, scene::glow_tier(), 1.0);
-        let hot = select(boosted, full, own);
+        let boosted = light_hook::srgb_to_linear(
+            emissive_hook::magma_glow(full, scene::glow_tier()));
+        let hot = select(boosted, light, own);
         return vec4<f32>(mix(fogged, hot,
             emissive_hook::magma_fog_resist(scene::glow_tier())), 1.0);
     }

@@ -24,6 +24,7 @@ use bevy::prelude::*;
 use benilla_assets::{LockRecover, WorldAssets};
 use formats::{FogBand, FogBandCatalog};
 
+use super::sky::srgb_to_linear;
 use super::{LightSampler, MonkeyFrame, WowLighting};
 use crate::terrain_stream::SPAWN_XY;
 use crate::view::WorldCamera;
@@ -108,11 +109,12 @@ pub fn fill_frame(frame: &mut MonkeyFrame, l: &WowLighting, sun: Vec3, band: &Fo
     frame.height_fog_height = band.height;
     frame.height_fog_falloff = band.height_falloff.max(0.0);
     frame.fog_curve_blend = band.curve_blend.clamp(0.0, 1.0);
-    frame.sun_fog_rgb = band.sun_rgb;
+    // The bands are painted for the screen, like Light.dbc's colours; the fog is light.
+    frame.sun_fog_rgb = srgb_to_linear(band.sun_rgb);
     frame.sun_fog_strength = band.sun_strength.clamp(0.0, 1.0) * sun_fog_day(sun.y);
     frame.sun_fog_angle = band.sun_angle.clamp(-1.0, 0.999);
     frame.sun_fog_dir = oct_encode(sun);
-    frame.end_fog_rgb = band.end_rgb;
+    frame.end_fog_rgb = srgb_to_linear(band.end_rgb);
     frame.end_fog_distance = if band.end_distance > 0.0 {
         band.end_distance
     } else {

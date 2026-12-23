@@ -30,7 +30,8 @@ pub use world::{
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fog {
-    /// Gamma-encoded colour (Light.dbc), until the physical atmosphere replaces it (step W1).
+    /// The light a fully fogged point sends, linear (Light.dbc's colour, until the physical
+    /// atmosphere replaces it, step W1).
     pub color: [f32; 3],
     /// Where the fog starts; negative is allowed (a storm's near veil).
     pub start: f32,
@@ -66,6 +67,27 @@ pub struct SkySource {
     pub strength: f32,
 }
 
+/// How the picture's brightness follows the scene, as eyes used to the dark see more in it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Exposure {
+    /// The most a dark picture is brightened (a multiplier). 1 or less: it is not brightened.
+    pub most: f32,
+    /// How much of the measured brightening is used, 0 (none) to 1 (all of it).
+    pub strength: f32,
+}
+
+/// The curve that fits a scene's light into what a screen can show.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToneCurve {
+    /// The ACES film curve, fitted: more contrast.
+    Aces,
+    /// AgX: very bright colours fade toward white instead of turning into a pure one.
+    #[default]
+    Agx,
+}
+
 /// The light of one frame, shared by every surface.
 ///
 /// The sun and the moon are real lights in linear units (step M4b). The sky's light is linear too,
@@ -96,6 +118,10 @@ pub struct FrameLight {
     /// What working out how much of the sky each point sees may cost, 1 or 2; 0 takes the whole sky as
     /// seen everywhere.
     pub sky_visibility: u32,
+    /// How the picture's brightness follows the scene.
+    pub exposure: Exposure,
+    /// How the scene's light is fitted into what the screen can show.
+    pub tone_curve: ToneCurve,
 }
 
 /// A point light's `shadow_slot` when it casts no shadow.

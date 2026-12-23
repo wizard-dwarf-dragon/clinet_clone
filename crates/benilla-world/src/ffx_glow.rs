@@ -1,7 +1,8 @@
 //! The reference's full-screen glow (`FFXGlow.bls`): the scene is box-downsampled to ¼ in one
 //! pass (dims floored at 8, `0x6cdb40`), blurred by Gauss4 H then V (weights ⅛ ⅜ ⅜ ⅛), and
 //! combined as `lerp(screen, blur, z) + w·blur²` in gamma bytes (`shaders/ffx_glow.wgsl`), `w` the
-//! zone glow and `z` the haze. The combine also owns the frame's one gamma decode. A world view
+//! zone glow and `z` the haze. It works on the screen brightness the
+//! adapter's end step leaves, and hands the display its light back. A world view
 //! the player-UI camera claims ([`FfxBackdrop`]) runs only the filter passes, and the UI camera
 //! draws its combine.
 
@@ -85,10 +86,12 @@ use wgpu::TextureDescriptor;
 use crate::final_pass::FinalPassTarget;
 use crate::view::WorldCamera;
 
-/// A camera running the FFXGlow pass: the frame's one gamma→linear decode, plus the glow add.
+/// A camera running the FFXGlow pass: the glow add, and the light the display's own encode expects. It
+/// works on screen brightness, so its picture goes through the adapter's end step first.
 #[derive(Component, Clone, Copy, ExtractComponent)]
+#[require(bevy_adapter::EndStep)]
 pub struct FfxGlow {
-    /// The per-view multiplier on the zone glow weight; `0.0` keeps the decode, drops the glow.
+    /// The per-view multiplier on the zone glow weight; `0.0` keeps the rest, drops the glow.
     pub(crate) gain_scale: f32,
     /// Which FFX pass pair this view runs, and so what drives the combine's death gate `y` and
     /// haze `z`. The zone glow is scene data, outside it, so a bake keeps it.
@@ -377,8 +380,8 @@ fn sync_gain(
     }
 }
 
-/// Adds [`FfxGlow`] to any world camera without it: its combine is the frame's one gamma decode,
-/// without which the frame presents over-bright.
+/// Adds [`FfxGlow`] to any world camera without it: it brings the end step, without which
+/// the frame would present its light undeveloped.
 fn ensure_ffx_glow(
     mut commands: Commands,
     cam: Query<Entity, (With<WorldCamera>, Without<FfxGlow>)>,
@@ -1536,6 +1539,36 @@ impl Plugin for FfxGlowPlugin {
                 Node2d::MainTransparentPass,
             );
     }
+
+    /// The adapter adds its end step at its own `finish`; the glow works on what comes out of it.
+    fn finish(&self, app: &mut App) {
+        order_after_end_step(app, FfxGlowLabel);
+    }
+}
+
+/// Puts `node`, which works on screen brightness, behind the end step in every 3D view. Called at a
+/// plugin's `finish`, when the end step is in the frame; a program without one draws nothing.
+pub fn order_after_end_step(app: &mut App, node: impl RenderLabel) {
+    let end_step = bevy_adapter::EndStepLabel;
+    order_around_end_step(app, (end_step, node));
+}
+
+/// Puts `node`, which adds light to the picture, in front of the end step in every 3D view.
+pub fn order_before_end_step(app: &mut App, node: impl RenderLabel) {
+    let end_step = bevy_adapter::EndStepLabel;
+    order_around_end_step(app, (node, end_step));
+}
+
+fn order_around_end_step<const N: usize>(
+    app: &mut App,
+    order: impl bevy::render::render_graph::IntoRenderNodeArray<N>,
+) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    <active_renderer::ActiveRenderer as ::renderer::Renderer>::sub_app_add_render_graph_edges(
+        render_app, Core3d, order,
+    );
 }
 
 #[cfg(test)]

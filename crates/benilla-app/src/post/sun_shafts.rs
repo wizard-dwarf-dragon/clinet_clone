@@ -68,7 +68,7 @@ pub(super) struct SunShaftsPlugin;
 struct ShaftView {
     // xy = sun UV, z = faded strength, w = sample count.
     sun: Vec4,
-    // Gamma-space sun colour; the framebuffer is still gamma-space here.
+    // The shafts' colour, light.
     color: Vec4,
     // MONKEY (leftovers): the view ray's world height is `dot(horizon.xyz, (ndc.x, ndc.y, 1))`
     // over `length((ndc.x * ray.x, ndc.y * ray.y, 1))`; the mask counts a depth-0 pixel as sky
@@ -179,9 +179,7 @@ fn update_views(
         let (horizon, ray) = horizon_row(transform, projection);
         let next = ShaftView {
             sun: uv.extend(strength).extend(28.0),
-            color: Vec3::from_array(lighting.diffuse)
-                .lerp(Vec3::ONE, 0.18)
-                .extend(0.0),
+            color: crate::volumetric_light::shaft_colour(&lighting, 0.55).extend(0.0),
             horizon,
             ray,
         };

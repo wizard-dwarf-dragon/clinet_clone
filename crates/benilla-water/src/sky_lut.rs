@@ -431,11 +431,12 @@ mod tests {
         assert_eq!(DOME_LANES.len(), 28);
     }
 
-    /// The cube decodes gamma as the water does.
+    /// The cube turns painted colours into light exactly as every surface does.
     #[test]
-    fn the_cube_and_the_water_share_one_gamma() {
-        let gamma = "const WATER_GAMMA: f32 = 2.2;";
-        assert!(include_str!("shaders/sky_lut.wgsl").contains(gamma));
-        assert!(include_str!("../../benilla-assets/src/shaders/liquid.wgsl").contains(gamma));
+    fn the_cube_and_the_world_share_one_transfer() {
+        let law =
+            "select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045))";
+        assert!(include_str!("shaders/sky_lut.wgsl").contains(law));
+        assert!(include_str!("../../benilla-assets/src/shaders/light_hook.wgsl").contains(law));
     }
 }

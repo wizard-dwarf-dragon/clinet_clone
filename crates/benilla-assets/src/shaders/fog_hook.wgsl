@@ -112,7 +112,7 @@ fn fog_sample(
     return vec4<f32>(rgb, fog_modern_survival(span, d, world_pos.y, mf.fog_a));
 }
 
-// Fog `rgb` in place: `mix(fog colour, rgb, survival)`. Same arguments as `fog_sample`.
+// Fog the light `rgb` in place: `mix(fog's light, rgb, survival)`. Same arguments as `fog_sample`.
 fn apply_fog(
     rgb: vec3<f32>,
     fog_rgb: vec3<f32>,
@@ -124,4 +124,17 @@ fn apply_fog(
 ) -> vec3<f32> {
     let f = fog_sample(fog_rgb, span, world_pos, camera_pos, scene_colour, mf);
     return mix(f.rgb, rgb, f.w);
+}
+
+// Fog a layer that multiplies the picture (Mod, Mod2x): the fog takes its effect away, toward the
+// colour `none` that changes nothing. Both are as painted, before `light_hook::filter_light`.
+fn fade_filter(
+    painted: vec3<f32>,
+    none: vec3<f32>,
+    span: vec2<f32>,
+    world_pos: vec3<f32>,
+    camera_pos: vec3<f32>,
+    mf: MonkeyFrame,
+) -> vec3<f32> {
+    return apply_fog(painted, none, span, world_pos, camera_pos, false, mf);
 }

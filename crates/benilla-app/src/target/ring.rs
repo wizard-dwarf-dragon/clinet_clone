@@ -52,15 +52,14 @@ const RING_FALLBACK_RADIUS: f32 = formats::DEGENERATE_RING_FOOTPRINT;
 /// diffuse: NPCs by reaction rank 0-1 red, 2 orange `0xFFFF8000`, 3 yellow, 4-7 green, dead gray
 /// `0xFF7F7F7F`; players soft blue `0xFF6060FF` or, PvP-flagged, green; party members (the table
 /// `0xbc6f48`) pale blue `0xFFAAAAFF` or pale green `0xFFAAFFAA`.
-// `linear_rgb` passes the authored bytes raw: the framebuffer is gamma-encoded.
-const RING_HOSTILE: Color = Color::linear_rgb(1.0, 0.0, 0.0);
-const RING_UNFRIENDLY: Color = Color::linear_rgb(1.0, 0.502, 0.0);
-const RING_NEUTRAL: Color = Color::linear_rgb(1.0, 1.0, 0.0);
-const RING_FRIENDLY: Color = Color::linear_rgb(0.0, 1.0, 0.0);
-const RING_PLAYER: Color = Color::linear_rgb(0.376, 0.376, 1.0);
-const RING_DEAD: Color = Color::linear_rgb(0.498, 0.498, 0.498);
-const RING_PARTY: Color = Color::linear_rgb(0.667, 0.667, 1.0); // 0xFFAAAAFF
-const RING_PARTY_PVP: Color = Color::linear_rgb(0.667, 1.0, 0.667); // 0xFFAAFFAA
+const RING_HOSTILE: Color = Color::srgb(1.0, 0.0, 0.0);
+const RING_UNFRIENDLY: Color = Color::srgb(1.0, 0.502, 0.0);
+const RING_NEUTRAL: Color = Color::srgb(1.0, 1.0, 0.0);
+const RING_FRIENDLY: Color = Color::srgb(0.0, 1.0, 0.0);
+const RING_PLAYER: Color = Color::srgb(0.376, 0.376, 1.0);
+const RING_DEAD: Color = Color::srgb(0.498, 0.498, 0.498);
+const RING_PARTY: Color = Color::srgb(0.667, 0.667, 1.0); // 0xFFAAAAFF
+const RING_PARTY_PVP: Color = Color::srgb(0.667, 1.0, 0.667); // 0xFFAAFFAA
 
 /// The FactionTemplate.dbc catalog; absent if it failed to load, and the faction legs then read
 /// neutral.
@@ -384,7 +383,7 @@ pub(super) fn push_ring(
     if !state.shown || state.verts.is_empty() {
         return;
     }
-    let tint = state.color.to_linear();
+    let tint = state.color.to_srgba();
     let mut batch = draw
         .batch(cam, assets.texture.id())
         .additive()

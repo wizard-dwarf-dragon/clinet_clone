@@ -8,7 +8,7 @@
 
 // The reflection block (`liquid.wgsl`'s `WaterReflect`) as rows; the dome's seven from DOME_ROW.
 @group(0) @binding(0) var<storage, read> lanes: array<vec4<f32>>;
-// The cloud dome's colored tile, raw gamma, alpha the coverage (`clouds::SkyCloudLayer`).
+// The cloud dome's colored tile, as painted, alpha the coverage (`clouds::SkyCloudLayer`).
 @group(0) @binding(1) var cloud_tex: texture_2d<f32>;
 @group(0) @binding(2) var cloud_samp: sampler;
 // The mip this dispatch writes, its six faces as layers.
@@ -144,11 +144,10 @@ fn cloud_dome_uv(dir: vec3<f32>) -> vec3<f32> {
 }
 // ---- cloud law: end ----
 
-/// The water's display gamma, `liquid.wgsl`'s (a test compares them).
-const WATER_GAMMA: f32 = 2.2;
-
-fn water_dec(g: vec3<f32>) -> vec3<f32> {
-    return pow(max(g, vec3<f32>(0.0)), vec3<f32>(WATER_GAMMA));
+/// A colour painted for the screen as light: the sRGB transfer, the sky's own (`sky.wgsl`).
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
 }
 
 /// The level-0 texel's angle at a face centre (2/64 in tangent units), radians.
@@ -175,7 +174,7 @@ fn texel_dir(face: u32, xy: vec2<u32>, size: u32) -> vec3<f32> {
 }
 
 /// Mip 0: the dome along each texel's direction, the cloud layer over it as the sky pass blends
-/// it (premultiplied, in gamma), decoded to linear light.
+/// it: light over light.
 @compute @workgroup_size(8, 8, 1)
 fn lut_base(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = textureDimensions(out_mip).x;
@@ -192,12 +191,12 @@ fn lut_base(@builtin(global_invocation_id) gid: vec3<u32>) {
         lanes[DOME_ROW + 5u],
         lanes[DOME_ROW + 6u],
     );
-    let sky_g = dome_color(dome, dir);
+    let sky = srgb_to_linear(dome_color(dome, dir));
     let c = cloud_dome_uv(dir);
     let texel = textureSampleLevel(cloud_tex, cloud_samp, c.xy, 0.0);
     let a = texel.a * c.z * params.x;
-    let out_g = texel.rgb * a + sky_g * (1.0 - a);
-    textureStore(out_mip, vec2<i32>(gid.xy), i32(gid.z), vec4<f32>(water_dec(out_g), 1.0));
+    let light = srgb_to_linear(texel.rgb) * a + sky * (1.0 - a);
+    textureStore(out_mip, vec2<i32>(gid.xy), i32(gid.z), vec4<f32>(light, 1.0));
 }
 
 /// Mip k from mip k − 1: a Gaussian of the width that takes mip k − 1's blur to mip k's,

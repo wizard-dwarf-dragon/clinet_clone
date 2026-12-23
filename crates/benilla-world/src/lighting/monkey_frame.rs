@@ -53,7 +53,7 @@ pub struct MonkeyFrame {
     pub height_fog_height: f32,
     pub height_fog_falloff: f32,
     pub fog_curve_blend: f32,
-    /// Gamma 0..1.
+    /// Linear.
     pub sun_fog_rgb: [f32; 3],
     pub sun_fog_strength: f32,
     /// Cosine threshold of the sun-fog lobe.
@@ -63,7 +63,7 @@ pub struct MonkeyFrame {
     /// MONKEY (fog): the scene fog end (yd); packed as `fog_d.x`, so the shader knows the scene's
     /// span from an interior WMO's (a different end), which keeps its own colour.
     pub fog_scene_end: f32,
-    /// Gamma 0..1.
+    /// Linear.
     pub end_fog_rgb: [f32; 3],
     pub end_fog_distance: f32,
     // ── WET lane (row 4) ──

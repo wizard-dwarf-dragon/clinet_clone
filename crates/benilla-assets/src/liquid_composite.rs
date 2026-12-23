@@ -1,18 +1,16 @@
 //! The Improved Water composite's blend algebra, mirrored on the CPU and tested before the shader
-//! uses it: premultiplied linear layers over the snapshot, and the remainder the blender needs so
-//! the gamma framebuffer lands on `enc(L + t·dec(background))`.
+//! uses it: premultiplied layers of light over the snapshot, and the remainder the blender needs so
+//! the picture lands on `L + t·bed`.
 //!
-//! The framebuffer holds gamma values and light adds in linear, so the water cannot hand the
-//! blender its linear colour: `src + dst·β` sums in gamma. The water knows the snapshot `s`, which
+//! The bed may be refracted and the transmittance is a share per channel, where the blender has one
+//! factor. The water knows the snapshot `s`, which
 //! is `dst` wherever nothing drew between the snapshot and the water, and outputs
 //! `src0 = C − β·s`; the blender's `src0 + β·dst` then lands on `C` exactly for any `β`, and a
 //! transparent drawn before the water shows through attenuated by `β`.
 
-/// An RGB triple, linear or gamma as the name says.
+/// An RGB triple of light.
 type V3 = [f32; 3];
 
-/// The display decode: a pure power law, so `enc(a·b) = enc(a)·enc(b)` holds for the residual.
-const WATER_GAMMA: f32 = 2.2;
 /// Rec. 709 luminance, which weighs the transmittance into the scalar blend factor.
 const LUMA_709: V3 = [0.2126, 0.7152, 0.0722];
 /// Water's reflectance head-on: `((n − 1)/(n + 1))²` for n = 1.333 is 0.0204.
@@ -36,16 +34,6 @@ fn mul(a: V3, b: V3) -> V3 {
 
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// Gamma to linear, negatives clamped (no NaN from `powf`).
-fn dec(g: V3) -> V3 {
-    g.map(|x| x.max(0.0).powf(WATER_GAMMA))
-}
-
-/// Linear to gamma, negatives clamped.
-fn enc(l: V3) -> V3 {
-    l.map(|x| x.max(0.0).powf(1.0 / WATER_GAMMA))
 }
 
 /// One premultiplied layer: `l` the linear radiance it adds, `t` the fraction of what lies behind
@@ -82,15 +70,14 @@ fn over(colour: V3, cover: f32, a: Layer) -> Layer {
     }
 }
 
-/// The shader's gamma fog law (`apply_fog`) on one diffuse term's linear radiance `c`:
-/// `mix(fog_c, enc(c), k)` decoded, with `k` the share that stays (`fog_diffuse`), and `c` as it
-/// came where the fog leaves all of it. Each term is fogged once on its own; the layer is never
+/// The shader's fog law (`apply_fog`) on one diffuse term's light `c`: `mix(fog_c, c, k)`, with `k`
+/// the share that stays (`fog_diffuse`), and `c` as it came where the fog leaves all of it. Each term is fogged once on its own; the layer is never
 /// fogged as a whole, so the bed it passes keeps the fog the frame drew it with.
 fn fog_diffuse(c: V3, k: f32, fog_c: V3) -> V3 {
     if k >= 1.0 {
         return c;
     }
-    dec(zip(fog_c, enc(c), |f, x| f + (x - f) * k))
+    zip(fog_c, c, |f, x| f + (x - f) * k)
 }
 
 /// The body's radiance fogged as one opaque surface (`body_fog`): the share it does not pass of
@@ -112,18 +99,23 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A gamma colour `c` fogged at the share `was` re-fogged at the share `now` in the fog colour `g`
+/// The light `c` fogged at the share `was` re-fogged at the share `now` in the fog's light `g`
 /// (`fog_rebase`, the probe's re-fog): un-fogged, its un-fog held within
-/// 0.25 of the colour or the fog, and faded to the colour as it came where under 0.35 of it
+/// about twice the light or the fog ([`unfog_most`]), and faded to the colour as it came where under 0.35 of it
 /// survived the first fog, down to none at 0.2.
 fn fog_rebase(c: V3, was: f32, now: f32, g: V3) -> V3 {
     let w = smoothstep(0.2, 0.35, was);
     std::array::from_fn(|ch| {
         let clear =
-            ((c[ch] - (1.0 - was) * g[ch]) / was.max(0.2)).clamp(0.0, c[ch].max(g[ch]) + 0.25);
+            ((c[ch] - (1.0 - was) * g[ch]) / was.max(0.2)).clamp(0.0, unfog_most(c[ch], g[ch]));
         let refogged = g[ch] + (clear - g[ch]) * now;
         c[ch] + (refogged - c[ch]) * w
     })
+}
+
+/// The most light an un-fog may answer with, from the light `c` and the fog's `g`.
+fn unfog_most(c: f32, g: f32) -> f32 {
+    2.0 * c.max(g) + 0.05
 }
 
 /// The reach at which a reflected thing counts as half far, yards (`FLOOR_CONTACT_REACH`).
@@ -139,13 +131,12 @@ fn floor_reach(rho: f32) -> f32 {
     FLOOR_CONTACT_REACH * (rho.max(0.0) / (1.0 - rho)).sqrt()
 }
 
-/// The mirror's gamma colour `m_g` in linear light with the share of it that is the dome fogged at
+/// The mirror's light `m` with the share of it that is the dome fogged at
 /// the surface's share `k` (`mirror_fog`): the dome's share is the colour's projection, from the
-/// fog's colour `fog_c`, onto the sky floor's (`enc(sky)`), or all of it where the colour is the
+/// fog's colour `fog_c`, onto the sky floor's (`sky`), or all of it where the colour is the
 /// dome itself (its linear colour within a fifth of the sky floor `sky`, none past two fifths), whose
 /// own colour then stands for the dome's.
-fn mirror_fog(m_g: V3, sky: V3, k: f32, fog_c: V3) -> V3 {
-    let m = dec(m_g);
+fn mirror_fog(m: V3, sky: V3, k: f32, fog_c: V3) -> V3 {
     if k >= 1.0 {
         return m;
     }
@@ -156,34 +147,31 @@ fn mirror_fog(m_g: V3, sky: V3, k: f32, fog_c: V3) -> V3 {
             0.4,
             len(zip(m, sky, |a, b| a - b)) / len(sky).max(1e-3),
         );
-    let sky_g = enc(sky);
-    let d = zip(sky_g, fog_c, |s, g| s - g);
-    let along = dot(zip(m_g, fog_c, |m, g| m - g), d) / dot(d, d).max(1e-6);
+    let d = zip(sky, fog_c, |s, g| s - g);
+    let along = dot(zip(m, fog_c, |m, g| m - g), d) / dot(d, d).max(1e-6);
     let share = along.clamp(0.0, 1.0).max(own);
-    let dome_g = zip(sky_g, m_g, |s, m| s + (m - s) * own);
-    dec(std::array::from_fn(|ch| {
-        (m_g[ch] - share * (1.0 - k) * (dome_g[ch] - fog_c[ch])).max(0.0)
-    }))
+    let dome = zip(sky, m, |s, m| s + (m - s) * own);
+    std::array::from_fn(|ch| (m[ch] - share * (1.0 - k) * (dome[ch] - fog_c[ch])).max(0.0))
 }
 
-/// The pixel the composite is after: `enc(L + t⊙dec(snap))`.
+/// The pixel the composite is after: `L + t⊙snap`.
 fn target(a: Layer, snap: V3) -> V3 {
-    enc(add(a.l, mul(a.t, dec(snap))))
+    add(a.l, mul(a.t, snap))
 }
 
-/// The scalar remainder: `β = enc(luma(t))`, `src0 = C − β·s`, alpha `1 − β`.
+/// The scalar remainder: `β = luma(t)`, `src0 = C − β·s`, alpha `1 − β`.
 fn src_scalar(a: Layer, snap: V3) -> [f32; 4] {
     let c = target(a, snap);
-    let beta = dot(a.t, LUMA_709).max(0.0).powf(1.0 / WATER_GAMMA);
+    let beta = dot(a.t, LUMA_709).max(0.0);
     let rgb = zip(c, snap, |c, s| c - beta * s);
     [rgb[0], rgb[1], rgb[2], 1.0 - beta]
 }
 
-/// The dual-source remainder: `β = enc(t)` per channel; `src1 = (β, β_s)`.
+/// The dual-source remainder: `β = t` per channel; `src1 = (β, β_s)`.
 fn src_dual(a: Layer, snap: V3) -> ([f32; 4], [f32; 4]) {
     let c = target(a, snap);
-    let beta = enc(a.t);
-    let beta_s = dot(a.t, LUMA_709).max(0.0).powf(1.0 / WATER_GAMMA);
+    let beta = a.t;
+    let beta_s = dot(a.t, LUMA_709).max(0.0);
     let rgb = zip(c, zip(beta, snap, |b, s| b * s), |c, bs| c - bs);
     (
         [rgb[0], rgb[1], rgb[2], 1.0 - beta_s],
@@ -370,9 +358,10 @@ fn max_diff(a: V3, b: V3) -> f32 {
 }
 
 #[test]
-fn the_remainder_lands_on_the_linear_composite_where_dst_is_the_snapshot() {
+fn the_remainder_lands_on_the_composite_where_dst_is_the_snapshot() {
     let mut rng = Lcg(0x5EED_0001);
-    let bound = 2f32.powi(-10);
+    // Light has no top: a half float holds these values, up to 4, in steps of 2^-10 and 2^-9.
+    let bound = 2f32.powi(-9);
     for n in 0..20_000 {
         let Case { layer, snap } = random_case(&mut rng, n % 2 == 1);
         let c = target(layer, snap);
@@ -394,14 +383,13 @@ fn the_remainder_lands_on_the_linear_composite_where_dst_is_the_snapshot() {
 }
 
 #[test]
-fn the_composite_is_the_linear_sum_encoded_once() {
+fn the_composite_is_the_sum_of_its_light() {
     let mut rng = Lcg(0x5EED_0002);
     for n in 0..20_000 {
-        // Gamma inputs, as the shader holds them before decoding.
         let (f, cov, foam, k) = (rng.range(0.02, 1.0), rng.unit(), rng.unit(), rng.unit());
         let t_bed = rng.v3(0.0, 1.0);
         let w_in = [rng.unit() * (1.0 - t_bed[0].max(t_bed[1]).max(t_bed[2])); 3];
-        let (r_g, i_g, foam_g, fog_g) = (
+        let (r, i, foam_c, fog_c) = (
             rng.v3(0.0, 1.0),
             rng.v3(0.0, 1.0),
             rng.v3(0.0, 1.0),
@@ -410,14 +398,14 @@ fn the_composite_is_the_linear_sum_encoded_once() {
         let s = rng.v3(0.0, 0.5);
         let snap = rng.texel(1.0);
         let layer = over(
-            fog_diffuse(dec(foam_g), k, fog_g),
+            fog_diffuse(foam_c, k, fog_c),
             foam,
             cover(
                 surface(
                     f,
-                    dec(r_g),
+                    r,
                     scale(s, k),
-                    body_fog(dec(i_g), w_in, t_bed, k, fog_g),
+                    body_fog(i, w_in, t_bed, k, fog_c),
                     [1.0; 3],
                     t_bed,
                 ),
@@ -426,44 +414,25 @@ fn the_composite_is_the_linear_sum_encoded_once() {
         );
         let got = target(layer, snap);
         // The same pixel written out term by term, per channel: the body's opaque share (the
-        // in-scatter over what does not pass, `o`) and foam fogged in gamma, the glints scaled by
+        // in-scatter over what does not pass, `o`) and foam fogged, the glints scaled by
         // the share that stays, the reflection and the bed as they came.
         let want: V3 = std::array::from_fn(|ch| {
-            let dec1 = |g: f32| g.powf(2.2);
-            let fogged = |g: f32| (fog_g[ch] + (g - fog_g[ch]) * k).powf(2.2);
+            let fogged = |c: f32| fog_c[ch] + (c - fog_c[ch]) * k;
             let o = 1.0 - t_bed[ch];
-            let own = (w_in[ch] * dec1(i_g[ch]) / o.max(1e-4)).powf(1.0 / 2.2);
-            let surface_l = f * dec1(r_g[ch]) + k * s[ch] + (1.0 - f) * o * fogged(own);
+            let own = w_in[ch] * i[ch] / o.max(1e-4);
+            let surface_l = f * r[ch] + k * s[ch] + (1.0 - f) * o * fogged(own);
             let surface_t = (1.0 - f) * t_bed[ch];
             let covered_l = cov * surface_l;
             let covered_t = 1.0 - cov * (1.0 - surface_t);
-            let foamed_l = foam * fogged(foam_g[ch]) + (1.0 - foam) * covered_l;
+            let foamed_l = foam * fogged(foam_c[ch]) + (1.0 - foam) * covered_l;
             let foamed_t = (1.0 - foam) * covered_t;
-            (foamed_l + foamed_t * dec1(snap[ch])).powf(1.0 / 2.2)
+            foamed_l + foamed_t * snap[ch]
         });
         assert!(
             max_diff(got, want) <= 1e-5,
             "case {n}: {got:?} against {want:?}"
         );
     }
-}
-
-#[test]
-fn the_gamma_sum_is_forty_three_percent_too_bright() {
-    // A reflection of 0.2 over a bed of 0.1, both linear, nothing absorbed.
-    let layer = Layer {
-        l: [0.2; 3],
-        t: [1.0; 3],
-    };
-    let snap = enc([0.1; 3]);
-    let ours = target(layer, snap)[0];
-    assert!((ours - 0.579).abs() <= 1e-3, "{ours}");
-    let through_blender = Blender::F32.premul(src_scalar(layer, snap), snap)[0];
-    assert!((through_blender - ours).abs() <= 1e-6);
-    // Summed on the gamma target: enc(0.2) + enc(0.1).
-    let naive = enc([0.2; 3])[0] + snap[0];
-    assert!((naive - 0.832).abs() <= 1e-3, "{naive}");
-    assert!(naive / ours > 1.43, "{naive} against {ours}");
 }
 
 #[test]
@@ -474,10 +443,10 @@ fn a_transparent_drawn_before_the_water_is_attenuated_by_beta() {
         let delta = rng.v3(0.0, 0.3);
         let dst = add(snap, delta);
         let c = target(layer, snap);
-        // The blend factors from their definitions: the encoded transmittance, per channel and
-        // as its Rec. 709 luminance.
-        let beta_s = dot(layer.t, LUMA_709).powf(1.0 / 2.2);
-        let beta = enc(layer.t);
+        // The blend factors from their definitions: the transmittance, per channel and as its
+        // Rec. 709 luminance.
+        let beta_s = dot(layer.t, LUMA_709);
+        let beta = layer.t;
         let got = Blender::F32.premul(src_scalar(layer, snap), dst);
         assert!(
             max_diff(got, add(c, scale(delta, beta_s))) <= 1e-3,
@@ -489,14 +458,14 @@ fn a_transparent_drawn_before_the_water_is_attenuated_by_beta() {
             max_diff(got, add(c, mul(beta, delta))) <= 1e-3,
             "case {n} dual"
         );
-        // A layer that adds no light: the dual residual is the power law's own product.
+        // A layer that adds no light: the dual residual is the transmittance's own product.
         let clear = Layer {
             l: [0.0; 3],
             t: layer.t,
         };
         let (src0, src1) = src_dual(clear, snap);
         let got = Blender::F32.dual(src0, src1, dst);
-        let want = enc(mul(clear.t, dec(dst)));
+        let want = mul(clear.t, dst);
         assert!(
             max_diff(got, want) <= 1e-4,
             "case {n} clear: {got:?} {want:?}"
@@ -571,7 +540,7 @@ fn each_term_is_fogged_once() {
             [1.0; 3],
             [0.0; 3],
         );
-        let todays = zip(fog_c, enc(i), |f, x| f + (x - f) * k);
+        let todays = zip(fog_c, i, |f, x| f + (x - f) * k);
         assert!(
             max_diff(target(matte, snap), todays) <= 1e-5,
             "case {n} matte"
@@ -604,14 +573,14 @@ fn each_term_is_fogged_once() {
             [1.0; 3],
             t_bed,
         );
-        let want = enc(add(scale(r, f), scale(dec(fog_c), 1.0 - f)));
+        let want = add(scale(r, f), scale(fog_c, 1.0 - f));
         assert!(
             max_diff(target(far, fog_c), want) <= 1e-5,
             "case {n} far, absorbing {w_in:?} + {t_bed:?}"
         );
         let horizon = surface(
             f,
-            dec(fog_c),
+            fog_c,
             [0.0; 3],
             body_fog(i, w_in, t_bed, 0.0, fog_c),
             [1.0; 3],
@@ -627,7 +596,7 @@ fn each_term_is_fogged_once() {
 /// The re-base is exact where the first fog left enough to un-fog: a clear colour fogged at one
 /// share and re-based to another is the clear colour fogged at the second, so a reflected hill the
 /// probe's face saw nearer than the mirror would comes out fogged as the mirror's. It never
-/// amplifies past 0.25 over the colour or the fog, and under a share of 0.2 it keeps the colour as
+/// amplifies past [`unfog_most`], and under a share of 0.2 it keeps the colour as
 /// it came. The same share in and out is the identity.
 #[test]
 fn the_fog_rebase_is_exact_where_it_can_be_and_bounded_where_it_cannot() {
@@ -639,7 +608,7 @@ fn the_fog_rebase_is_exact_where_it_can_be_and_bounded_where_it_cannot() {
         let fog_at = |c: V3, k: f32| zip(g, c, |g, c| g + (c - g) * k);
         let fogged = fog_at(x, was);
         let got = fog_rebase(fogged, was, now, g);
-        if (0..3).all(|ch| x[ch] <= fogged[ch].max(g[ch]) + 0.25) {
+        if (0..3).all(|ch| x[ch] <= unfog_most(fogged[ch], g[ch])) {
             exact += 1;
             assert!(
                 max_diff(got, fog_at(x, now)) <= 1e-5,
@@ -656,7 +625,7 @@ fn the_fog_rebase_is_exact_where_it_can_be_and_bounded_where_it_cannot() {
         let got = fog_rebase(c, low, rng.unit(), g);
         for ch in 0..3 {
             assert!(
-                got[ch] >= 0.0 && got[ch] <= c[ch].max(g[ch]) + 0.25 + 1e-6,
+                got[ch] >= 0.0 && got[ch] <= unfog_most(c[ch], g[ch]) + 1e-6,
                 "case {n}: {got:?} from {c:?} at {low}"
             );
         }
@@ -706,39 +675,38 @@ fn the_floors_distance_comes_back_out_of_rho_c() {
 /// a silhouette's edge, the dome blended with a world the fog has taken, takes it on the dome's
 /// share alone and so meets both its neighbours, never a rim brighter than either; a texel darker
 /// than the fog under a brighter sky (a hill, a mast) keeps the fog its image was drawn with; and
-/// with the fog leaving everything the colour is the plain decode.
+/// with the fog leaving everything the light is as it came.
 #[test]
 fn the_mirror_fogs_the_dome_it_drew_and_not_the_world() {
     let mut rng = Lcg(0x5EED_000B);
     let (mut edges, mut worlds) = (0, 0);
     for n in 0..5_000 {
-        let (sky_g, fog_c, k) = (rng.v3(0.2, 1.0), rng.v3(0.0, 1.0), rng.unit() * 0.999);
-        let sky = dec(sky_g);
-        let dome = mirror_fog(sky_g, sky, k, fog_c);
+        let (sky, fog_c, k) = (rng.v3(0.2, 1.0), rng.v3(0.0, 1.0), rng.unit() * 0.999);
+        let dome = mirror_fog(sky, sky, k, fog_c);
         assert!(
             max_diff(dome, fog_diffuse(sky, k, fog_c)) <= 1e-5,
-            "case {n}: the dome {sky_g:?} at {k}"
+            "case {n}: the dome {sky:?} at {k}"
         );
-        assert_eq!(mirror_fog(sky_g, sky, 1.0, fog_c), sky, "case {n} unfogged");
+        assert_eq!(mirror_fog(sky, sky, 1.0, fog_c), sky, "case {n} unfogged");
         let len = |v: V3| dot(v, v).sqrt();
-        let off = |c: V3| len(zip(dec(c), sky, |a, b| a - b)) / len(sky).max(1e-3);
+        let off = |c: V3| len(zip(c, sky, |a, b| a - b)) / len(sky).max(1e-3);
         let a = rng.unit();
-        let edge_g = zip(sky_g, fog_c, |s, g| g + (s - g) * a);
-        if off(edge_g) >= 0.4 {
+        let edge = zip(sky, fog_c, |s, g| g + (s - g) * a);
+        if off(edge) >= 0.4 {
             edges += 1;
-            let want = zip(sky_g, fog_c, |s, g| g + (s - g) * a * k);
+            let want = zip(sky, fog_c, |s, g| g + (s - g) * a * k);
             assert!(
-                max_diff(mirror_fog(edge_g, sky, k, fog_c), dec(want)) <= 1e-5,
-                "case {n}: the edge {a} of {sky_g:?} over {fog_c:?} at {k}"
+                max_diff(mirror_fog(edge, sky, k, fog_c), want) <= 1e-5,
+                "case {n}: the edge {a} of {sky:?} over {fog_c:?} at {k}"
             );
         }
         let darker = rng.unit() * 0.5;
-        let world_g = zip(sky_g, fog_c, |s, g| g - (s - g) * darker);
-        if world_g.iter().all(|&c| c >= 0.0) && off(world_g) >= 0.4 {
+        let world = zip(sky, fog_c, |s, g| g - (s - g) * darker);
+        if world.iter().all(|&c| c >= 0.0) && off(world) >= 0.4 {
             worlds += 1;
             assert!(
-                max_diff(mirror_fog(world_g, sky, k, fog_c), dec(world_g)) <= 1e-6,
-                "case {n} the world {world_g:?}"
+                max_diff(mirror_fog(world, sky, k, fog_c), world) <= 1e-6,
+                "case {n} the world {world:?}"
             );
         }
     }
@@ -755,17 +723,17 @@ fn the_mirror_fogs_the_dome_it_drew_and_not_the_world() {
 fn the_shaders_refog_is_the_mirrors() {
     let wgsl = include_str!("shaders/liquid.wgsl");
     for line in [
-        "let clear = clamp(\n        (c_g - (1.0 - f_was) * g) / max(f_was, 0.2),\n        \
-         vec3<f32>(0.0),\n        max(c_g, g) + vec3<f32>(0.25),\n    );",
-        "return mix(c_g, mix(g, clear, f_now), smoothstep(0.2, 0.35, f_was));",
-        "return fog_rebase(c_g, shares.x, shares.y, scene::fog().color);",
+        "let clear = clamp(\n        (c - (1.0 - f_was) * fog) / max(f_was, 0.2),\n        \
+         vec3<f32>(0.0),\n        2.0 * max(c, fog) + vec3<f32>(0.05),\n    );",
+        "return mix(c, mix(fog, clear, f_now), smoothstep(0.2, 0.35, f_was));",
+        "return fog_rebase(c, shares.x, shares.y, scene::fog().color);",
         "const FLOOR_CONTACT_REACH: f32 = 64.0;",
         "return d2 / (d2 + FLOOR_CONTACT_REACH * FLOOR_CONTACT_REACH);",
         "let d = FLOOR_CONTACT_REACH * sqrt(max(occ.rho_c, 0.0) / (1.0 - occ.rho_c));",
         "let own = 1.0 - smoothstep(0.2, 0.4, length(m - sky) / max(length(sky), 1e-3));",
-        "let share = max(saturate(dot(m_g - fog.g, d) / max(dot(d, d), 1e-6)), own);",
-        "let dome_g = mix(sky_g, m_g, own);",
-        "return water_dec(max(m_g - share * (1.0 - fog.f) * (dome_g - fog.g), vec3<f32>(0.0)));",
+        "let share = max(saturate(dot(m - fog.light, d) / max(dot(d, d), 1e-6)), own);",
+        "let dome = mix(sky, m, own);",
+        "return max(m - share * (1.0 - fog.f) * (dome - fog.light), vec3<f32>(0.0));",
     ] {
         assert!(wgsl.contains(line), "liquid.wgsl lost `{line}`");
     }
@@ -834,47 +802,10 @@ fn calm_water_reflects_two_percent_head_on_and_fresnel_is_monotone() {
     }
 }
 
-/// A 10-bit unorm texel, as the snapshot (`Rgb10a2Unorm`) stores a framebuffer colour.
-fn ten_bit(c: V3) -> V3 {
-    c.map(|x| (x.clamp(0.0, 1.0) * 1023.0).round() / 1023.0)
-}
-
+/// The shader weighs light by this mirror's luminance weights.
 #[test]
-fn a_ten_bit_snapshot_is_within_half_a_step() {
-    let mut rng = Lcg(0x5EED_0009);
-    let step = 0.5 / 1023.0;
-    let slack = 2f32.powi(-10);
-    for n in 0..20_000 {
-        let Case { layer, .. } = random_case(&mut rng, n % 2 == 1);
-        // The framebuffer holds the half-float frame; the water reads its 10-bit snapshot.
-        let dst = rng.texel(1.0);
-        let snap = ten_bit(dst);
-        let c = target(layer, snap);
-        let beta_s = dot(layer.t, LUMA_709).max(0.0).powf(1.0 / WATER_GAMMA);
-        let beta = enc(layer.t).iter().copied().fold(0.0, f32::max);
-        let scalar = src_scalar(layer, snap);
-        let (src0, src1) = src_dual(layer, snap);
-        for blender in [Blender::F32, Blender::F16] {
-            let got = blender.premul(scalar, dst);
-            assert!(
-                max_diff(got, c) <= beta_s * step + slack,
-                "case {n}, {blender:?} scalar: {got:?} against {c:?}"
-            );
-            let got = blender.dual(src0, src1, dst);
-            assert!(
-                max_diff(got, c) <= beta * step + slack,
-                "case {n}, {blender:?} dual: {got:?} against {c:?}"
-            );
-        }
-    }
-}
-
-/// The shader's colour transfer is this mirror's: the same gamma and the same luminance weights.
-#[test]
-fn the_shaders_transfer_is_the_mirrors() {
+fn the_shaders_luminance_is_the_mirrors() {
     let wgsl = include_str!("shaders/liquid.wgsl");
-    let gamma = format!("const WATER_GAMMA: f32 = {WATER_GAMMA:?};");
-    assert!(wgsl.contains(&gamma), "liquid.wgsl lost `{gamma}`");
     let [r, g, b] = LUMA_709;
     let luma = format!("const LUMA_709: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});");
     assert!(wgsl.contains(&luma), "liquid.wgsl lost `{luma}`");
@@ -887,15 +818,15 @@ fn the_shaders_composite_is_the_mirrors() {
     let wgsl = include_str!("shaders/liquid.wgsl");
     for line in [
         "return WaterLayer(f * r + s + (1.0 - f) * w_in * i, (1.0 - f) * t_bed);",
-        "return o * fog_diffuse(lit / max(o, vec3<f32>(1e-4)), fog.f, fog.g);",
+        "return o * fog_diffuse(lit / max(o, vec3<f32>(1e-4)), fog.f, fog.light);",
         "return WaterLayer(c * a.l, vec3<f32>(1.0) - c * (vec3<f32>(1.0) - a.t));",
         "return WaterLayer(cover * colour + (1.0 - cover) * a.l, (1.0 - cover) * a.t);",
-        "return water_dec(mix(g, water_enc(c), f));",
-        "let c_lin = a.l + a.t * bed;",
-        "let beta = pow(max(dot(a.t, LUMA_709), 0.0), 1.0 / WATER_GAMMA);",
+        "return mix(fog, c, f);",
+        "let c = a.l + a.t * bed;",
+        "let beta = max(dot(a.t, LUMA_709), 0.0);",
         "return vec4<f32>(c - beta * snap_px, 1.0 - beta);",
-        "let beta3 = water_enc(a.t);",
-        "return vec4<f32>(c - beta3 * snap_px, 1.0 - beta);",
+        "water_src1 = vec4<f32>(a.t, beta);",
+        "return vec4<f32>(c - a.t * snap_px, 1.0 - beta);",
     ] {
         assert!(wgsl.contains(line), "liquid.wgsl lost `{line}`");
     }
@@ -1154,15 +1085,15 @@ fn the_shaders_grading_is_the_mirrors() {
         "let b = (1.0 - k) * floor - (k_f - k) * (1.0 - known) * sky;",
         "return vec4<f32>(b, a);",
         "let graded = eye_above && water_reflect.look.grade.x > 0.0;",
-        "var pivot = mix(sky_seen, water_dec(probe_rgb), probe_k);",
-        "pivot = mix(pivot, mirror_fog(mean_g, sky, fog), share);",
+        "var pivot = mix(sky_seen, probe_rgb, probe_k);",
+        "pivot = mix(pivot, mirror_fog(mean, sky, fog), share);",
         "grade_ab = grade_affine(sky_seen, pivot, known, grade_rho(surf.rho_a, 0.0));",
         "let y_g = max(ab.w * y + luma709(ab.xyz), 0.0);",
         "if (y_g <= ab.w * y) {\n        return r * (y_g / max(y, 1e-6));\n    }",
         "return ab.w * r + vec3<f32>(y_g - ab.w * y);",
         "refl_g = grade_apply(grade_ab, refl_l);",
         "var refl_out = refl_g;",
-        "refl_out = fog_diffuse(refl_g, fog.f, fog.g);",
+        "refl_out = fog_diffuse(refl_g, fog.f, fog.light);",
         "var layer = layer_surface(\n        f_surf,\n        refl_out,\n",
     ] {
         assert!(wgsl.contains(line), "liquid.wgsl lost `{line}`");

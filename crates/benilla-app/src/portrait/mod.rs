@@ -1557,7 +1557,7 @@ fn setup_booths(
                 ..default()
             },
             RenderTarget::Image(image.clone().into()),
-            // The FFXGlow combine owns the one gamma decode, at world parity.
+            // The end step and the glow's combine, at world parity.
             benilla_world::ffx_glow::FfxGlow::BOOTH,
             renderer_feeder::RendererFeeder::projection_from_perspective_projection(
                 PerspectiveProjection {

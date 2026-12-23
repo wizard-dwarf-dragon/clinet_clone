@@ -32,9 +32,8 @@ impl Default for CombatFlash {
     fn default() -> Self {
         Self {
             unit: None,
-            // `0x5fa3f0`'s default, `0xFFFF0000`. Authored bytes go raw into the gamma
-            // framebuffer, hence `linear_rgb`.
-            color: Color::linear_rgb(1.0, 0.0, 0.0),
+            // `0x5fa3f0`'s default, `0xFFFF0000`.
+            color: Color::srgb(1.0, 0.0, 0.0),
             last_reset_ms: 0,
             rising: false,
         }
@@ -94,8 +93,8 @@ pub(super) fn drive_flash(
             ..
         } = &mut *flash;
         let g = wave_g(now, last_reset_ms, rising);
-        // Raw into the gamma lane: G 128 is the authored orange `0xFF8000`.
-        flash.color = Color::linear_rgb(1.0, g as f32 / 255.0, 0.0);
+        // G 128 is the authored orange `0xFF8000`.
+        flash.color = Color::srgb(1.0, g as f32 / 255.0, 0.0);
     }
     // Logged on the arm and disarm edge only.
     if was != flash.unit {

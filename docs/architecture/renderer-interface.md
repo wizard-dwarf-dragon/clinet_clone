@@ -385,8 +385,8 @@ classDiagram
     class FrameLight {
         sun, moon : SkySource
         sky : colour
-        fog : colour, distances
-        exposure
+        fog : light, distances
+        exposure, tone curve
         emissive switch
     }
     class FrameWeather {

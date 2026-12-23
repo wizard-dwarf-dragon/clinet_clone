@@ -39,6 +39,10 @@ fn fs_mask(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
 #else
 
+// The light a shaft adds at the sun itself, in a wholly open sky: as much, on a mid-bright picture, as
+// the 0.16 of screen brightness it used to be.
+const SHAFT_LIGHT: f32 = 0.18;
+
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
 @group(0) @binding(2) var mask: texture_2d<f32>;
@@ -68,7 +72,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let to_sun = (in.uv - shafts.sun.xy) * vec2<f32>(dims.x / dims.y, 1.0);
     let radial = 1.0 - clamp(length(to_sun) / 0.9, 0.0, 1.0);
     let rays = light / max(norm, 0.0001) * radial * radial;
-    return vec4(base.rgb + shafts.color.rgb * rays * shafts.sun.z * 0.16, base.a);
+    return vec4(base.rgb + shafts.color.rgb * rays * shafts.sun.z * SHAFT_LIGHT, base.a);
 }
 
 #endif

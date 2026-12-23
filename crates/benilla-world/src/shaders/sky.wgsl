@@ -147,7 +147,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
 
     // MONKEY (sky): the Light.dbc stops through a monotone cubic in linear light, then the sun
-    // glow and the night sky added in linear light, back to gamma, dithered.
+    // glow and the night sky added in linear light, dithered.
     let rings = dome_rings(sky.dome, dir);
     let elev = degrees(asin(clamp(dir.y, -1.0, 1.0)));
     let stops = array<vec3<f32>, 6>(
@@ -163,10 +163,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // glow and stars, so the fog wall meets the dome without a seam and the sunset halo is not
     // erased at 0°. It eases into the dome's own gradient by 15° of elevation.
     let far = fog_hook::fog_modern_colour(
-        sky.dome.fog.rgb, dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
+        stops[0], dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
     );
     let w = 1.0 - smoothstep(0.0, 0.26179939, asin(clamp(dir.y, -1.0, 1.0)));
-    lin = mix(lin, sky_fx::srgb_to_linear(far), w);
+    lin = mix(lin, far, w);
     // Sun glow: a halo tinted by the sun and fog colours, faded at night and under cloud on the
     // CPU; below the horizon it thins out over the fog band.
     if (sky.fx.w > 0.0) {
@@ -186,6 +186,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let milky = sky_fx::milky_way(dir, band) * 0.05 * smoothstep(0.03, 0.35, dir.y);
         lin += (stars * 0.85 + milky) * night;
     }
-    let out = sky_fx::linear_to_srgb(lin) + vec3<f32>(sky_fx::dither_tri(in.position.xy));
-    return vec4<f32>(clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(clamp(sky_fx::dithered(lin, in.position.xy), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

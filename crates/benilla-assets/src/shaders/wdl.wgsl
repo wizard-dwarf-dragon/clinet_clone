@@ -74,7 +74,6 @@ fn fragment(in: WdlVsOut) -> WdlFsOut {
     }
 
     var out: WdlFsOut;
-    // Raw gamma out; the frame decodes once, in the FFXGlow combine.
     out.color = vec4<f32>(rgb, 1.0);
     // The depth clamp. `view_z_to_depth_ndc` takes view-space z, negative in front of the camera,
     // so the wall is at `-farclip`.

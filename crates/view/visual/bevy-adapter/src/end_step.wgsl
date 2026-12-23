@@ -1,25 +1,26 @@
-// MODERN (tone curve): the end of the frame's light (docs/MODERNIZE_PROPOSAL.md).
-//
-// The world target stores linear light in the sRGB encoding, extended above 1.0. This pass
-// decodes, exposes (mid-grey in = mid-grey out), applies the tone curve and encodes back to
-// screen colour in 0..1, ahead of grading and of FFXGlow's clamp.
+// The end step: the picture's light becomes screen brightness, here and nowhere else
+// (docs/architecture/picture-in-light.md). Exposure, tone curve, conversion.
 
-#import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
-
-@group(0) @binding(0) var scene: texture_2d<f32>;
-struct Tone {
-    // x = exposure (mid-grey in = mid-grey out), y = curve (0 ACES fitted, 1 AgX); zw unused.
-    params: vec4<f32>,
-}
-@group(0) @binding(1) var<uniform> tone: Tone;
-
-// The sRGB transfer, extended past 1.0 on the same power segment.
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+struct Look {
+    // The exposure that leaves mid-grey where it is under each curve: x ACES, y AgX.
+    mid_grey: vec2<f32>,
+    // 0 ACES, 1 AgX.
+    curve: u32,
+    unused: u32,
 }
 
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> look: Look;
+// x: what the exposure meter multiplies the light by; 1 for a view without a meter.
+@group(0) @binding(2) var<uniform> metered: vec4<f32>;
+
+@vertex
+fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn light_to_screen(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
 }
@@ -60,14 +61,11 @@ fn agx(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_tone(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureLoad(scene, vec2<i32>(in.position.xy), 0);
-    let lin = srgb_to_linear(texel.rgb) * tone.params.x;
-    var mapped: vec3<f32>;
-    if (tone.params.y > 0.5) {
-        mapped = agx(lin);
-    } else {
-        mapped = aces(lin);
+fn end_step(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let texel = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let light = max(texel.rgb, vec3<f32>(0.0)) * metered.x;
+    if (look.curve == 1u) {
+        return vec4<f32>(light_to_screen(agx(light * look.mid_grey.y)), texel.a);
     }
-    return vec4<f32>(linear_to_srgb(mapped), texel.a);
+    return vec4<f32>(light_to_screen(aces(light * look.mid_grey.x)), texel.a);
 }

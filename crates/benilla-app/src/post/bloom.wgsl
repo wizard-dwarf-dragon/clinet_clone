@@ -1,6 +1,5 @@
 // MONKEY (post): world-only bloom: extraction, dual-filter blur, and halo composite.
-// MODERN (lighting): physically shaped, in linear light (the target stores it sRGB-encoded,
-// extended above 1.0): a small share of EVERY pixel's light spreads, as in a lens, so the sun on
+// MODERN (lighting): physically shaped, in light, which the picture holds: a small share of EVERY pixel's light spreads, as in a lens, so the sun on
 // armour blooms slightly and a fire strongly. Nothing is singled out by a threshold.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
@@ -24,19 +23,9 @@ fn tap(tex: texture_2d<f32>, uv: vec2<f32>, offset: vec2<f32>) -> vec4<f32> {
 // The share of the scene's light the halo carries at gain 1.
 const BLOOM_SHARE: f32 = 0.06;
 
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
-}
-
-// One source tap in linear light.
+// One source tap.
 fn tap_lin(uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
-    return srgb_to_linear(tap(source_tex, uv, offset).rgb);
+    return max(tap(source_tex, uv, offset).rgb, vec3<f32>(0.0));
 }
 
 @fragment
@@ -91,6 +80,5 @@ fn fs_combine(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let halo = textureSample(auxiliary_tex, linear_sampler, in.uv).rgb;
     // Energy-conserving: the halo takes its share from the scene rather than adding light.
     let k = BLOOM_SHARE * bloom.gain;
-    let lin = srgb_to_linear(scene.rgb) * (1.0 - k) + halo * k;
-    return vec4(linear_to_srgb(lin), scene.a);
+    return vec4(scene.rgb * (1.0 - k) + halo * k, scene.a);
 }

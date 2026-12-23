@@ -188,7 +188,8 @@ fn gpu_bucket(path: &str) -> Option<GpuBucket> {
         p if p.starts_with("water_") => GpuBucket::Water,
         "world_table_picker" | "near_map" | "torch_atlas" => GpuBucket::Shadow,
         "sky_visibility" => GpuBucket::Sky,
-        "tonemapping" | "upscaling" | "msaa_writeback" | "postprocessing" => GpuBucket::Post,
+        "exposure_meter" | "end_step" | "tonemapping" | "upscaling" | "msaa_writeback"
+        | "postprocessing" => GpuBucket::Post,
         "main_opaque_pass_2d" | "main_transparent_pass_2d" | "ui" | "ui_gamma_decode" => {
             GpuBucket::Ui
         }

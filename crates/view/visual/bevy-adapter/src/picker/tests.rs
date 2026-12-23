@@ -1193,8 +1193,8 @@ fn seeing_less_of_the_sky_dims_only_its_own_light() {
     }
 }
 
-/// Haze in front of a fire has the fire's own colour, however strong the fire: over black it is the
-/// lamp's hue, and over a dark log it adds the same light (docs/architecture/fire-light.md).
+/// The light a lamp sends into the haze has the lamp's own colour, however strong the lamp; the haze
+/// then adds it to the picture's light as it is (docs/architecture/fire-light.md).
 #[test]
 fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
     let Some((device, queue)) = gpu() else {
@@ -1206,10 +1206,7 @@ fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
 @compute @workgroup_size(64) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
     let strength = exp2(f32(id.x) * 0.25 - 8.0);
     let light = point_intensity(vec3(1.0, 0.295, 0.04) * strength) * 0.01;
-    let log = vec3(0.14, 0.13, 0.12);
-    let over_black = srgb_to_linear(add_light(vec3(0.0), light));
-    let over_log = srgb_to_linear(add_light(log, light)) - srgb_to_linear(log);
-    said[id.x] = vec4(over_black.gb / over_black.r, length(over_log - light) / length(light), over_black.r);
+    said[id.x] = vec4(light.gb / light.r, light.r, 0.0);
 }";
     let linear = |x: f32| ((x + 0.055) / 1.055).powf(2.4);
     let (green, blue) = (linear(0.295), 0.04 / 12.92);
@@ -1217,9 +1214,8 @@ fn haze_keeps_the_hue_of_its_lamp_at_any_strength() {
     for (i, h) in ask_the_law(&device, &queue, ask).chunks(4).enumerate() {
         assert!((h[0] / green - 1.0).abs() < 0.01, "{i}: green {}", h[0]);
         assert!((h[1] / blue - 1.0).abs() < 0.02, "{i}: blue {}", h[1]);
-        assert!(h[2] < 0.02, "{i}: over a log {}", h[2]);
-        assert!(h[3] > before, "{i}: a stronger fire, brighter haze");
-        before = h[3];
+        assert!(h[2] > before, "{i}: a stronger fire, brighter haze");
+        before = h[2];
     }
 }
 

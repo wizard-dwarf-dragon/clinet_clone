@@ -277,7 +277,7 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // The volume's transmittance is deliberately not applied to the scene — the distance haze above
     // already does that job, in the reference's own artistic form, and doing it twice fogs every
     // frame twice. What the volume tells that haze instead is the lit share in `read.a`.
-    return vec4<f32>(light_hook::add_light(source.rgb, light), source.a);
+    return vec4<f32>(source.rgb + light, source.a);
 }
 
 #endif

@@ -417,7 +417,7 @@ pub(crate) fn simulate_ribbons(
             f32::from(cell / cols) / f32::from(rows),
             f32::from(cell / cols + 1) / f32::from(rows),
         );
-        // Raw authored RGB and alpha: the effect shader decodes gamma once, texture included.
+        // Raw authored RGB and alpha: the effect shader turns the product into light, texture included.
         let rgb = def.color.sample_ms(ms);
         let rgba = [rgb[0], rgb[1], rgb[2], def.alpha.sample_ms(ms).max(0.0)];
         // The sort anchor: the live head, or a draining trail's newest edge. The draw fold maps

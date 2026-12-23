@@ -8,9 +8,9 @@
 //
 // Units: a light's colour C is the radiance a white, sun-facing Lambert surface sends back, so
 // diffuse is `albedo · C · N·L` and the GGX lobe carries the matching π. Everything here is
-// linear; the receivers decode their sRGB inputs with `srgb_to_linear` and hand their result to
-// the frame with `linear_to_srgb_ext` (the world target still stores the sRGB encoding while the
-// other writers are converted; `post/tone` decodes it, exposes and applies the tone curve).
+// linear; the receivers decode the colours painted for the screen with `srgb_to_linear`, and the
+// picture stores their light as it is. The adapter's end step turns it into screen brightness
+// (docs/architecture/picture-in-light.md).
 
 const PI: f32 = 3.14159265;
 // Reflectance at normal incidence of a non-metal (stone, wood, cloth, skin): 4 %. Metals wait for
@@ -31,15 +31,18 @@ const SKY_GRADIENT: f32 = 0.5;
 // The ground's albedo for the bounce: what a downward face sees of a ground the sun or moon lights.
 const GROUND_BOUNCE: f32 = 0.2;
 
-// The sRGB transfer, extended past 1.0 on its power segment, both ways.
+// A colour painted for the screen as light: the sRGB transfer, extended past 1.0 on its power
+// segment. Nothing here goes the other way.
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let x = max(c, vec3<f32>(0.0));
     return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
 }
 
-fn linear_to_srgb_ext(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
+// What a layer that multiplies the picture (Mod, Mod2x) leaves of its light. The layers are painted to
+// multiply screen brightness, whose encoding is close to a power, so their factor decodes like a
+// colour. `twice` is Mod2x, whose blend doubles what it is given: its grey, 0.5, changes nothing.
+fn filter_light(painted: vec3<f32>, twice: bool) -> vec3<f32> {
+    return select(srgb_to_linear(painted), 0.5 * srgb_to_linear(2.0 * painted), twice);
 }
 
 // The light an emissive (unlit) surface sends to the eye, LINEAR: its authored colour itself
@@ -195,12 +198,6 @@ fn point_color_linear(c: vec3<f32>) -> vec3<f32> {
 // yard sends `σ · phase · point_intensity / d²` a yard toward the eye.
 fn point_intensity(c: vec3<f32>) -> vec3<f32> {
     return PI * POINT_GAIN * point_color_linear(c);
-}
-
-// Light added in front of the picture (which stores the sRGB encoding): light to light, linear.
-// How bright the sum looks is `post/tone`'s to say, for the haze and what is behind it together.
-fn add_light(picture_g: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
-    return linear_to_srgb_ext(srgb_to_linear(picture_g) + light);
 }
 
 // The light a fixture delivers at squared distance `d2` (yd²), reach `range` (yd), before N·L:

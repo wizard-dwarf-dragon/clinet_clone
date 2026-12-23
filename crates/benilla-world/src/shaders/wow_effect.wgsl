@@ -1,6 +1,6 @@
 // The effect-lane pass (particles, ribbons, decals, water foam, precipitation): texture bytes,
 // never decoded on sample, times the authored track colour in gamma space, as the reference
-// multiplies them. The output stays gamma; the FFXGlow combine decodes the frame once.
+// multiplies them. The product leaves as light.
 //
 // Blend variants, one shader def per EffectBlend:
 // - BLEND_ADD:      (rgb·α, 0) under (One, 1−srcα), the reference's `src·α` byte add.
@@ -15,7 +15,6 @@
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
 #import benilla::fog_hook
 // MONKEY (post): shared tier-gated HDR emission; Off is an exact identity.
-#import benilla::emissive_hook
 // M2: the scene's shared inputs (sun, sky, fog, the farclip wall); the light blob is bound in this
 // pass's group 1 (`SCENE_GROUP`, particles/render.rs), beside the effect's own bindings.
 #import benilla::scene
@@ -115,35 +114,43 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 #endif
-    var rgb = c.rgb;
+    // A layer that multiplies the picture stays as painted to its exit (`light_hook::filter_light`);
+    // every other sends its colour as light.
+#ifdef BLEND_MULTIPLY
+    let filters = true;
+#else
+#ifdef BLEND_MOD2X
+    let filters = true;
+#else
+    let filters = false;
+#endif
+#endif
+    var rgb = select(light_hook::srgb_to_linear(c.rgb), c.rgb, filters);
 #ifdef EFFECT_LIT
     // Scene lighting (EGxRs id 0x0e, `0x70d8b0`) when the emitter clears the unlit flag 0x1 and
     // its blend is not Mod or Mod2x (`0x70bb00`): the fixed-function matte with N = world up for
     // the whole draw, as `0x7b3fd0` takes the normal from view row 2 and `0x71bce0` moves the
     // light into that frame, so N·L holds as the camera orbits. Bevy +Y is WoW +Z. The effects
-    // keep this matte until step H; it takes the scene's one sky, sun and moon (linear), and the
-    // sum is encoded back to the gamma the texture is in.
+    // keep this matte until step H; it takes the scene's one sky, sun and moon.
     let N = vec3<f32>(0.0, 1.0, 0.0);
     let sun = scene::sun();
     let moon = scene::moon();
-    let lit = clamp(
-        light_hook::linear_to_srgb_ext(scene::sky() + sun.colour * max(dot(N, sun.to), 0.0)
-            + moon.colour * max(dot(N, moon.to), 0.0)),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    rgb = rgb * lit;
+    rgb = rgb * min(scene::sky() + sun.colour * max(dot(N, sun.to), 0.0)
+        + moon.colour * max(dot(N, moon.to), 0.0), vec3<f32>(1.0));
 #endif
     // Scene fog: the world's fog (fog_hook.wgsl) before the blend; only its colour follows the
     // per-blend policy in `wow_params.fog.x`.
     let fog = scene::fog();
     if (fog.on && wow_params.fog.x > 0.5) {
-        var fog_rgb = fog.color;
-        if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
-        else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
-        else if (wow_params.fog.x > 3.5) { fog_rgb = RAIN_FOG_GREY; }
-        rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_pos,
-            view.world_position, wow_params.fog.x < 1.5, scene::settings());
+        if (wow_params.fog.x > 2.5) {
+            let none = select(RAIN_FOG_GREY, vec3<f32>(1.0), wow_params.fog.x < 3.5);
+            rgb = fog_hook::fade_filter(rgb, none, fog.span, in.world_pos,
+                view.world_position, scene::settings());
+        } else {
+            let fog_rgb = select(fog.color, vec3<f32>(0.0), wow_params.fog.x > 1.5);
+            rgb = fog_hook::apply_fog(rgb, fog_rgb, fog.span, in.world_pos,
+                view.world_position, wow_params.fog.x < 1.5, scene::settings());
+        }
     }
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.
@@ -153,10 +160,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         rgb = mix(RAIN_FOG_GREY, rgb, factor);
     }
 #ifdef BLEND_ADD
-    // Premultiplied in gamma, so stacked quads sum like the reference's bytes.
-    // MONKEY (post): boost before the additive framebuffer blend, never after the stack.
-    return vec4<f32>(emissive_hook::emissive_boost(
-        rgb * c.a, emissive_hook::EMISSIVE_PARTICLE_ADD, scene::glow_tier(), 1.0), 0.0);
+    // Premultiplied light, so stacked quads add up as light does.
+    return vec4<f32>(rgb * c.a, 0.0);
 #else
 #ifdef BLEND_OPAQUE
     return vec4<f32>(rgb, 1.0);
@@ -166,10 +171,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 #else
 #ifdef BLEND_MULTIPLY
-    return vec4<f32>(rgb * c.a, c.a);
+    return vec4<f32>(light_hook::filter_light(mix(vec3<f32>(1.0), rgb, c.a), false), 1.0);
 #else
 #ifdef BLEND_MOD2X
-    return vec4<f32>(rgb, 1.0);
+    return vec4<f32>(light_hook::filter_light(rgb, true), 1.0);
 #else
     return vec4<f32>(rgb, c.a);
 #endif

@@ -38,7 +38,7 @@ use crate::view::WorldCamera;
 
 use super::kernel::COLS;
 
-/// The cloud dome material: the kernel's colored texels, blended premultiplied in gamma.
+/// The cloud dome material: the kernel's colored texels, blended premultiplied as light.
 pub type CloudMaterial = ExtendedMaterial<StandardMaterial, CloudExt>;
 
 // The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.

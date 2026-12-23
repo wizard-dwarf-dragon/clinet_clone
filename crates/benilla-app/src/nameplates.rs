@@ -150,12 +150,11 @@ enum NamePaint {
 }
 
 impl NamePaint {
-    // `linear_rgb` passes the authored bytes raw into the gamma framebuffer: unlit writes
-    // base_color as-is, and the frame decodes once at FFXGlow.
+    // Unlit writes the material's colour as light, so the painted one is given as sRGB.
     fn color(self) -> Color {
         match self {
             Self::Variant(v) => v.color(),
-            Self::Flash => Color::linear_rgb(1.0, 0.0, 0.0), // seed: the wave's G=0 endpoint
+            Self::Flash => Color::srgb(1.0, 0.0, 0.0), // seed: the wave's G=0 endpoint
         }
     }
 }
@@ -788,7 +787,7 @@ mod tests {
         assert_ne!(flagged.color(), unflagged.color());
         assert_eq!(
             flagged.color(),
-            Color::linear_rgb(0.0, 1.0, 0.0),
+            Color::srgb(0.0, 1.0, 0.0),
             "0xFF00FF00 — the ring's own green, byte for byte"
         );
         assert_eq!(
@@ -812,7 +811,7 @@ mod tests {
         );
     }
 
-    const RED: Color = Color::linear_rgb(1.0, 0.0, 0.0);
+    const RED: Color = Color::srgb(1.0, 0.0, 0.0);
 
     /// Pinned against the build over every pair of cases, both ways: an unflagged `<AFK>Bob`
     /// equals a flagged `Bob`, as the built strings do.

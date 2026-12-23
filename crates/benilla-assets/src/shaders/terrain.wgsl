@@ -399,13 +399,13 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     e.moon_vis = vis.y;
     e.sky_vis = scene::sky_visibility(in.world_position.xyz);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
-    var tuned = light_hook::linear_to_srgb_ext(scene::light_surface(e));
+    var tuned = scene::light_surface(e);
     // MONKEY (wet): the wet sheen, where the body in the sky reaches.
     if (wet.boost > 0.0) {
         let body = scene::shadow_body();
         tuned = tuned + wet_hook::wet_sheen(wet.boost, n_lit,
             normalize(view.world_position - in.world_position.xyz),
-            body.to, light_hook::linear_to_srgb_ext(body.colour),
+            body.to, body.colour,
             scene::fog().color, select(vis.y, vis.x, scene::sun_up()));
     }
 
@@ -419,7 +419,6 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
             in.world_position.xyz, view.world_position, true, scene::settings());
     }
 
-    // Raw gamma out: the framebuffer holds gamma bytes and blends in gamma like the reference's;
-    // the frame's one decode is the FFXGlow combine.
+    // The picture stores light; the adapter's end step turns it into screen brightness.
     return vec4<f32>(tuned, 1.0);
 }

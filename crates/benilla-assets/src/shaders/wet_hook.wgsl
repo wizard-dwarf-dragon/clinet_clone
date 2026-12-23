@@ -133,7 +133,7 @@ fn wet_puddles(s: WetSurface, n: vec3<f32>, world_pos: vec3<f32>, exposure: f32,
     return o;
 }
 
-// The wet sheen, added to the lit gamma colour: a tight sun highlight (shadowed) and a Fresnel
+// The wet sheen, light added to the surface's: a tight sun highlight (shadowed) and a Fresnel
 // reflection of the sky/fog colour. Zero when `boost` is zero.
 fn wet_sheen(boost: f32, n: vec3<f32>, to_view: vec3<f32>, to_light: vec3<f32>,
     sun_rgb: vec3<f32>, sky_rgb: vec3<f32>, shadow: f32) -> vec3<f32> {

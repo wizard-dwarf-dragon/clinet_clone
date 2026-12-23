@@ -162,12 +162,9 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scatter = max(sum / weight, 0.0);
     let light = vl.colour.rgb * scatter;
     if (vl.debug.x > 0.5) {
-        return vec4<f32>(vec3<f32>(1.0) - exp(-light), source.a);
+        return vec4<f32>(light, source.a);
     }
-    // The fog pass's soft screen curve: bright pixels saturate gently instead of clipping.
-    let lifted = source.rgb + max(vec3<f32>(0.0), vec3<f32>(1.0) - source.rgb)
-        * (vec3<f32>(1.0) - exp(-light));
-    return vec4<f32>(lifted, source.a);
+    return vec4<f32>(source.rgb + light, source.a);
 }
 
 #endif

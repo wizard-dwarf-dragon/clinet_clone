@@ -1,5 +1,4 @@
-// Celestial discs (sun, moon) and their glares, blended in gamma space as the
-// reference blends onto gamma bytes. Discs take its horizon clip and fade (`0x6d1960`): clipped
+// Celestial discs (sun, moon) and their glares, as light. Discs take the reference's horizon clip and fade (`0x6d1960`): clipped
 // at height 0 with alpha 0 there, `clamp(2.5 * height, 0, 1)` in the 0.4-unit band above
 // (`0x6d1ac5`), the colour's alpha byte beyond. Glares skip the clip (`0x7e57e0`) and add,
 // saturating, like the reference's SRC_ALPHA, ONE blend (`0x7e5a16`). Depth is the far pin in
@@ -25,12 +24,6 @@ fn vertex_alpha(y: f32) -> f32 {
     return select(celestial.w, clamp(ramp, 0.0, 1.0), ramp < 1.0);
 }
 
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -53,12 +46,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         }
     }
 
-    // `base.rgb` arrives linear (Bevy decodes the sRGB texture); the target takes gamma values.
-    let gamma = linear_to_srgb(base.rgb);
+    // `base.rgb` arrives linear (Bevy decodes the sRGB texture).
+    let light = base.rgb;
     if celestial.z >= 0.5 {
-        // Glare: alpha 0 under `AlphaMode::Add` gives `dst + gamma * a`, `a` the flare envelope.
-        return vec4<f32>(gamma * a * celestial.y, 0.0);
+        // Glare: alpha 0 under `AlphaMode::Add` gives `dst + light * a`, `a` the flare envelope.
+        return vec4<f32>(light * a * celestial.y, 0.0);
     }
-    // Disc: premultiplied gamma under `AlphaMode::Premultiplied`.
-    return vec4<f32>(gamma * a * celestial.y, a);
+    // Disc: premultiplied light under `AlphaMode::Premultiplied`.
+    return vec4<f32>(light * a * celestial.y, a);
 }

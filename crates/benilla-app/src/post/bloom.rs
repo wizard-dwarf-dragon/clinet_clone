@@ -90,6 +90,10 @@ impl Plugin for BloomPlugin {
                 ),
             );
     }
+
+    fn finish(&self, app: &mut App) {
+        benilla_world::ffx_glow::order_before_end_step(app, BloomLabel);
+    }
 }
 
 fn update_views(

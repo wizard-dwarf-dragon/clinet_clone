@@ -1,40 +1,24 @@
 #define_import_path benilla::emissive_hook
 
-// MONKEY (post): the opt-in HDR seam shared by windows, additive models/effects and magma.
-// `glow_tier` is the frame's `bloom` tier (`scene::glow_tier()`): 0 Off, 1, 2.
-const EMISSIVE_WMO_WINDOW: u32 = 0u;
-const EMISSIVE_M2_ADD: u32 = 1u;
-const EMISSIVE_PARTICLE_ADD: u32 = 2u;
-const EMISSIVE_MAGMA: u32 = 3u;
-
+// MONKEY (post): how much brighter than painted lit windows and magma glow while bloom is on.
+// `glow_tier` is the frame's `bloom` tier (`scene::glow_tier()`): 0 Off, 1, 2. The colours here are as
+// painted; the caller turns the result into light.
 fn tier(glow_tier: f32) -> f32 {
     return clamp(round(glow_tier), 0.0, 2.0);
 }
 
-fn emissive_boost(
-    color: vec3<f32>,
-    kind: u32,
-    glow_tier: f32,
-    authored_weight: f32,
-) -> vec3<f32> {
+// A lit window's glow.
+fn window_glow(painted: vec3<f32>, glow_tier: f32) -> vec3<f32> {
     let t = tier(glow_tier);
-    if (t < 0.5) {
-        return color;
-    }
-    let high = step(1.5, t);
-    var gain = mix(1.45, 1.85, high);
-    if (kind == EMISSIVE_WMO_WINDOW) { gain = mix(1.70, 2.35, high); }
-    if (kind == EMISSIVE_MAGMA) { gain = mix(1.80, 2.60, high); }
-    // MONKEY (fix-post): boost only above a knee, so the base image keeps its look (below 0.6
-    // untouched) and the excess goes to the bloom extract; at 1.0 the result equals the old gain.
-    // A flat multiply saturated every additive spell and the lava to white once the combine clamps.
-    // A window's gain is applied to its emissive light term alone (static_gx), so it stays flat.
-    if (kind == EMISSIVE_WMO_WINDOW) {
-        return color * mix(1.0, gain, clamp(authored_weight, 0.0, 1.0));
-    }
-    let knee = 0.6;
-    let over = max(color - vec3<f32>(knee), vec3<f32>(0.0));
-    return color + over * ((gain - 1.0) * clamp(authored_weight, 0.0, 1.0) / (1.0 - knee));
+    return painted * select(1.0, mix(1.70, 2.35, step(1.5, t)), t > 0.5);
+}
+
+// Magma's: only what is painted brighter than 0.6 is raised, so the dark crust keeps its look.
+fn magma_glow(painted: vec3<f32>, glow_tier: f32) -> vec3<f32> {
+    let t = tier(glow_tier);
+    let gain = select(1.0, mix(1.80, 2.60, step(1.5, t)), t > 0.5);
+    let over = max(painted - vec3<f32>(0.6), vec3<f32>(0.0));
+    return painted + over * ((gain - 1.0) / 0.4);
 }
 
 // Distant magma keeps part of its emissive body instead of converging completely to fog.

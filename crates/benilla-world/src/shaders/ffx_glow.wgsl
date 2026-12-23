@@ -592,11 +592,10 @@ fn wu_unfog(c_g: vec3<f32>, f: f32, fog_g: vec3<f32>) -> vec3<f32> {
     return mix(c_g, clear, smoothstep(0.2, 0.35, f));
 }
 
-/// The in-scatter palette's mid, linear: the swapped fog colour (gamma) under a luminance ceiling,
+/// The in-scatter palette's mid, linear: the swapped fog's light `l` under a luminance ceiling,
 /// its weakest channel held at a share of its strongest, so the zone's hue stays and no channel
 /// clips or dies.
-fn wu_palette(fog_g: vec3<f32>) -> vec3<f32> {
-    let l = wu_dec(fog_g);
+fn wu_palette(l: vec3<f32>) -> vec3<f32> {
     let y = dot(l, WU_LUMA);
     let c = l * min(1.0, WU_INSCATTER_LUMA_MAX / max(y, 1e-4));
     let m = max(c.r, max(c.g, c.b));
@@ -1055,7 +1054,7 @@ fn wu_post(
         let w_in = 1.0 - exp(-u.sigma.w * min(wet_l, 4096.0));
         let t_mid = 0.5 * (t0 + min(t1, 60.0));
         let depth_mid = h - (eye.y + rd.y * t_mid);
-        let mid = wu_palette(u.fog_wet.rgb);
+        let mid = wu_palette(wu_dec(u.fog_wet.rgb));
         let ins = wu_inscatter(rd, mid, u.sun_refr.xyz, u.sun_e.rgb, depth_mid);
         lin = lin * tr + ins * w_in;
         if (wu_has(bits, WU_SHAFTS) && u.sun_e.w > 0.01) {
@@ -1076,7 +1075,7 @@ fn wu_post(
         let off = p0.y - line;
         let m = 1.0 - smoothstep(0.0, w, abs(off));
         let lip = 1.0 - smoothstep(0.0, 0.35 * w, abs(off - 0.6 * w));
-        c_g = mix(c_g, c_g * 0.55 + wu_enc(wu_palette(u.fog_wet.rgb)) * 0.2, m * 0.8)
+        c_g = mix(c_g, c_g * 0.55 + wu_enc(wu_palette(wu_dec(u.fog_wet.rgb))) * 0.2, m * 0.8)
             + vec3<f32>(lip * 0.35);
     }
     return mix(vec3<f32>(WU_OUT_FLOOR), vec3<f32>(WU_OUT_TOP), saturate(c_g));

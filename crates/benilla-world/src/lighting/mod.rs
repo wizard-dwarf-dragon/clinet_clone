@@ -37,8 +37,8 @@ pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, Flicker
 pub use global_light::height_fade;
 pub use global_light::{
     air_scene_group, interior_reach, m2_light_reach, new_shared_light_buffer, AmbientOcclusion,
-    DynamicInteriors, FireLightGain, LightPack, LightReach, SharedLightBuffer, SunShadows,
-    SyntheticFireLight,
+    DynamicInteriors, FireLightGain, LightPack, LightReach, PictureLook, SharedLightBuffer,
+    SunShadows, SyntheticFireLight,
 };
 // MONKEY (merge 2026-09-17): upstream's world-light component, adopted as THE world light.
 pub use global_light::WorldPointLight;
@@ -76,8 +76,8 @@ pub struct WowLighting {
     pub midnight: ZoneLightAt,
     /// The specular colour, `Light.dbc` IntBand row 9: the terrain and water sun sheen.
     pub spec: [f32; 3],
-    /// Distance fog colour, `Light.dbc` IntBand row 7 raw, applied `GL_LINEAR` in-shader in gamma
-    /// space; Bevy's `DistanceFog` blends in linear and would break the gamma invariant.
+    /// Distance fog colour, `Light.dbc` IntBand row 7 as painted; the frame's light record carries it as
+    /// light.
     pub fog_color: [f32; 3],
     /// The scene fog pair from [`fog_model::scene_fog`]: the zone's end (stretched past the 777 yd
     /// view distance, never past farclip) and `start = frac × end` unclamped, negative under

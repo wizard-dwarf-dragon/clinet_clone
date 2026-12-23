@@ -1,6 +1,6 @@
 // MONKEY (sky): the sky library, imported by `sky.wgsl` and `cloud.wgsl` (the cloud detail at
 // `skyQuality` 1 only). Colour math is in linear light; the callers convert
-// the gamma stops in and the result back out.
+// the gamma stops in.
 //
 // The cloud detail (`cloud_billow`, `cloud_detail`):
 // Ported from WarcraftXL (https://github.com/WarcraftXL) by iThorgrim — module wxl-retail-clouds, Clouds.cpp, Clouds.hpp.
@@ -21,12 +21,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
     let hi = pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
 // ---- hashes and noise -------------------------------------------------------------------------
@@ -164,6 +158,13 @@ fn smooth_gradient(elev: f32, y: array<vec3<f32>, 6>) -> vec3<f32> {
 fn dither_tri(frag: vec2<f32>) -> f32 {
     let h = hash_three(vec3<i32>(vec2<i32>(frag), 7));
     return (h.x + h.y - 1.0) / 255.0;
+}
+
+// The light `lin` dithered by about one step of an 8-bit screen, whatever its brightness: the step
+// times the slope of the sRGB decode there.
+fn dithered(lin: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    return lin + max(2.275 * pow(max(lin, vec3<f32>(0.0)), vec3<f32>(0.58333)), vec3<f32>(1.0 / 12.92))
+        * dither_tri(frag);
 }
 
 // ---- S4: the sun glow -------------------------------------------------------------------------

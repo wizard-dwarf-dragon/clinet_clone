@@ -14,9 +14,9 @@ use bevy::shader::ShaderRef;
 
 use crate::sky_order::{sky_pipeline_state, SKY_VERTEX_SHADER};
 
-/// Every disc and glare, blended in gamma space like the reference. A disc takes the horizon clip
-/// and fade (`0x6d1960`) under a premultiplied blend; a glare skips it and adds gamma bytes, the
-/// reference's SRC_ALPHA, ONE flare blend (`0x7e5a16`), which saturates the sun's core to white.
+/// Every disc and glare, blended as light. A disc takes the horizon clip
+/// and fade (`0x6d1960`) under a premultiplied blend; a glare skips it and adds its light, the
+/// reference's SRC_ALPHA, ONE flare blend (`0x7e5a16`).
 pub type CelestialMaterial = ExtendedMaterial<StandardMaterial, CelestialExt>;
 
 // The calls Bevy's `AsBindGroup` derive writes are Bevy's own; only they may skip the rule.
@@ -66,7 +66,7 @@ impl MaterialExtension for CelestialExt {
 /// `clamp(30·dir.y, 0, 1)`, a soft edge over the bottom ~1.9° of elevation; at or below 0 it clips.
 pub(super) const DISC_HORIZON_FADE: f32 = 30.0;
 
-/// The star patches, blended premultiplied in gamma space by `star.wgsl`, like the reference.
+/// The star patches, blended premultiplied, as light, by `star.wgsl`.
 pub type StarMaterial = ExtendedMaterial<StandardMaterial, StarExt>;
 
 /// No uniforms: the star fragment reads the base colour's alpha, the star-curve fade.

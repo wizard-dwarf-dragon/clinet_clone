@@ -326,9 +326,8 @@ fn gx_surface(albedo_g: vec3<f32>, in: GxVsOut, n: vec3<f32>, alpha: f32, cavity
     return s;
 }
 
-// MODERN (lighting): a lit item through the one law (`scene::light_surface`), returned
-// sRGB-encoded (extended above 1.0) for the world target. `glow_g` is emitted light (the SIDN
-// glow), sRGB-encoded: the glow path's own (`light_hook::emitted`).
+// MODERN (lighting): the light of a lit item, through the one law (`scene::light_surface`). `glow` is
+// light it sends itself (the SIDN glow).
 fn gx_lit(
     albedo_g: vec3<f32>,
     in: GxVsOut,
@@ -337,7 +336,7 @@ fn gx_lit(
     cavity: f32,
     sun_vis: f32,
     moon_vis: f32,
-    glow_g: vec3<f32>,
+    glow: vec3<f32>,
 ) -> vec3<f32> {
     var e: light_hook::Exterior;
     e.albedo_g = albedo_g;
@@ -351,8 +350,7 @@ fn gx_lit(
     e.sky_vis = select(1.0, light_hook::INDOOR_SKY_VIS, (in.word & sb::INDOORS) != 0u)
         * scene::sky_visibility(in.world_position.xyz);
     e.points_l = scene::points(light_hook::exterior_surface(e), in.world_position.xyz);
-    return light_hook::linear_to_srgb_ext(
-        scene::light_surface(e) + light_hook::emitted(albedo_g * glow_g));
+    return scene::light_surface(e) + glow;
 }
 
 @fragment
@@ -488,7 +486,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // the moon) reaches a room, through its windows and doors where it does. One fetch for both.
     var vis = vec2<f32>(1.0);
     // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
-    var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
+    var rgb = light_hook::emitted(folded);
+    var wet = wet_hook::WetSurface(vec3<f32>(0.0), 0.0);
     if ((in.word & sb::UNLIT) == 0u) {
         // None where the shaded surface does not face the body.
         vis = vec2<f32>(0.0);
@@ -531,25 +530,24 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             sidn_e = sidn_rgb * (scene::night() * sidn_w);
             // The bloom window gain lifts only this light term, before fog.
             if ((in.word & sb::BLOOM_WINDOW) != 0u) {
-                sidn_e = emissive_hook::emissive_boost(
-                    sidn_e, emissive_hook::EMISSIVE_WMO_WINDOW, scene::glow_tier(), 1.0);
+                sidn_e = emissive_hook::window_glow(sidn_e, scene::glow_tier());
             }
         }
-        rgb = gx_lit(albedo, in, n_lit, gn.alpha, cavity, vis.x, vis.y, sidn_e);
+        // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
+        let wet_open = scene::rain_open(in.world_position.xyz);
+        // MONKEY (wet): rain on sky-exposed surfaces (wet_hook.wgsl); interior and dry = untouched.
+        wet = wet_hook::wet_surface(albedo, n_lit, in.world_position.xyz,
+            // MONKEY (fix-wet): lit windows (BLOOM_WINDOW) are not darkened by rain either (row 17, M3b).
+            select(1.0, 0.0, (in.word & (sb::INDOORS | sb::BLOOM_WINDOW)) != 0u) * wet_open,
+            scene::settings());
+        rgb = gx_lit(wet.albedo, in, n_lit, gn.alpha, cavity, vis.x, vis.y,
+            light_hook::emitted(albedo * sidn_e));
     }
-    // MONKEY (rainshelter): nothing gets wet under a roof, porch or bridge (the shelter grid).
-    let wet_open = scene::rain_open(in.world_position.xyz);
-    // MONKEY (wet): rain on sky-exposed surfaces (wet_hook.wgsl); interior, unlit and dry = untouched.
-    let wet = wet_hook::wet_surface(rgb, n_lit, in.world_position.xyz,
-        // MONKEY (fix-wet): lit windows (BLOOM_WINDOW) are not darkened by rain either (row 17, M3b).
-        select(1.0, 0.0, (in.word & (sb::INDOORS | sb::UNLIT | sb::BLOOM_WINDOW)) != 0u) * wet_open,
-        scene::settings());
-    rgb = wet.albedo;
     if (wet.boost > 0.0) {
         // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
         let body = scene::shadow_body();
         rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            body.to, light_hook::linear_to_srgb_ext(body.colour), scene::fog().color,
+            body.to, body.colour, scene::fog().color,
             select(vis.y, vis.x, scene::sun_up()));
     }
     // The scene fog (fog_hook.wgsl); other fog modes belong to blends never admitted here. The interior triple
@@ -562,6 +560,6 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     }
     // MONKEY (post): SIDN/window light crosses 1.0 only at night and when bloom is armed; the
     // gain is applied to `sidn_e` above (MONKEY fix-post).
-    // Gamma-space output; alpha pinned 1.0, every draw here is opaque.
+    // The picture stores light; alpha pinned 1.0, every draw here is opaque.
     return vec4<f32>(rgb, 1.0);
 }
